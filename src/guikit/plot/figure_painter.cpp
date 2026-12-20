@@ -1,0 +1,315 @@
+#include "guikit/plot/figure_painter.hpp"
+
+#include "guikit/plot/axes_layout.hpp"
+#include "guikit/plot/cartesian_2d_renderer.hpp"
+#include "guikit/plot/marker_painter.hpp"
+#include "guikit/plot/matrix_contour_renderer.hpp"
+#include "guikit/plot/polar_renderer.hpp"
+#include "guikit/plot/scene_finalizer.hpp"
+#include "guikit/plot/statistical_renderer.hpp"
+#include "guikit/plot/surface_3d_renderer.hpp"
+#include "guikit/plot/tick_engine.hpp"
+#include "keel/arena.h"
+#include "keel/math.h"
+
+namespace guikit::plot {
+
+namespace {
+
+void DrawBasicLegend(
+    ICanvas& canvas,
+    const AxesSceneView& ax,
+    const ResolvedAxesBox& box,
+    Color figBg
+) {
+    if (!box.hasLegend || ax.legendEntries.empty()) return;
+    const Rect lr = box.legendRect;
+    const bool dark = IsDarkFigureSurface(figBg);
+    const Color bg = dark ? Color(28u, 34u, 45u, 238u) : Color::DefaultLightInk().WithAlpha(240u);
+    const Color border = ax.legendBoxOn
+        ? (dark ? Color(90u, 102u, 122u, 220u) : Color(60u, 60u, 60u, 200u))
+        : Color(0u, 0u, 0u, 0u);
+    const Color fg = ResolveFigureInk(figBg);
+    const Color fgMuted = fg.WithAlpha(140u);
+
+    canvas.DrawRoundRect(lr, 3.0f, bg, border, ax.legendBoxOn ? 1.0f : 0.0f);
+    canvas.PushClip(lr);
+
+    const keel::f32 fs = keel::max(10.0f, ax.fontSize * 1.05f);
+    const keel::f32 rowH = keel::ceil(fs * 1.55f);
+    for (keel::usize i = 0u; i < ax.legendEntries.size(); ++i) {
+        const LegendEntryView& le = ax.legendEntries[i];
+        const keel::f32 ry = lr.y + 5.0f + keel::as<keel::f32>(i) * rowH;
+        const keel::f32 cy = ry + rowH * 0.5f;
+        const keel::u8 alpha = le.seriesVisible ? 255u : 90u;
+        const Color sc = le.color.WithAlpha(alpha);
+
+        if (le.isPatch) {
+            const Color fc = (le.faceMode == ColorMode::None)
+                ? Color(0u, 0u, 0u, 0u)
+                : le.faceColor.WithAlpha(le.seriesVisible ? 210u : 70u);
+            canvas.DrawRoundRect(Rect(lr.x + 8.0f, cy - 5.0f, 20.0f, 10.0f), 1.5f, fc, sc, 1.0f);
+        } else {
+            if (le.lineStyle != LineStyle::None) {
+                MarkerPainter::DrawStyledSegment(
+                    canvas,
+                    Vec2(lr.x + 7.0f, cy),
+                    Vec2(lr.x + 29.0f, cy),
+                    le.lineStyle,
+                    sc,
+                    keel::max(1.2f, le.lineWidth)
+                );
+            }
+            if (!le.marker.empty()) {
+                MarkerPainter::DrawMarker(
+                    canvas,
+                    Vec2(lr.x + 18.0f, cy),
+                    le.marker,
+                    3.8f,
+                    sc,
+                    true,
+                    bg,
+                    false,
+                    1.2f
+                );
+            }
+        }
+
+        canvas.DrawTextBox(
+            le.label,
+            Rect(lr.x + 34.0f, ry, keel::max(12.0f, lr.w - 40.0f), rowH),
+            fs,
+            le.seriesVisible ? fg : fgMuted,
+            0.0f,
+            0.5f
+        );
+    }
+
+    canvas.PopClip();
+}
+
+void DrawBasicColorbar(
+    ICanvas& canvas,
+    const AxesSceneView& ax,
+    const ResolvedAxesBox& box,
+    Color figBg
+) {
+    if (!box.hasColorbar || ax.colormapLut.empty()) return;
+    const Rect cr = box.colorbarRect;
+    const Color fg = ResolveFigureInk(figBg);
+
+    const keel::usize nSteps = 64u;
+    if (box.colorbarHorizontal) {
+        const keel::f32 sw = cr.w / keel::as<keel::f32>(nSteps);
+        for (keel::usize i = 0u; i < nSteps; ++i) {
+            const keel::f64 t = keel::as<keel::f64>(i) / keel::as<keel::f64>(nSteps - 1u);
+            const Color c = SampleColormapLut(ax.colormapLut, t, 0.0, 1.0);
+            canvas.DrawRect(Rect(cr.x + keel::as<keel::f32>(i) * sw, cr.y, sw + 1.0f, cr.h), c);
+        }
+    } else {
+        const keel::f32 sh = cr.h / keel::as<keel::f32>(nSteps);
+        for (keel::usize i = 0u; i < nSteps; ++i) {
+            const keel::f64 t = 1.0 - keel::as<keel::f64>(i) / keel::as<keel::f64>(nSteps - 1u);
+            const Color c = SampleColormapLut(ax.colormapLut, t, 0.0, 1.0);
+            canvas.DrawRect(Rect(cr.x, cr.y + keel::as<keel::f32>(i) * sh, cr.w, sh + 1.0f), c);
+        }
+    }
+    canvas.DrawRoundRect(cr, 0.0f, Color(0u, 0u, 0u, 0u), fg, 1.0f);
+
+    const keel::f32 fs = keel::clamp(ax.fontSize, 9.0f, 13.0f);
+    const ComputedAxisTicks ct = TickEngine::ComputeLinear(
+        ax.cLo, ax.cHi,
+        box.colorbarHorizontal ? cr.w : cr.h,
+        box.colorbarHorizontal
+    );
+    for (keel::usize i = 0u; i < ct.majorValues.size() && i < ct.majorLabels.size(); ++i) {
+        const keel::StringRef lbl = ct.majorLabels[i].as_ref();
+        const keel::f32 bw = keel::max(54.0f, canvas.MeasureText(lbl, fs).x + 6.0f);
+        if (box.colorbarHorizontal) {
+            const keel::f32 sx = TickEngine::DataToScreenX(ct.majorValues[i], ax.cLo, ax.cHi, false, false, cr);
+            canvas.DrawLine(Vec2(sx, cr.Bottom()), Vec2(sx, cr.Bottom() - 4.0f), fg, 1.0f);
+            canvas.DrawTextBox(lbl, Rect(sx - bw * 0.5f, cr.Bottom() + 2.0f, bw, fs + 4.0f), fs, fg, 0.5f, 0.5f);
+        } else {
+            const keel::f32 sy = TickEngine::DataToScreenY(ct.majorValues[i], ax.cLo, ax.cHi, false, false, cr);
+            canvas.DrawLine(Vec2(cr.Right(), sy), Vec2(cr.Right() - 4.0f, sy), fg, 1.0f);
+            canvas.DrawTextBox(lbl, Rect(cr.Right() + 4.0f, sy - fs * 0.65f, bw, fs * 1.3f), fs, fg, 0.0f, 0.5f);
+        }
+    }
+    if (!ax.colorbarLabel.empty() && !box.colorbarHorizontal) {
+        canvas.DrawTextBox(
+            ax.colorbarLabel,
+            Rect(cr.x - 16.0f, cr.y - 18.0f, cr.w + 48.0f, 16.0f),
+            fs,
+            fg,
+            0.5f,
+            0.5f
+        );
+    }
+}
+
+void DrawAnnotations(
+    ICanvas& canvas,
+    Rect bounds,
+    const FigureSceneView& figData
+) {
+    for (keel::usize i = 0u; i < figData.annotations.size(); ++i) {
+        const AnnotationSceneView& an = figData.annotations[i];
+        const keel::f32 x1 = bounds.x + keel::as<keel::f32>(an.x1) * bounds.w;
+        const keel::f32 y1 = bounds.y + (1.0f - keel::as<keel::f32>(an.y1)) * bounds.h;
+        const keel::f32 x2 = bounds.x + keel::as<keel::f32>(an.x2) * bounds.w;
+        const keel::f32 y2 = bounds.y + (1.0f - keel::as<keel::f32>(an.y2)) * bounds.h;
+        const Color col = an.color;
+
+        if (an.shapeType == "textbox") {
+            const keel::f32 rx = keel::min(x1, x2);
+            const keel::f32 ry = keel::min(y1, y2);
+            const keel::f32 rw = keel::max(24.0f, keel::abs(x2 - x1));
+            const keel::f32 rh = keel::max(18.0f, keel::abs(y2 - y1));
+            const Color fc = an.hasFaceColor ? an.faceColor.WithAlpha(220u) : Color(0u, 0u, 0u, 0u);
+            canvas.DrawRoundRect(Rect(rx, ry, rw, rh), 2.0f, fc, col, 1.0f);
+            canvas.DrawTextBox(an.text, Rect(rx + 4.0f, ry + 2.0f, rw - 8.0f, rh - 4.0f), keel::max(9.0f, an.fontSize), col, 0.0f, 0.5f);
+        } else if (an.shapeType == "rectangle") {
+            const keel::f32 rx = keel::min(x1, x2);
+            const keel::f32 ry = keel::min(y1, y2);
+            const keel::f32 rw = keel::max(4.0f, keel::abs(x2 - x1));
+            const keel::f32 rh = keel::max(4.0f, keel::abs(y2 - y1));
+            const Color fc = an.hasFaceColor ? an.faceColor.WithAlpha(80u) : Color(0u, 0u, 0u, 0u);
+            canvas.DrawRoundRect(Rect(rx, ry, rw, rh), 0.0f, fc, col, 1.2f);
+        } else if (an.shapeType == "line" || an.shapeType == "arrow") {
+            canvas.DrawLine(Vec2(x1, y1), Vec2(x2, y2), col, 1.4f);
+            if (an.shapeType == "arrow") {
+                const keel::f32 dx = x2 - x1;
+                const keel::f32 dy = y2 - y1;
+                const keel::f32 len = keel::sqrt(dx * dx + dy * dy);
+                if (len > 2.0f) {
+                    const keel::f32 ux = dx / len;
+                    const keel::f32 uy = dy / len;
+                    const keel::f32 hs = 8.0f;
+                    const keel::f32 hw = 4.0f;
+                    canvas.DrawTriangle(
+                        Vec2(x2, y2),
+                        Vec2(x2 - ux * hs - uy * hw, y2 - uy * hs + ux * hw),
+                        Vec2(x2 - ux * hs + uy * hw, y2 - uy * hs - ux * hw),
+                        col
+                    );
+                }
+            }
+        }
+    }
+}
+
+} // namespace
+
+void FigurePainter::PaintBaseScene(
+    ICanvas& canvas,
+    Rect bounds,
+    const FigureSceneView& figData,
+    keel::ArrayRef<AxesInteractiveState> states,
+    keel::ArrayRef<ResolvedAxesBox> boxes,
+    Rect superTitleRect,
+    keel::i32 activeAxesId,
+    Color activeAccent
+) {
+    const Color figBg = figData.bgColor;
+    const Color figInk = ResolveFigureInk(figBg);
+
+    canvas.PushClip(bounds);
+    canvas.DrawRect(bounds, figBg);
+
+    if (!figData.superTitle.empty() && superTitleRect.h > 4.0f) {
+        canvas.DrawTextBoxStyled(
+            figData.superTitle,
+            superTitleRect,
+            keel::max(11.0f, figData.superTitleFontSize),
+            figInk,
+            figData.superTitleBold ? FontStyle::Bold : FontStyle::Regular,
+            0.5f,
+            0.5f
+        );
+    }
+
+    for (keel::usize i = 0u; i < figData.axes.size() && i < boxes.size(); ++i) {
+        const AxesSceneView& ax = figData.axes[i];
+        const ResolvedAxesBox& box = boxes[i];
+        if (box.plotRect.w < 4.0f || box.plotRect.h < 4.0f) continue;
+
+        AxesInteractiveState fallback{};
+        fallback.axesNodeId = ax.nodeId;
+        fallback.SyncFromSceneIfIdle(ax);
+        const AxesInteractiveState* stPtr = &fallback;
+        for (keel::usize s = 0u; s < states.size(); ++s) {
+            if (states[s].axesNodeId == ax.nodeId) {
+                stPtr = &states[s];
+                break;
+            }
+        }
+        const bool isActive = (ax.nodeId == activeAxesId && figData.axes.size() > 1u);
+
+        if (ax.polar) {
+            PolarRenderer::DrawPolarAxes(canvas, ax, *stPtr, box, isActive, figBg, activeAccent);
+        } else if (ax.is3D) {
+            Surface3DRenderer::DrawAxes3D(canvas, ax, *stPtr, box, isActive, figBg, activeAccent);
+        } else {
+            Cartesian2DRenderer::DrawBackdropAndGrids(canvas, ax, *stPtr, box, figBg);
+            MatrixContourRenderer::DrawMatrixAndContourSeries(canvas, ax, *stPtr, box, figBg);
+            StatisticalRenderer::DrawStatisticalSeries(canvas, ax, *stPtr, box, figBg);
+            Cartesian2DRenderer::DrawSignalSeries(canvas, ax, *stPtr, box, figBg);
+            MatrixContourRenderer::DrawScatterAndQuiverSeries(canvas, ax, *stPtr, box);
+            Cartesian2DRenderer::DrawAxesBorderAndTitles(canvas, ax, *stPtr, box, isActive, figBg, activeAccent);
+        }
+
+        DrawBasicColorbar(canvas, ax, box, figBg);
+        DrawBasicLegend(canvas, ax, box, figBg);
+    }
+
+    DrawAnnotations(canvas, bounds, figData);
+    canvas.PopClip();
+}
+
+void FigurePainter::PaintPreview(
+    ICanvas& canvas,
+    Rect bounds,
+    const FigureSceneView& rawScene
+) {
+    if (bounds.w < 4.0f || bounds.h < 4.0f) return;
+
+    keel::Arena arena(256u * 1024u);
+    const FigureSceneView figData = SceneFinalizer::FinalizeFigure(
+        rawScene,
+        arena,
+        keel::max<keel::u32>(64u, keel::as<keel::u32>(bounds.w)),
+        true
+    );
+
+    keel::Array<AxesInteractiveState> states;
+    states.reserve(figData.axes.size());
+    for (keel::usize i = 0u; i < figData.axes.size(); ++i) {
+        AxesInteractiveState st;
+        st.axesNodeId = figData.axes[i].nodeId;
+        st.SyncFromSceneIfIdle(figData.axes[i]);
+        states.push_back(keel::move(st));
+    }
+
+    Rect superTitleRect{};
+    keel::Array<ResolvedAxesBox> layoutBoxes{};
+    AxesLayout::ComputeFigureLayout(
+        figData,
+        states.as_ref(),
+        bounds,
+        &canvas,
+        superTitleRect,
+        layoutBoxes
+    );
+
+    PaintBaseScene(
+        canvas,
+        bounds,
+        figData,
+        states.as_ref(),
+        layoutBoxes.as_ref(),
+        superTitleRect,
+        -1
+    );
+}
+
+} // namespace guikit::plot

@@ -1,0 +1,159 @@
+#pragma once
+
+#include "guikit/context.hpp"
+#include "guikit/core/geometry.hpp"
+#include "guikit/core/id.hpp"
+#include "guikit/core/sizing.hpp"
+#include "guikit/plot/figure_toolbar.hpp"
+#include "guikit/plot/i_figure_host.hpp"
+#include "guikit/plot/plot_types.hpp"
+#include "guikit/style/state_color.hpp"
+#include "keel/arena.h"
+#include "keel/array.h"
+#include "keel/core.h"
+#include "keel/function.h"
+#include "keel/string.h"
+
+namespace guikit::plot {
+
+/// Options for `FigureCanvas::Render`.
+struct FigureCanvasOptions {
+    bool showToolbar = false;
+    bool showNewFigureButton = false;
+    bool showClearButton = false;
+    bool showPopoutButton = false;
+    bool showVectorPrintExport = false;
+    bool hostConnected = true;
+    keel::i32 focusedAxesId = -1;
+    keel::StringRef defaultExportDir{};
+    AxisSize width{SizeMode::Stretch};
+    AxisSize height{SizeMode::Stretch};
+    Border border{};
+    IFigureHost* host = nullptr;
+
+    /// Optional extra context-menu / chrome callbacks injected by `FiguresExplorer` or callers.
+    keel::Function<void()> onShowAllSubplots{};
+    keel::Function<void(keel::i32 axesId)> onFocusSubplot{};
+    keel::Function<void()> onOpenOverview{};
+    keel::Function<void()> onNewFigure{};
+    keel::Function<void()> onClearFigure{};
+    keel::Function<void()> onPopout{};
+};
+
+/// Live telemetry & interaction result returned by `FigureCanvas::Render`.
+struct FigureCanvasResponse {
+    bool hasHoverReadout = false;
+    keel::i32 hoverAxesId = -1;
+    keel::f64 hoverDataX = 0.0;
+    keel::f64 hoverDataY = 0.0;
+    bool hoverIsPolar = false;
+    keel::i32 activeAxesId = -1;
+    keel::i32 focusedAxesId = -1;
+    bool limitsCommitted = false;
+    bool view3DCommitted = false;
+    keel::u64 totalRawPoints = 0u;
+    keel::usize totalRenderPoints = 0u;
+    bool anyDecimated = false;
+    keel::String statusBanner{};
+};
+
+/// Reusable interactive single-figure canvas with 60+ FPS Pan/Zoom/BoxZoom/3D Orbit,
+/// linked axes synchronization, 64-step history, base-layer pixel cache, DataTips,
+/// and built-in SVG/PNG export.
+class FigureCanvas {
+public:
+    FigureCanvas() = default;
+
+    void Reset() noexcept;
+    void InvalidateCache() noexcept { m_baseCache.Invalidate(); }
+    void ClearPinnedTips() noexcept { m_pinnedTips.clear(); }
+
+    FigureCanvasResponse Render(
+        Context& ui,
+        const FigureSceneView& rawScene,
+        const FigureCanvasOptions& opts = {}
+    );
+
+    [[nodiscard]] PlotTool ActiveTool() const noexcept { return m_tool; }
+    void SetActiveTool(PlotTool tool) noexcept { m_tool = tool; }
+
+    [[nodiscard]] keel::i32 ActiveAxesId() const noexcept { return m_activeAxesId; }
+    void SetActiveAxesId(keel::i32 axesId) noexcept { m_activeAxesId = axesId; }
+
+    [[nodiscard]] Id CanvasWidgetId() const noexcept { return m_canvasId; }
+    [[nodiscard]] keel::ArrayRef<AxesInteractiveState> InteractiveStates() const noexcept { return m_axesStates; }
+    [[nodiscard]] keel::ArrayRef<AxesInteractiveState> InteractiveStates() noexcept { return m_axesStates; }
+    [[nodiscard]] keel::ArrayRef<ResolvedAxesBox> LayoutBoxes() const noexcept { return m_layoutBoxes; }
+    [[nodiscard]] keel::ArrayRef<PlotDataTip> PinnedDataTips() const noexcept { return m_pinnedTips; }
+
+    void RestoreAxesAutoView(const FigureSceneView& scene, keel::i32 axesId, IFigureHost* host = nullptr);
+    void ApplyHistoryStep(const FigureSceneView& scene, bool forward, IFigureHost* host = nullptr);
+    void ApplyStepZoom(const FigureSceneView& scene, keel::f64 factor, IFigureHost* host = nullptr);
+    void TriggerExportDialog(Context& ui, const FigureSceneView& rawScene, ExportFormat fmt, IFigureHost* host = nullptr, keel::StringRef defaultDir = {});
+
+    [[nodiscard]] bool ExportToFile(
+        const FigureSceneView& rawScene,
+        ExportFormat fmt,
+        keel::StringRef filePath,
+        IFigureHost* host = nullptr,
+        keel::u32 widthPx = 1400u,
+        keel::u32 heightPx = 980u
+    );
+
+private:
+    enum class DragMode : keel::u8 {
+        None = 0u,
+        Pan = 1u,
+        BoxZoom = 2u,
+        Orbit3D = 3u,
+    };
+
+    [[nodiscard]] AxesInteractiveState* FindOrCreateAxesState(const AxesSceneView& ax);
+    [[nodiscard]] const AxesInteractiveState* FindAxesState(keel::i32 axesId) const noexcept;
+    [[nodiscard]] const AxesSceneView* FindAxes(const FigureSceneView& scene, keel::i32 axesId) const noexcept;
+    void SyncStatesFromScene(const FigureSceneView& scene);
+    void PropagateLinkedAxes(const FigureSceneView& scene, const AxesSceneView& srcAx, const AxesInteractiveState& srcSt);
+    void EmitViewportOverrides(const FigureSceneView& scene, IFigureHost* host);
+    void CommitLimits(const FigureSceneView& scene, AxesInteractiveState& st, const AxesSceneView& ax, IFigureHost* host);
+    void CommitView3D(const FigureSceneView& scene, AxesInteractiveState& st, IFigureHost* host);
+
+    keel::i32 m_lastFigNodeId = -1;
+    keel::u64 m_lastSceneGen = 0u;
+    keel::i32 m_activeAxesId = -1;
+    PlotTool m_tool = PlotTool::Pan;
+
+    keel::Array<AxesInteractiveState> m_axesStates{};
+    keel::Array<ResolvedAxesBox> m_layoutBoxes{};
+    Rect m_superTitleRect{};
+    PlotBaseLayerCache m_baseCache{};
+
+    Id m_canvasId{Id::Null()};
+    Rect m_lastCanvasBounds{};
+    keel::u32 m_lastNotifiedViewportW = 0u;
+    keel::u32 m_lastNotifiedViewportH = 0u;
+    DragMode m_dragMode = DragMode::None;
+    keel::i32 m_dragAxesId = -1;
+    Vec2 m_dragStartMouse{};
+    Vec2 m_dragCurMouse{};
+    AxesViewSnapshot m_dragStartSnap{};
+    bool m_wheelLodPending = false;
+    keel::f64 m_lastWheelSec = 0.0;
+
+    bool m_hasHoverReadout = false;
+    keel::i32 m_hoverAxesId = -1;
+    keel::f64 m_hoverDataX = 0.0;
+    keel::f64 m_hoverDataY = 0.0;
+    bool m_hasHoverTip = false;
+    PlotDataTip m_hoverTip{};
+    keel::Array<PlotDataTip> m_pinnedTips{};
+    keel::String m_statusBanner{};
+
+    // Persistent per-frame scene storage (stays alive until `Context::EndFrame` executes `CanvasWidget` draw thunk).
+    keel::Arena m_frameArena{1024u * 1024u};
+    FigureSceneView m_frameScene{};
+    keel::i32 m_frameFocusedId = -1;
+    Color m_frameActiveAccent{};
+    UiTheme m_frameTheme{};
+};
+
+} // namespace guikit::plot

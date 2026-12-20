@@ -1,0 +1,96 @@
+#pragma once
+
+#include "guikit/context.hpp"
+#include "guikit/core/geometry.hpp"
+#include "guikit/plot/i_figure_host.hpp"
+#include "guikit/plot/plot_types.hpp"
+#include "keel/arena.h"
+#include "keel/array.h"
+#include "keel/core.h"
+#include "keel/function.h"
+#include "keel/smart_ptr.h"
+#include "keel/string.h"
+
+namespace guikit::plot {
+
+/// Configuration and callbacks for `FiguresGallery`.
+struct FiguresGalleryOptions {
+    bool compactLayout = false;
+    bool showStatusBar = true;
+    bool collapsibleSingleColumn = true;
+    bool selectable = false;
+    bool showCreateButton = false;
+    bool allowCloseFigure = false;
+    keel::StringRef activeBadgeText{"active"};
+    keel::StringRef emptyTitle{"No open figures."};
+    keel::StringRef emptyHint{};
+    keel::StringRef windowMetricsText{};
+    keel::Function<void(keel::i32 figId)> onOpenFigure{};
+    keel::Function<void(keel::i32 figId, keel::i32 axesId)> onOpenSubplot{};
+    keel::Function<void(keel::i32 figId)> onOpenWindow{};
+    keel::Function<void()> onCreateFigure{};
+    keel::Function<void(keel::i32 figId)> onCloseFigure{};
+};
+
+/// Live thumbnail gallery of figures backed by any `IFigureHost`.
+class FiguresGallery {
+public:
+    explicit FiguresGallery(keel::u32 defaultColumns = 1u) noexcept
+        : m_columns((defaultColumns < 1u) ? 1u : ((defaultColumns > 4u) ? 4u : defaultColumns)) {}
+
+    void Render(
+        Context& ui,
+        IFigureHost& host,
+        const FiguresGalleryOptions& opts = {}
+    );
+
+    [[nodiscard]] keel::u32 Columns() const noexcept { return m_columns; }
+    void SetColumns(keel::u32 cols) noexcept {
+        m_columns = (cols < 1u) ? 1u : ((cols > 4u) ? 4u : cols);
+    }
+
+    [[nodiscard]] PreviewAspect AspectRatio() const noexcept { return m_aspect; }
+    void SetAspectRatio(PreviewAspect aspect) noexcept { m_aspect = aspect; }
+
+    [[nodiscard]] keel::i32 SelectedFigureId() const noexcept { return m_selectedFigId; }
+    void SetSelectedFigureId(keel::i32 figId) noexcept { m_selectedFigId = figId; }
+
+    [[nodiscard]] keel::usize CachedPreviewCount() const noexcept { return m_entries.size(); }
+    [[nodiscard]] bool IsFigureExpanded(keel::i32 figId) const noexcept;
+    void SetFigureExpanded(keel::i32 figId, bool expanded) noexcept;
+    [[nodiscard]] Rect CardRect(keel::i32 figId) const noexcept;
+    [[nodiscard]] Rect HeaderRect(keel::i32 figId) const noexcept;
+    [[nodiscard]] Rect PreviewRect(keel::i32 figId) const noexcept;
+    [[nodiscard]] bool HasPreviewData(keel::i32 figId) const noexcept;
+    void Clear() noexcept;
+
+private:
+    struct PreviewEntry {
+        keel::i32 figNodeId = -1;
+        keel::u64 syncedFigGen = 0u;
+        keel::u64 syncedSceneGen = 0u;
+        keel::u64 syncedRawSceneGen = 0u;
+        keel::u32 finalizedWidthBucket = 0u;
+        bool hasData = false;
+        bool expanded = true;
+        Rect lastCardRect{};
+        Rect lastHeaderRect{};
+        Rect lastPreviewRect{};
+        keel::Arena previewArena{512u * 1024u};
+        FigureSceneView previewScene{};
+        PlotBaseLayerCache pixelCache{};
+    };
+
+    [[nodiscard]] PreviewEntry* FindOrCreateEntry(keel::i32 figId);
+    void PruneClosedEntries(keel::ArrayRef<FigureSummary> figs);
+
+    keel::u32 m_columns = 1u;
+    PreviewAspect m_aspect = PreviewAspect::Widescreen16x9;
+    keel::f32 m_lastContentWidth = 240.0f;
+    keel::i32 m_selectedFigId = -1;
+    keel::i32 m_contextMenuFigId = -1;
+    keel::String m_filter{};
+    keel::Array<keel::UniquePtr<PreviewEntry>> m_entries{};
+};
+
+} // namespace guikit::plot
