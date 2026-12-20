@@ -584,22 +584,25 @@ void Cartesian2DRenderer::DrawAxesBorderAndTitles(
     const keel::f32 lbl_fs = base_fs * 1.1f;
     const keel::f32 title_fs = base_fs * 1.2f;
 
+    const keel::f32 title_span_w = keel::max(pr.w + 40.0f, box.outerRect.w + 24.0f);
+    const keel::f32 title_x = pr.Center().x - title_span_w * 0.5f;
+
     if (!ax.visible) {
         if (!ax.title.empty() && !ax.subtitle.empty()) {
             canvas.DrawTextBoxStyled(
                 ax.title,
-                Rect(pr.x - 20.0f, pr.y - title_fs * 2.35f, pr.w + 40.0f, title_fs * 1.25f),
+                Rect(title_x, pr.y - title_fs * 2.35f, title_span_w, title_fs * 1.25f),
                 title_fs, fg, FontStyle::Bold, 0.5f, 0.5f
             );
             canvas.DrawTextBox(
                 ax.subtitle,
-                Rect(pr.x - 20.0f, pr.y - title_fs * 1.15f, pr.w + 40.0f, base_fs * 1.2f),
+                Rect(title_x, pr.y - title_fs * 1.15f, title_span_w, base_fs * 1.2f),
                 base_fs, fg, 0.5f, 0.5f
             );
         } else if (!ax.title.empty()) {
             canvas.DrawTextBoxStyled(
                 ax.title,
-                Rect(pr.x - 20.0f, pr.y - title_fs * 1.45f, pr.w + 40.0f, title_fs * 1.3f),
+                Rect(title_x, pr.y - title_fs * 1.45f, title_span_w, title_fs * 1.3f),
                 title_fs, fg, FontStyle::Bold, 0.5f, 0.5f
             );
         }
@@ -629,18 +632,18 @@ void Cartesian2DRenderer::DrawAxesBorderAndTitles(
     if (!ax.title.empty() && !ax.subtitle.empty()) {
         canvas.DrawTextBoxStyled(
             ax.title,
-            Rect(pr.x - 20.0f, pr.y - title_fs * 2.35f, pr.w + 40.0f, title_fs * 1.25f),
+            Rect(title_x, pr.y - title_fs * 2.35f, title_span_w, title_fs * 1.25f),
             title_fs, fg, FontStyle::Bold, 0.5f, 0.5f
         );
         canvas.DrawTextBox(
             ax.subtitle,
-            Rect(pr.x - 20.0f, pr.y - title_fs * 1.15f, pr.w + 40.0f, base_fs * 1.2f),
+            Rect(title_x, pr.y - title_fs * 1.15f, title_span_w, base_fs * 1.2f),
             base_fs, fg, 0.5f, 0.5f
         );
     } else if (!ax.title.empty()) {
         canvas.DrawTextBoxStyled(
             ax.title,
-            Rect(pr.x - 20.0f, pr.y - title_fs * 1.45f, pr.w + 40.0f, title_fs * 1.3f),
+            Rect(title_x, pr.y - title_fs * 1.45f, title_span_w, title_fs * 1.3f),
             title_fs, fg, FontStyle::Bold, 0.5f, 0.5f
         );
     }

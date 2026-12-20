@@ -1118,6 +1118,37 @@ void TestFigureCanvasManipulationCursors() {
     }
 }
 
+void TestSubplotTopMarginAndAspectTitleSpan() {
+    using namespace guikit;
+    using namespace guikit::plot;
+    keel::Arena arena(64u * 1024u);
+
+    FigureDocument doc;
+    auto& ax = doc.AddSubplot(3, 3, 1, "1. Source Image");
+    ax.visible = false;
+    ax.hasDataAspect = true;
+    ax.darX = 1.0;
+    ax.darY = 1.0;
+    ax.posLeft = 0.08;
+    ax.posBottom = 0.72;
+    ax.posWidth = 0.25;
+    ax.posHeight = 0.27; // top at 0.99 -> without top margin guard, plotRect.y < 18px
+    ax.hasExplicitXLim = true; ax.xLo = 0.5; ax.xHi = 100.5;
+    ax.hasExplicitYLim = true; ax.yLo = 0.5; ax.yHi = 100.5;
+    // Add second axes so nAxes > 1 (exercises multi-subplot path)
+    auto& ax2 = doc.AddSubplot(3, 3, 2, "2. Filtered");
+    ax2.visible = false;
+
+    const FigureSceneView view = doc.BuildView(arena);
+    NullCanvas nullCanvas;
+    Rect superRect{};
+    keel::Array<ResolvedAxesBox> boxes;
+    AxesLayout::ComputeFigureLayout(view, {}, Rect(0.0f, 0.0f, 960.0f, 640.0f), &nullCanvas, superRect, boxes);
+    Check(boxes.size() == 2u, "Subplot top margin test produced 2 layout boxes");
+    Check(boxes[0u].plotRect.y >= 18.0f, "Top-row subplot preserves at least 18px top margin for title");
+    Check(boxes[0u].outerRect.w >= boxes[0u].plotRect.w, "Subplot outerRect spans full cell width for title centering");
+}
+
 } // namespace
 
 int main() {
@@ -1133,6 +1164,7 @@ int main() {
     TestMarkerSizeClampAndSymmetricTextBox();
     Test3DPolarTextAutoLegendAndCacheInvalidation();
     TestFigureCanvasManipulationCursors();
+    TestSubplotTopMarginAndAspectTitleSpan();
 
     keel::println("test_plot: {} passed, {} failed", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

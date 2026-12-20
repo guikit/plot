@@ -75,6 +75,14 @@ void AxesLayout::ComputeFigureLayout(
             if (targetR - targetL > 48.0f && targetB - targetT > 48.0f) {
                 plotR = Rect(targetL, targetT, targetR - targetL, targetB - targetT);
             }
+        } else if ((!ax.title.empty() || !ax.subtitle.empty()) && work.h >= 120.0f) {
+            const keel::f32 topNeed = !ax.subtitle.empty() ? 26.0f : 18.0f;
+            const keel::f32 minTopY = work.y + topNeed;
+            if (plotR.y < minTopY && plotR.Bottom() - minTopY > 24.0f) {
+                const keel::f32 shift = minTopY - plotR.y;
+                plotR.y += shift;
+                plotR.h -= shift;
+            }
         }
         box.outerRect = plotR;
 
