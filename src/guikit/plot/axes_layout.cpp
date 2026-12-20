@@ -1,5 +1,6 @@
 #include "guikit/plot/axes_layout.hpp"
 
+#include "guikit/plot/tick_engine.hpp"
 #include "guikit/text/text_util.hpp"
 #include "keel/algo.h"
 #include "keel/math.h"
@@ -86,37 +87,119 @@ void AxesLayout::ComputeFigureLayout(
         }
         box.outerRect = plotR;
 
+        const keel::f32 cbThick = 16.0f;
+        const keel::f32 cbFs = keel::clamp(ax.fontSize, 9.0f, 13.0f);
+        keel::f32 cbLabelExtra = 38.0f;
+        keel::f32 cbGap = 12.0f;
         if (ax.colorbarVisible) {
             box.hasColorbar = true;
             const keel::StringRef loc = ax.colorbarLocation;
-            const keel::f32 barThick = 16.0f;
-            const keel::f32 labelExtra = ax.colorbarLabel.empty() ? 38.0f : 54.0f;
             if (loc == "northoutside" || loc == "southoutside") {
                 box.colorbarHorizontal = true;
-                const keel::f32 reserve = barThick + 28.0f;
-                if (plotR.h > reserve + 48.0f) {
+                cbLabelExtra = ax.colorbarLabel.empty() ? 22.0f : (cbFs * 1.4f + 22.0f);
+                const keel::f32 pad = (loc == "northoutside")
+                    ? ((ax.titleVisible && !ax.title.empty()) ? (keel::clamp(ax.fontSize * 1.05f, 9.5f, 15.0f) * 1.6f + 6.0f) : 8.0f)
+                    : ((!ax.visible) ? 8.0f : ((!ax.xLabelVisible || ax.xLabel.empty()) ? 24.0f : 42.0f));
+                const keel::f32 reserve = cbThick + cbLabelExtra + pad;
+                keel::f32 overflow = reserve;
+                if (loc == "northoutside") {
+                    keel::f32 minTop = work.y + 8.0f;
+                    for (keel::usize j = 0u; j < nAxes; ++j) {
+                        if (j == i || (singleFocus && fig.axes[j].nodeId != focusedAxesId)) continue;
+                        const AxesSceneView& other = fig.axes[j];
+                        const bool overlapX = (other.posLeft < ax.posLeft + ax.posWidth) &&
+                                              (other.posLeft + other.posWidth > ax.posLeft);
+                        const bool above = (other.posBottom + other.posHeight * 0.5) >
+                                           (ax.posBottom + ax.posHeight * 0.5);
+                        if (overlapX && above) {
+                            const keel::f32 otherBotPad = !other.visible ? 8.0f : ((!other.xLabelVisible || other.xLabel.empty()) ? 32.0f : 48.0f);
+                            const keel::f32 otherBotY = work.y + work.h - keel::as<keel::f32>(other.posBottom) * work.h + otherBotPad + 8.0f;
+                            minTop = keel::max(minTop, otherBotY);
+                        }
+                    }
+                    overflow = keel::max(0.0f, minTop - (plotR.y - reserve));
+                } else {
+                    keel::f32 maxBot = work.Bottom() - 8.0f;
+                    for (keel::usize j = 0u; j < nAxes; ++j) {
+                        if (j == i || (singleFocus && fig.axes[j].nodeId != focusedAxesId)) continue;
+                        const AxesSceneView& other = fig.axes[j];
+                        const bool overlapX = (other.posLeft < ax.posLeft + ax.posWidth) &&
+                                              (other.posLeft + other.posWidth > ax.posLeft);
+                        const bool below = (other.posBottom + other.posHeight * 0.5) <
+                                           (ax.posBottom + ax.posHeight * 0.5);
+                        if (overlapX && below) {
+                            const keel::f32 otherTopPad = ((other.titleVisible && !other.title.empty()) || !other.subtitle.empty())
+                                ? (!other.visible ? 30.0f : 34.0f)
+                                : (!other.visible ? 8.0f : 16.0f);
+                            const keel::f32 otherTopY = work.y + work.h - keel::as<keel::f32>(other.posBottom + other.posHeight) * work.h - otherTopPad - 8.0f;
+                            maxBot = keel::min(maxBot, otherTopY);
+                        }
+                    }
+                    overflow = keel::max(0.0f, (plotR.Bottom() + reserve) - maxBot);
+                }
+                if (plotR.h > overflow + 48.0f) {
                     if (loc == "northoutside") {
-                        box.colorbarRect = Rect(plotR.x, plotR.y + 4.0f, plotR.w, barThick);
-                        plotR.y += reserve;
-                        plotR.h -= reserve;
+                        plotR.y += overflow;
+                        plotR.h -= overflow;
                     } else {
-                        plotR.h -= reserve;
-                        box.colorbarRect = Rect(plotR.x, plotR.Bottom() + 22.0f, plotR.w, barThick);
+                        plotR.h -= overflow;
                     }
                 } else {
                     box.hasColorbar = false;
                 }
             } else {
                 box.colorbarHorizontal = false;
-                const keel::f32 reserve = barThick + labelExtra;
-                if (plotR.w > reserve + 48.0f) {
+                const ComputedAxisTicks ct = TickEngine::ComputeLinear(
+                    ax.cLo, ax.cHi, keel::max(64.0f, plotR.h), false
+                );
+                keel::f32 maxTickW = 22.0f;
+                for (keel::usize ti = 0u; ti < ct.majorLabels.size(); ++ti) {
+                    maxTickW = keel::max(maxTickW, TextUtil::MeasureWidth(ct.majorLabels[ti].as_ref(), cbFs, canvas));
+                }
+                maxTickW = keel::clamp(maxTickW, 22.0f, 64.0f);
+                cbLabelExtra = 5.0f + maxTickW + (ax.colorbarLabel.empty() ? 8.0f : (cbFs * 1.4f + 10.0f));
+                cbGap = (loc == "westoutside")
+                    ? ((!ax.visible) ? 10.0f : ((!ax.yLabelVisible || ax.yLabel.empty()) ? 36.0f : 54.0f))
+                    : (ax.yyEnabled ? ((!ax.y2LabelVisible || ax.yLabel2.empty()) ? 44.0f : 60.0f) : 12.0f);
+                const keel::f32 reserve = cbGap + cbThick + cbLabelExtra;
+                keel::f32 overflow = reserve;
+                if (loc == "westoutside") {
+                    keel::f32 minLeft = work.x + 8.0f;
+                    for (keel::usize j = 0u; j < nAxes; ++j) {
+                        if (j == i || (singleFocus && fig.axes[j].nodeId != focusedAxesId)) continue;
+                        const AxesSceneView& other = fig.axes[j];
+                        const bool overlapY = (other.posBottom < ax.posBottom + ax.posHeight) &&
+                                              (other.posBottom + other.posHeight > ax.posBottom);
+                        const bool toLeft = (other.posLeft + other.posWidth * 0.5) <
+                                            (ax.posLeft + ax.posWidth * 0.5);
+                        if (overlapY && toLeft) {
+                            minLeft = keel::max(minLeft, work.x + keel::as<keel::f32>(other.posLeft + other.posWidth) * work.w + 16.0f);
+                        }
+                    }
+                    overflow = keel::max(0.0f, minLeft - (plotR.x - reserve));
+                } else {
+                    keel::f32 maxRight = work.Right() - 8.0f;
+                    for (keel::usize j = 0u; j < nAxes; ++j) {
+                        if (j == i || (singleFocus && fig.axes[j].nodeId != focusedAxesId)) continue;
+                        const AxesSceneView& other = fig.axes[j];
+                        const bool overlapY = (other.posBottom < ax.posBottom + ax.posHeight) &&
+                                              (other.posBottom + other.posHeight > ax.posBottom);
+                        const bool toRight = (other.posLeft + other.posWidth * 0.5) >
+                                             (ax.posLeft + ax.posWidth * 0.5);
+                        if (overlapY && toRight) {
+                            const keel::f32 otherLeftPad = !other.visible ? 8.0f : ((!other.yLabelVisible || other.yLabel.empty()) ? 46.0f : 62.0f);
+                            const keel::f32 otherLeft = work.x + keel::as<keel::f32>(other.posLeft) * work.w - otherLeftPad - 8.0f;
+                            maxRight = keel::min(maxRight, otherLeft);
+                        }
+                    }
+                    overflow = keel::max(0.0f, (plotR.Right() + reserve) - maxRight);
+                }
+                if (plotR.w > overflow + 48.0f) {
                     if (loc == "westoutside") {
-                        box.colorbarRect = Rect(plotR.x + 6.0f, plotR.y, barThick, plotR.h);
-                        plotR.x += reserve;
-                        plotR.w -= reserve;
+                        plotR.x += overflow;
+                        plotR.w -= overflow;
                     } else {
-                        plotR.w -= reserve;
-                        box.colorbarRect = Rect(plotR.Right() + 12.0f, plotR.y, barThick, plotR.h);
+                        plotR.w -= overflow;
                     }
                 } else {
                     box.hasColorbar = false;
@@ -277,6 +360,43 @@ void AxesLayout::ComputeFigureLayout(
             box.legendRect = Rect(keel::round(lx), keel::round(ly), keel::round(legW), keel::round(legH));
         }
 
+        if (box.hasColorbar) {
+            const keel::StringRef loc = ax.colorbarLocation;
+            if (box.colorbarHorizontal) {
+                if (loc == "northoutside") {
+                    const keel::f32 titlePad = (ax.titleVisible && !ax.title.empty())
+                        ? (keel::clamp(ax.fontSize * 1.05f, 9.5f, 15.0f) * 1.6f + 6.0f)
+                        : 8.0f;
+                    box.colorbarRect = Rect(
+                        box.plotRect.x,
+                        keel::max(work.y + 2.0f, box.plotRect.y - cbThick - titlePad),
+                        box.plotRect.w,
+                        cbThick
+                    );
+                } else {
+                    const keel::f32 botPad = (!ax.visible)
+                        ? 8.0f
+                        : ((!ax.xLabelVisible || ax.xLabel.empty()) ? 24.0f : 42.0f);
+                    box.colorbarRect = Rect(box.plotRect.x, box.plotRect.Bottom() + botPad, box.plotRect.w, cbThick);
+                }
+            } else if (loc == "westoutside") {
+                const keel::f32 leftPad = (!ax.visible)
+                    ? 10.0f
+                    : ((!ax.yLabelVisible || ax.yLabel.empty()) ? 36.0f : 54.0f);
+                box.colorbarRect = Rect(
+                    keel::max(work.x + 4.0f, box.plotRect.x - leftPad - cbThick - 8.0f),
+                    box.plotRect.y,
+                    cbThick,
+                    box.plotRect.h
+                );
+            } else {
+                const keel::f32 rightGap = ax.yyEnabled
+                    ? ((!ax.y2LabelVisible || ax.yLabel2.empty()) ? 44.0f : 60.0f)
+                    : 12.0f;
+                box.colorbarRect = Rect(box.plotRect.Right() + rightGap, box.plotRect.y, cbThick, box.plotRect.h);
+            }
+        }
+
         const keel::f32 baseFs = keel::clamp(ax.fontSize * 1.05f, 9.5f, 15.0f);
         const keel::f32 lblFs = baseFs * 1.1f;
         const keel::f32 titleFs = baseFs * 1.2f;
@@ -328,11 +448,15 @@ void AxesLayout::ComputeFigureLayout(
             keel::f32 cbR = box.colorbarRect.Right();
             keel::f32 cbB = box.colorbarRect.Bottom();
             if (box.colorbarHorizontal) {
-                cbB += 20.0f;
+                if (ax.colorbarLocation == "northoutside") {
+                    cbT -= cbLabelExtra;
+                } else {
+                    cbB += cbLabelExtra;
+                }
             } else if (ax.colorbarLocation == "westoutside") {
-                cbL -= 26.0f;
+                cbL -= cbLabelExtra;
             } else {
-                cbR += ax.colorbarLabel.empty() ? 28.0f : 44.0f;
+                cbR += cbLabelExtra;
             }
             cardL = keel::min(cardL, cbL);
             cardT = keel::min(cardT, cbT);

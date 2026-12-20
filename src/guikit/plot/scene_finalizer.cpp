@@ -171,6 +171,13 @@ AxesSceneView SceneFinalizer::FinalizeAxes(
     keel::usize cycleIdx = 0u;
     keel::u32 legendCount = 0u;
 
+    const bool needAutoX = !ax.hasExplicitXLim;
+    const bool needAutoY = !ax.hasExplicitYLim;
+    const bool needAutoY2 = ax.yyEnabled && !ax.hasExplicitY2Lim;
+    const bool needAutoZ = !ax.hasExplicitZLim && ax.is3D;
+    const bool needAutoR = ax.polar && !ax.hasExplicitRLim;
+    const bool needAutoC = !ax.hasExplicitCLim;
+
     for (keel::usize i = 0u; i < nSeries; ++i) {
         SeriesSceneView s = raw.series[i];
         if (s.rawPointCount == 0u) {
@@ -199,35 +206,42 @@ AxesSceneView SceneFinalizer::FinalizeAxes(
         if (s.visible) {
             const bool isRight = s.rightYAxis && ax.yyEnabled;
             const bool yLog = isRight ? ax.y2Log : ax.yLog;
+            const bool needTargetY = isRight ? needAutoY2 : needAutoY;
             RangeAccum& targetY = isRight ? ry2 : ry;
 
             if (s.kind == ChartKind::ImageIndexed || s.kind == ChartKind::ImageRgb || s.kind == ChartKind::Heatmap) {
                 hasImage = true;
-                const keel::usize origR = (s.gridRows > 0u) ? keel::as<keel::usize>(s.gridRows)
-                                                            : (s.imageRows > 0u ? keel::as<keel::usize>(s.imageRows) : 1u);
-                const keel::usize origC = (s.gridCols > 0u) ? keel::as<keel::usize>(s.gridCols)
-                                                            : (s.imageCols > 0u ? keel::as<keel::usize>(s.imageCols) : 1u);
-                keel::f64 xf = 1.0;
-                keel::f64 xl = keel::as<keel::f64>(origC);
-                if (!s.x.empty()) {
-                    xf = s.x[0u];
-                    xl = (s.x.size() >= 2u) ? s.x[s.x.size() - 1u] : xf;
-                    if (xl < xf) keel::swap(xf, xl);
+                if (needAutoX || needTargetY) {
+                    const keel::usize origR = (s.gridRows > 0u) ? keel::as<keel::usize>(s.gridRows)
+                                                                : (s.imageRows > 0u ? keel::as<keel::usize>(s.imageRows) : 1u);
+                    const keel::usize origC = (s.gridCols > 0u) ? keel::as<keel::usize>(s.gridCols)
+                                                                : (s.imageCols > 0u ? keel::as<keel::usize>(s.imageCols) : 1u);
+                    keel::f64 xf = 1.0;
+                    keel::f64 xl = keel::as<keel::f64>(origC);
+                    if (!s.x.empty()) {
+                        xf = s.x[0u];
+                        xl = (s.x.size() >= 2u) ? s.x[s.x.size() - 1u] : xf;
+                        if (xl < xf) keel::swap(xf, xl);
+                    }
+                    keel::f64 yf = 1.0;
+                    keel::f64 yl = keel::as<keel::f64>(origR);
+                    if (!s.y.empty()) {
+                        yf = s.y[0u];
+                        yl = (s.y.size() >= 2u) ? s.y[s.y.size() - 1u] : yf;
+                        if (yl < yf) keel::swap(yf, yl);
+                    }
+                    const keel::f64 hx = (origC > 1u) ? (0.5 * (xl - xf) / keel::as<keel::f64>(origC - 1u)) : 0.5;
+                    const keel::f64 hy = (origR > 1u) ? (0.5 * (yl - yf) / keel::as<keel::f64>(origR - 1u)) : 0.5;
+                    if (needAutoX) {
+                        rx.Include(xf - hx, ax.xLog);
+                        rx.Include(xl + hx, ax.xLog);
+                    }
+                    if (needTargetY) {
+                        targetY.Include(yf - hy, yLog);
+                        targetY.Include(yl + hy, yLog);
+                    }
                 }
-                keel::f64 yf = 1.0;
-                keel::f64 yl = keel::as<keel::f64>(origR);
-                if (!s.y.empty()) {
-                    yf = s.y[0u];
-                    yl = (s.y.size() >= 2u) ? s.y[s.y.size() - 1u] : yf;
-                    if (yl < yf) keel::swap(yf, yl);
-                }
-                const keel::f64 hx = (origC > 1u) ? (0.5 * (xl - xf) / keel::as<keel::f64>(origC - 1u)) : 0.5;
-                const keel::f64 hy = (origR > 1u) ? (0.5 * (yl - yf) / keel::as<keel::f64>(origR - 1u)) : 0.5;
-                rx.Include(xf - hx, ax.xLog);
-                rx.Include(xl + hx, ax.xLog);
-                targetY.Include(yf - hy, yLog);
-                targetY.Include(yl + hy, yLog);
-                if (s.kind != ChartKind::ImageRgb) {
+                if (needAutoC && s.kind != ChartKind::ImageRgb) {
                     for (keel::usize k = 0u; k < s.cdata.size(); ++k) {
                         rc.Include(s.cdata[k]);
                     }
@@ -237,61 +251,85 @@ AxesSceneView SceneFinalizer::FinalizeAxes(
             } else if (s.kind == ChartKind::BoxChart) {
                 hasNonImage = true;
                 hasBarLike = true;
-                for (keel::usize b = 0u; b < s.boxes.size(); ++b) {
-                    const BoxSummaryView& bx = s.boxes[b];
-                    rx.Include(bx.xPos - bx.boxWidth * 0.75, ax.xLog);
-                    rx.Include(bx.xPos + bx.boxWidth * 0.75, ax.xLog);
-                    targetY.Include(bx.whiskerLo, yLog);
-                    targetY.Include(bx.whiskerHi, yLog);
-                    targetY.Include(bx.q1, yLog);
-                    targetY.Include(bx.q3, yLog);
-                    for (keel::usize o = 0u; o < bx.outliers.size(); ++o) {
-                        targetY.Include(bx.outliers[o], yLog);
+                if (needAutoX || needTargetY) {
+                    for (keel::usize b = 0u; b < s.boxes.size(); ++b) {
+                        const BoxSummaryView& bx = s.boxes[b];
+                        if (needAutoX) {
+                            rx.Include(bx.xPos - bx.boxWidth * 0.75, ax.xLog);
+                            rx.Include(bx.xPos + bx.boxWidth * 0.75, ax.xLog);
+                        }
+                        if (needTargetY) {
+                            targetY.Include(bx.whiskerLo, yLog);
+                            targetY.Include(bx.whiskerHi, yLog);
+                            targetY.Include(bx.q1, yLog);
+                            targetY.Include(bx.q3, yLog);
+                            for (keel::usize o = 0u; o < bx.outliers.size(); ++o) {
+                                targetY.Include(bx.outliers[o], yLog);
+                            }
+                        }
                     }
                 }
             } else if (s.kind == ChartKind::ConstantLine) {
                 hasNonImage = true;
                 if (!s.x.empty() && s.y.empty()) {
                     const bool isY = !s.aux1.empty() && (s.aux1[0u] > 0.5);
-                    if (isY) {
+                    if (isY && needTargetY) {
                         for (keel::usize k = 0u; k < s.x.size(); ++k) targetY.Include(s.x[k], yLog);
-                    } else {
+                    } else if (!isY && needAutoX) {
                         for (keel::usize k = 0u; k < s.x.size(); ++k) rx.Include(s.x[k], ax.xLog);
                     }
-                } else if (!s.y.empty() && s.x.empty()) {
+                } else if (!s.y.empty() && s.x.empty() && needTargetY) {
                     for (keel::usize k = 0u; k < s.y.size(); ++k) targetY.Include(s.y[k], yLog);
                 }
             } else if (s.kind == ChartKind::Surface || s.kind == ChartKind::Contour) {
                 hasNonImage = true;
-                for (keel::usize k = 0u; k < s.x.size(); ++k) rx.Include(s.x[k], ax.xLog);
-                for (keel::usize k = 0u; k < s.y.size(); ++k) targetY.Include(s.y[k], yLog);
-                for (keel::usize k = 0u; k < s.z.size(); ++k) rz.Include(s.z[k], ax.zLog);
-                if (!s.cdata.empty()) {
-                    for (keel::usize k = 0u; k < s.cdata.size(); ++k) rc.Include(s.cdata[k]);
-                } else {
-                    for (keel::usize k = 0u; k < s.z.size(); ++k) rc.Include(s.z[k]);
+                if (needAutoX) {
+                    for (keel::usize k = 0u; k < s.x.size(); ++k) rx.Include(s.x[k], ax.xLog);
+                }
+                if (needTargetY) {
+                    for (keel::usize k = 0u; k < s.y.size(); ++k) targetY.Include(s.y[k], yLog);
+                }
+                if (needAutoZ) {
+                    for (keel::usize k = 0u; k < s.z.size(); ++k) rz.Include(s.z[k], ax.zLog);
+                }
+                if (needAutoC) {
+                    if (!s.cdata.empty()) {
+                        for (keel::usize k = 0u; k < s.cdata.size(); ++k) rc.Include(s.cdata[k]);
+                    } else {
+                        for (keel::usize k = 0u; k < s.z.size(); ++k) rc.Include(s.z[k]);
+                    }
                 }
             } else {
                 hasNonImage = true;
                 const keel::usize ny = s.y.size();
                 const keel::usize nx = s.x.size();
+                if (s.kind == ChartKind::Bar || s.kind == ChartKind::Histogram || s.kind == ChartKind::Area) {
+                    hasBarLike = true;
+                }
                 if (ax.polar) {
-                    for (keel::usize k = 0u; k < ny; ++k) {
-                        rr.Include(keel::abs(s.y[k]), false);
+                    if (needAutoR) {
+                        for (keel::usize k = 0u; k < ny; ++k) {
+                            rr.Include(keel::abs(s.y[k]), false);
+                        }
                     }
                 } else {
-                    for (keel::usize k = 0u; k < nx; ++k) rx.Include(s.x[k], ax.xLog);
-                    for (keel::usize k = 0u; k < ny; ++k) targetY.Include(s.y[k], yLog);
-                    for (keel::usize k = 0u; k < s.z.size(); ++k) rz.Include(s.z[k], ax.zLog);
-                    if (s.kind == ChartKind::Bar || s.kind == ChartKind::Histogram || s.kind == ChartKind::Area) {
-                        hasBarLike = true;
+                    if (needAutoX) {
+                        for (keel::usize k = 0u; k < nx; ++k) rx.Include(s.x[k], ax.xLog);
+                    }
+                    if (needTargetY) {
+                        for (keel::usize k = 0u; k < ny; ++k) targetY.Include(s.y[k], yLog);
+                    }
+                    if (needAutoZ) {
+                        for (keel::usize k = 0u; k < s.z.size(); ++k) rz.Include(s.z[k], ax.zLog);
+                    }
+                    if (needTargetY && (s.kind == ChartKind::Bar || s.kind == ChartKind::Histogram || s.kind == ChartKind::Area)) {
                         targetY.Include(s.baseValue, yLog);
                     }
-                    if (s.kind == ChartKind::Bar && s.barWidth > 0.0 && nx > 0u) {
+                    if (needAutoX && s.kind == ChartKind::Bar && s.barWidth > 0.0 && nx > 0u) {
                         rx.Include(s.x[0u] - s.barWidth * 0.65, ax.xLog);
                         rx.Include(s.x[nx - 1u] + s.barWidth * 0.65, ax.xLog);
                     }
-                    if (s.kind == ChartKind::ErrorBar) {
+                    if (needTargetY && s.kind == ChartKind::ErrorBar) {
                         const keel::usize nErr = keel::min(ny, s.aux1.size());
                         for (keel::usize k = 0u; k < nErr; ++k) {
                             const keel::f64 loE = s.aux1[k];
@@ -300,7 +338,7 @@ AxesSceneView SceneFinalizer::FinalizeAxes(
                             targetY.Include(s.y[k] + keel::abs(hiE), yLog);
                         }
                     }
-                    if (!s.cdata.empty() && s.cdataCols <= 1u) {
+                    if (needAutoC && !s.cdata.empty() && s.cdataCols <= 1u) {
                         for (keel::usize k = 0u; k < s.cdata.size(); ++k) rc.Include(s.cdata[k]);
                     }
                 }
@@ -458,8 +496,9 @@ AxesSceneView SceneFinalizer::FinalizeAxes(
                     yDecimated = true;
                 }
             } else if (s.kind == ChartKind::Surface || s.kind == ChartKind::Contour) {
+                const keel::u32 maxGridCells = (!s.is3D && !ax.is3D && s.kind == ChartKind::Surface) ? 131072u : 14400u;
                 SeriesSceneView dec{};
-                if (Decimator::Decimate2DSurface(s, 14400u, arena, dec)) {
+                if (Decimator::Decimate2DSurface(s, maxGridCells, arena, dec)) {
                     s = dec;
                     xDecimated = true;
                     yDecimated = true;

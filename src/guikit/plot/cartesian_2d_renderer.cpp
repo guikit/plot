@@ -211,17 +211,55 @@ void Cartesian2DRenderer::DrawSignalSeries(
             if (s.x.empty() && !useYSlice) break;
             const bool is_y = useYSlice || (!s.aux1.empty() && (s.aux1[0u] > 0.5));
             const keel::f64 val = useYSlice ? s.y[0u] : s.x[0u];
+            const Color raw_lbl_col = (s.faceMode == ColorMode::Fixed)
+                ? WithPlotAlpha(s.faceColor)
+                : WithPlotAlpha(s.color);
+            const Color lbl_col = AdaptNeutralInkForSurface(raw_lbl_col, fig_bg);
+            const keel::f32 cl_fs = keel::clamp(s.fontSize > 0.0f ? s.fontSize * 1.05f : 10.5f, 9.0f, 15.0f);
+            const FontStyle cl_style = (s.fontBold && s.fontItalic)
+                ? FontStyle::BoldItalic
+                : (s.fontBold ? FontStyle::Bold : (s.fontItalic ? FontStyle::Italic : FontStyle::Regular));
+            const keel::f32 box_h = cl_fs * 1.3f;
             if (is_y) {
                 const keel::f32 sy = TickEngine::DataToScreenY(val, yLo, yHi, yLog, y_rev, pr);
                 MarkerPainter::DrawStyledSegment(canvas, Vec2(pr.x, sy), Vec2(pr.Right(), sy), s.lineStyle, line_col, lw);
                 if (!s.label.empty()) {
-                    canvas.DrawText(s.label, Vec2(pr.x + 6.0f, sy - 4.0f), 10.5f, line_col);
+                    keel::f32 box_x = pr.x + 6.0f;
+                    keel::f32 box_w = keel::max(12.0f, pr.w - 12.0f);
+                    keel::f32 align_x = 1.0f;
+                    if (s.halign == 0u) {
+                        align_x = 0.0f;
+                    } else if (s.halign == 1u) {
+                        box_x = pr.x;
+                        box_w = pr.w;
+                        align_x = 0.5f;
+                    } else {
+                        box_x = pr.x;
+                        box_w = keel::max(12.0f, pr.w - 6.0f);
+                        align_x = 1.0f;
+                    }
+                    keel::f32 ly = sy - box_h - 1.0f;
+                    if (s.valign == 1u) {
+                        ly = sy - box_h * 0.5f;
+                    } else if (s.valign == 2u) {
+                        ly = sy + 2.0f;
+                    } else if (ly < pr.y + 1.0f) {
+                        ly = sy + 2.0f;
+                    }
+                    canvas.DrawTextBoxStyled(s.label, Rect(box_x, ly, box_w, box_h), cl_fs, lbl_col, cl_style, align_x, 0.5f);
                 }
             } else {
                 const keel::f32 sx = TickEngine::DataToScreenX(val, st.xLo, st.xHi, ax.xLog, ax.xReverse, pr);
                 MarkerPainter::DrawStyledSegment(canvas, Vec2(sx, pr.y), Vec2(sx, pr.Bottom()), s.lineStyle, line_col, lw);
                 if (!s.label.empty()) {
-                    canvas.DrawText(s.label, Vec2(sx + 4.0f, pr.y + 14.0f), 10.5f, line_col);
+                    const keel::f32 tw = canvas.MeasureTextStyled(s.label, cl_fs, cl_style).x;
+                    keel::f32 ly = pr.y + 4.0f;
+                    if (s.valign == 1u) ly = pr.Center().y - box_h * 0.5f;
+                    else if (s.valign == 2u) ly = pr.Bottom() - box_h - 4.0f;
+                    keel::f32 lx = sx + 5.0f;
+                    if (s.halign == 0u) lx = sx - tw - 6.0f;
+                    else if (s.halign == 1u) lx = sx - tw * 0.5f;
+                    canvas.DrawTextBoxStyled(s.label, Rect(lx, ly, tw + 4.0f, box_h), cl_fs, lbl_col, cl_style, 0.0f, 0.5f);
                 }
             }
             break;

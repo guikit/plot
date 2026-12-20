@@ -1,6 +1,8 @@
 #include "guikit/plot/matrix_contour_renderer.hpp"
 
+#include "keel/hash.h"
 #include "keel/math.h"
+#include "keel/memory.h"
 #include "keel/number.h"
 #include "keel/static_array.h"
 #include "guikit/plot/marker_painter.hpp"
@@ -248,12 +250,251 @@ void drawImageOrHeatmap(
     }
 }
 
+[[nodiscard]] keel::u64 hashDoubleBits(keel::f64 v) noexcept {
+    keel::u64 bits = 0u;
+    keel::mem_copy(&bits, &v, sizeof(bits));
+    return bits;
+}
+
+void hashArrayExact(keel::Fnv1aHasher& h, keel::ArrayRef<keel::f64> arr) noexcept {
+    const keel::usize n = arr.size();
+    h.add_int(n);
+    if (n == 0u) return;
+    keel::u64 acc = 0xCBF29CE484222325ULL;
+    for (keel::usize i = 0u; i < n; ++i) {
+        const keel::u64 bits = hashDoubleBits(arr[i]);
+        acc = (acc ^ bits) * 0x9E3779B97F4A7C15ULL;
+        acc ^= (acc >> 32u);
+    }
+    h.add_int(acc);
+}
+
+struct SurfaceVert {
+    keel::f32 rx = 0.0f;
+    keel::f32 ry = 0.0f;
+    keel::f32 normC = 0.0f;
+    keel::u8 posOk = 0u;
+    keel::u8 cOk = 0u;
+};
+
+[[nodiscard]] bool isTopLeftEdgeI64(keel::i64 dx, keel::i64 dy) noexcept {
+    return (dy == 0 && dx > 0) || (dy < 0);
+}
+
+void rasterizeSurfaceTri(
+    keel::Array<keel::u32>& pixels,
+    keel::u32 rw,
+    keel::u32 rh,
+    const keel::StaticArray<keel::u32, 256>& lut256,
+    SurfaceVert v0,
+    SurfaceVert v1,
+    SurfaceVert v2,
+    bool isInterp,
+    keel::u32 flatAbgr
+) noexcept {
+    const keel::f32 maxCoord = 5.0e7f;
+    if (keel::abs(v0.rx) > maxCoord || keel::abs(v0.ry) > maxCoord ||
+        keel::abs(v1.rx) > maxCoord || keel::abs(v1.ry) > maxCoord ||
+        keel::abs(v2.rx) > maxCoord || keel::abs(v2.ry) > maxCoord) {
+        return;
+    }
+
+    const keel::f32 minFx = keel::min(v0.rx, keel::min(v1.rx, v2.rx));
+    const keel::f32 maxFx = keel::max(v0.rx, keel::max(v1.rx, v2.rx));
+    const keel::f32 minFy = keel::min(v0.ry, keel::min(v1.ry, v2.ry));
+    const keel::f32 maxFy = keel::max(v0.ry, keel::max(v1.ry, v2.ry));
+    if (maxFx < 0.0f || minFx >= keel::as<keel::f32>(rw) ||
+        maxFy < 0.0f || minFy >= keel::as<keel::f32>(rh)) {
+        return;
+    }
+
+    keel::i64 x0 = keel::round_i64(keel::as<keel::f64>(v0.rx) * 16.0);
+    keel::i64 y0 = keel::round_i64(keel::as<keel::f64>(v0.ry) * 16.0);
+    keel::i64 x1 = keel::round_i64(keel::as<keel::f64>(v1.rx) * 16.0);
+    keel::i64 y1 = keel::round_i64(keel::as<keel::f64>(v1.ry) * 16.0);
+    keel::i64 x2 = keel::round_i64(keel::as<keel::f64>(v2.rx) * 16.0);
+    keel::i64 y2 = keel::round_i64(keel::as<keel::f64>(v2.ry) * 16.0);
+    keel::f32 c0 = v0.normC;
+    keel::f32 c1 = v1.normC;
+    keel::f32 c2 = v2.normC;
+
+    keel::i64 area2 = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
+    if (area2 == 0) {
+        return;
+    }
+    if (area2 < 0) {
+        keel::i64 tx = x1; x1 = x2; x2 = tx;
+        keel::i64 ty = y1; y1 = y2; y2 = ty;
+        keel::f32 tc = c1; c1 = c2; c2 = tc;
+        area2 = -area2;
+    }
+
+    const keel::i32 minX = keel::max<keel::i32>(0, keel::as<keel::i32>(keel::floor(keel::as<keel::f64>(minFx))));
+    const keel::i32 maxX = keel::min<keel::i32>(keel::as<keel::i32>(rw) - 1, keel::as<keel::i32>(keel::ceil(keel::as<keel::f64>(maxFx))));
+    const keel::i32 minY = keel::max<keel::i32>(0, keel::as<keel::i32>(keel::floor(keel::as<keel::f64>(minFy))));
+    const keel::i32 maxY = keel::min<keel::i32>(keel::as<keel::i32>(rh) - 1, keel::as<keel::i32>(keel::ceil(keel::as<keel::f64>(maxFy))));
+    if (minX > maxX || minY > maxY) {
+        return;
+    }
+
+    // Edge coefficients for E(a, b, P) = (b.x - a.x)*(P.y - a.y) - (b.y - a.y)*(P.x - a.x)
+    const keel::i64 dx0 = x1 - x0, dy0 = y1 - y0;
+    const keel::i64 dx1 = x2 - x1, dy1 = y2 - y1;
+    const keel::i64 dx2 = x0 - x2, dy2 = y0 - y2;
+
+    const keel::i64 bias0 = isTopLeftEdgeI64(dx0, dy0) ? 0 : -1;
+    const keel::i64 bias1 = isTopLeftEdgeI64(dx1, dy1) ? 0 : -1;
+    const keel::i64 bias2 = isTopLeftEdgeI64(dx2, dy2) ? 0 : -1;
+
+    // Step in X by +1 pixel (+16 subpixels) and in Y by +1 pixel (+16 subpixels)
+    const keel::i64 stepX0 = -dy0 * 16, stepY0 = dx0 * 16;
+    const keel::i64 stepX1 = -dy1 * 16, stepY1 = dx1 * 16;
+    const keel::i64 stepX2 = -dy2 * 16, stepY2 = dx2 * 16;
+
+    const keel::i64 px0Fixed = keel::as<keel::i64>(minX) * 16 + 8;
+    const keel::i64 py0Fixed = keel::as<keel::i64>(minY) * 16 + 8;
+
+    keel::i64 eRow0 = dx0 * (py0Fixed - y0) - dy0 * (px0Fixed - x0) + bias0;
+    keel::i64 eRow1 = dx1 * (py0Fixed - y1) - dy1 * (px0Fixed - x1) + bias1;
+    keel::i64 eRow2 = dx2 * (py0Fixed - y2) - dy2 * (px0Fixed - x2) + bias2;
+
+    const keel::f64 invArea2 = 1.0 / keel::as<keel::f64>(area2);
+    // Exact barycentric weights for pixel P from unbiased edge functions:
+    // w0 = E(v1,v2,P)/area2, w1 = E(v2,v0,P)/area2, w2 = E(v0,v1,P)/area2.
+    // c(P) = c0 + (c1 - c0)*w1 + (c2 - c0)*w2.
+    const keel::f32 cStepX = isInterp
+        ? keel::as<keel::f32>((keel::as<keel::f64>(c1 - c0) * keel::as<keel::f64>(stepX2) +
+                               keel::as<keel::f64>(c2 - c0) * keel::as<keel::f64>(stepX0)) * invArea2)
+        : 0.0f;
+    const keel::f32 cStepY = isInterp
+        ? keel::as<keel::f32>((keel::as<keel::f64>(c1 - c0) * keel::as<keel::f64>(stepY2) +
+                               keel::as<keel::f64>(c2 - c0) * keel::as<keel::f64>(stepY0)) * invArea2)
+        : 0.0f;
+    keel::f32 cRow = isInterp
+        ? keel::as<keel::f32>(keel::as<keel::f64>(c0) +
+                              (keel::as<keel::f64>(c1 - c0) * keel::as<keel::f64>(eRow2 - bias2) +
+                               keel::as<keel::f64>(c2 - c0) * keel::as<keel::f64>(eRow0 - bias0)) * invArea2)
+        : 0.0f;
+
+    for (keel::i32 py = minY; py <= maxY; ++py) {
+        keel::i64 e0 = eRow0;
+        keel::i64 e1 = eRow1;
+        keel::i64 e2 = eRow2;
+        keel::f32 cVal = cRow;
+        keel::u32* rowPtr = pixels.data() + keel::as<keel::usize>(py) * keel::as<keel::usize>(rw);
+        for (keel::i32 px = minX; px <= maxX; ++px) {
+            if ((e0 | e1 | e2) >= 0) {
+                if (isInterp) {
+                    const keel::f32 tc = (cVal <= 0.0f) ? 0.0f : ((cVal >= 1.0f) ? 1.0f : cVal);
+                    const keel::usize li = keel::as<keel::usize>(tc * 255.0f + 0.5f);
+                    rowPtr[keel::as<keel::usize>(px)] = lut256[li < 256u ? li : 255u];
+                } else {
+                    rowPtr[keel::as<keel::usize>(px)] = flatAbgr;
+                }
+            }
+            e0 += stepX0;
+            e1 += stepX1;
+            e2 += stepX2;
+            cVal += cStepX;
+        }
+        eRow0 += stepY0;
+        eRow1 += stepY1;
+        eRow2 += stepY2;
+        cRow += cStepY;
+    }
+}
+
+void antiAliasSurfaceBoundaryEdge(
+    keel::Array<keel::u32>& pixels,
+    keel::u32 rw,
+    keel::u32 rh,
+    const keel::StaticArray<keel::u32, 256>& lut256,
+    SurfaceVert a,
+    SurfaceVert b,
+    keel::f32 inX,
+    keel::f32 inY,
+    bool isInterp,
+    keel::f32 flatNormC,
+    keel::u8 baseAlpha
+) noexcept {
+    if (baseAlpha == 0u) return;
+    const keel::f32 dx = b.rx - a.rx;
+    const keel::f32 dy = b.ry - a.ry;
+    const keel::f32 lenSq = dx * dx + dy * dy;
+    if (!(lenSq > 1e-6f)) return;
+    const keel::f32 len = keel::sqrt(lenSq);
+    const keel::f32 ux = dx / len;
+    const keel::f32 uy = dy / len;
+    keel::f32 nx = -uy;
+    keel::f32 ny = ux;
+    // Ensure (nx, ny) points outward away from the cell interior point (inX, inY).
+    if (nx * (inX - a.rx) + ny * (inY - a.ry) > 0.0f) {
+        nx = -nx;
+        ny = -ny;
+    }
+
+    const keel::f32 pad = 1.25f;
+    const keel::i32 minX = keel::max<keel::i32>(0, keel::as<keel::i32>(keel::floor(keel::min(a.rx, b.rx) - pad)));
+    const keel::i32 maxX = keel::min<keel::i32>(keel::as<keel::i32>(rw) - 1, keel::as<keel::i32>(keel::ceil(keel::max(a.rx, b.rx) + pad)));
+    const keel::i32 minY = keel::max<keel::i32>(0, keel::as<keel::i32>(keel::floor(keel::min(a.ry, b.ry) - pad)));
+    const keel::i32 maxY = keel::min<keel::i32>(keel::as<keel::i32>(rh) - 1, keel::as<keel::i32>(keel::ceil(keel::max(a.ry, b.ry) + pad)));
+    if (minX > maxX || minY > maxY) return;
+
+    const keel::f32 invLen = 1.0f / len;
+    for (keel::i32 py = minY; py <= maxY; ++py) {
+        const keel::f32 cy = keel::as<keel::f32>(py) + 0.5f;
+        keel::i32 rowMinX = minX;
+        keel::i32 rowMaxX = maxX;
+        if (keel::abs(dy) > 0.25f) {
+            const keel::f32 xAtY = a.rx + (cy - a.ry) * (dx / dy);
+            const keel::f32 halfSpanX = (0.95f * len) / keel::abs(dy) + 1.5f;
+            rowMinX = keel::max<keel::i32>(minX, keel::as<keel::i32>(keel::floor(xAtY - halfSpanX)));
+            rowMaxX = keel::min<keel::i32>(maxX, keel::as<keel::i32>(keel::ceil(xAtY + halfSpanX)));
+        }
+        keel::u32* rowPtr = pixels.data() + keel::as<keel::usize>(py) * keel::as<keel::usize>(rw);
+        for (keel::i32 px = rowMinX; px <= rowMaxX; ++px) {
+            const keel::u32 curPx = rowPtr[keel::as<keel::usize>(px)];
+            const keel::u8 curA = keel::as<keel::u8>((curPx >> 24u) & 0xFFu);
+            if (curA >= baseAlpha) continue;
+
+            const keel::f32 cx = keel::as<keel::f32>(px) + 0.5f;
+            const keel::f32 vx = cx - a.rx;
+            const keel::f32 vy = cy - a.ry;
+            const keel::f32 sProj = vx * ux + vy * uy;
+            if (sProj < -0.75f || sProj > len + 0.75f) continue;
+
+            const keel::f32 dOut = vx * nx + vy * ny;
+            if (dOut <= -0.5f || dOut >= 0.85f) continue;
+
+            keel::f32 cov = keel::clamp(0.85f - dOut, 0.0f, 1.0f);
+            if (sProj < 0.0f) {
+                cov *= keel::clamp(1.0f + sProj / 0.75f, 0.0f, 1.0f);
+            } else if (sProj > len) {
+                cov *= keel::clamp(1.0f - (sProj - len) / 0.75f, 0.0f, 1.0f);
+            }
+            const keel::u8 fringeA = keel::as<keel::u8>(
+                keel::clamp<keel::i64>(keel::round_i64(keel::as<keel::f64>(baseAlpha) * keel::as<keel::f64>(cov)), 0, 255)
+            );
+            if (fringeA <= curA) continue;
+
+            const keel::f32 tc = isInterp
+                ? keel::clamp(a.normC + keel::clamp(sProj * invLen, 0.0f, 1.0f) * (b.normC - a.normC), 0.0f, 1.0f)
+                : flatNormC;
+            const keel::usize li = keel::as<keel::usize>(tc * 255.0f + 0.5f);
+            const keel::u32 rgb = lut256[li < 256u ? li : 255u] & 0x00FFFFFFu;
+            rowPtr[keel::as<keel::usize>(px)] = rgb | (keel::as<keel::u32>(fringeA) << 24u);
+        }
+    }
+}
+
 void drawSurface2D(
     ICanvas& canvas,
     const AxesSceneView& ax,
     const AxesInteractiveState& state,
     const ResolvedAxesBox& box,
-    const SeriesSceneView& s
+    const SeriesSceneView& s,
+    PlotSurfaceCache* surfaceCache,
+    keel::u64 sceneGeneration
 ) {
     const Rect pr = box.plotRect;
     const keel::usize rows = keel::as<keel::usize>(s.gridRows);
@@ -272,64 +513,319 @@ void drawSurface2D(
     );
     const bool draw_fill = (s.faceMode != ColorMode::None) && (alpha > 0u);
     const bool draw_edge = (s.edgeMode != ColorMode::None) && (s.lineStyle != LineStyle::None);
+    if (!draw_fill && !draw_edge) return;
 
-    VectorPath path;
-    path.Reserve(6u, 5u);
+    const bool isInterp = (s.faceMode == ColorMode::Interp);
+    const bool isFixed = (s.faceMode == ColorMode::Fixed);
 
-    for (keel::usize r = 0u; r + 1u < rows; ++r) {
-        for (keel::usize c = 0u; c + 1u < cols; ++c) {
-            const keel::f64 z00 = s.z[r * cols + c];
-            const keel::f64 z01 = s.z[r * cols + (c + 1u)];
-            const keel::f64 z11 = s.z[(r + 1u) * cols + (c + 1u)];
-            const keel::f64 z10 = s.z[(r + 1u) * cols + c];
-            if (!keel::is_finite(z00) || !keel::is_finite(z01) || !keel::is_finite(z11) || !keel::is_finite(z10)) {
-                continue;
+    if (draw_fill) {
+        const keel::f32 effScale = keel::clamp(canvas.GetScale(), 0.5f, 4.0f);
+        const keel::u32 rw = keel::clamp<keel::u32>(
+            keel::as<keel::u32>(keel::round_i64(keel::as<keel::f64>(pr.w * effScale))),
+            1u, 2400u
+        );
+        const keel::u32 rh = keel::clamp<keel::u32>(
+            keel::as<keel::u32>(keel::round_i64(keel::as<keel::f64>(pr.h * effScale))),
+            1u, 2400u
+        );
+
+        keel::Fnv1aHasher h;
+        h.add_int(sceneGeneration);
+        h.add_int(s.nodeId);
+        h.add_int(rows);
+        h.add_int(cols);
+        h.add_int(rw);
+        h.add_int(rh);
+        h.add_int(keel::to_underlying(s.faceMode));
+        h.add_int(s.faceColor.r);
+        h.add_int(s.faceColor.g);
+        h.add_int(s.faceColor.b);
+        h.add_int(alpha);
+        h.add_int(hashDoubleBits(clo));
+        h.add_int(hashDoubleBits(chi));
+        h.add_int(hashDoubleBits(state.xLo));
+        h.add_int(hashDoubleBits(state.xHi));
+        h.add_int(hashDoubleBits(yLo));
+        h.add_int(hashDoubleBits(yHi));
+        h.add_int(ax.xLog ? 1 : 0);
+        h.add_int(yLog ? 1 : 0);
+        h.add_int(ax.xReverse ? 1 : 0);
+        h.add_int(ax.yReverse ? 1 : 0);
+        hashArrayExact(h, s.x);
+        hashArrayExact(h, s.y);
+        hashArrayExact(h, s.z);
+        hashArrayExact(h, s.cdata);
+        h.add_int(ax.colormapLut.size());
+        if (!ax.colormapLut.empty()) {
+            const keel::usize nLut = ax.colormapLut.size();
+            const keel::usize samples[5] = {0u, nLut / 4u, nLut / 2u, (nLut * 3u) / 4u, nLut - 1u};
+            for (keel::usize k = 0u; k < 5u; ++k) {
+                const Color c = ax.colormapLut[samples[k]];
+                h.add_int((keel::as<keel::u32>(c.r) << 24u) | (keel::as<keel::u32>(c.g) << 16u) |
+                          (keel::as<keel::u32>(c.b) << 8u) | keel::as<keel::u32>(c.a));
+            }
+        }
+        const keel::u64 stateHash = h.state;
+
+        PlotSurfaceCacheEntry* cacheEntry = nullptr;
+        keel::Array<keel::u32> localPixels;
+        keel::Array<keel::u32>* dstPixels = &localPixels;
+        bool cacheHit = false;
+
+        if (surfaceCache != nullptr) {
+            for (keel::usize i = 0u; i < surfaceCache->entries.size(); ++i) {
+                if (surfaceCache->entries[i].seriesNodeId == s.nodeId) {
+                    cacheEntry = &surfaceCache->entries[i];
+                    break;
+                }
+            }
+            if (cacheEntry != nullptr &&
+                cacheEntry->stateHash == stateHash &&
+                cacheEntry->width == rw &&
+                cacheEntry->height == rh &&
+                cacheEntry->pixels.size() == keel::as<keel::usize>(rw) * keel::as<keel::usize>(rh)) {
+                cacheEntry->lastUsedTick = ++surfaceCache->tick;
+                cacheHit = true;
+            } else {
+                if (cacheEntry == nullptr) {
+                    if (surfaceCache->entries.size() < PlotSurfaceCache::kMaxEntries) {
+                        surfaceCache->entries.push_back(PlotSurfaceCacheEntry{});
+                        cacheEntry = &surfaceCache->entries.back();
+                    } else {
+                        keel::usize lruIdx = 0u;
+                        for (keel::usize i = 1u; i < surfaceCache->entries.size(); ++i) {
+                            if (surfaceCache->entries[i].lastUsedTick < surfaceCache->entries[lruIdx].lastUsedTick) {
+                                lruIdx = i;
+                            }
+                        }
+                        cacheEntry = &surfaceCache->entries[lruIdx];
+                    }
+                }
+                cacheEntry->seriesNodeId = s.nodeId;
+                cacheEntry->stateHash = stateHash;
+                cacheEntry->lastUsedTick = ++surfaceCache->tick;
+                cacheEntry->width = rw;
+                cacheEntry->height = rh;
+                dstPixels = &cacheEntry->pixels;
+            }
+        }
+
+        if (!cacheHit) {
+            keel::StaticArray<keel::u32, 256> lut256{};
+            if (isFixed) {
+                const keel::u32 fixedAbgr = packAbgr(s.faceColor.r, s.faceColor.g, s.faceColor.b, alpha);
+                for (keel::usize i = 0u; i < 256u; ++i) lut256[i] = fixedAbgr;
+            } else {
+                for (keel::usize i = 0u; i < 256u; ++i) {
+                    const Color c = SampleColormapLut(ax.colormapLut, keel::as<keel::f64>(i) / 255.0, 0.0, 1.0, alpha);
+                    lut256[i] = packAbgr(c.r, c.g, c.b, c.a);
+                }
             }
 
-            const Vec2 p00{
-                TickEngine::DataToScreenX(gridCoordX(s, r, c, cols), state.xLo, state.xHi, ax.xLog, ax.xReverse, pr),
-                TickEngine::DataToScreenY(gridCoordY(s, r, c, cols), yLo, yHi, yLog, ax.yReverse, pr)
-            };
-            const Vec2 p01{
-                TickEngine::DataToScreenX(gridCoordX(s, r, c + 1u, cols), state.xLo, state.xHi, ax.xLog, ax.xReverse, pr),
-                TickEngine::DataToScreenY(gridCoordY(s, r, c + 1u, cols), yLo, yHi, yLog, ax.yReverse, pr)
-            };
-            const Vec2 p11{
-                TickEngine::DataToScreenX(gridCoordX(s, r + 1u, c + 1u, cols), state.xLo, state.xHi, ax.xLog, ax.xReverse, pr),
-                TickEngine::DataToScreenY(gridCoordY(s, r + 1u, c + 1u, cols), yLo, yHi, yLog, ax.yReverse, pr)
-            };
-            const Vec2 p10{
-                TickEngine::DataToScreenX(gridCoordX(s, r + 1u, c, cols), state.xLo, state.xHi, ax.xLog, ax.xReverse, pr),
-                TickEngine::DataToScreenY(gridCoordY(s, r + 1u, c, cols), yLo, yHi, yLog, ax.yReverse, pr)
-            };
+            const keel::f32 sxScale = keel::as<keel::f32>(rw) / keel::max(1.0f, pr.w);
+            const keel::f32 syScale = keel::as<keel::f32>(rh) / keel::max(1.0f, pr.h);
+            const keel::f64 invCSpan = (chi > clo) ? (1.0 / (chi - clo)) : 0.0;
+            const bool hasCdata = !s.cdata.empty();
 
-            const keel::f64 cv = (!s.cdata.empty() && r * cols + c < s.cdata.size())
-                ? s.cdata[r * cols + c]
-                : (s.faceMode == ColorMode::Interp ? 0.25 * (z00 + z01 + z11 + z10) : z00);
-
-            Color fc(0u, 0u, 0u, 0u);
-            if (draw_fill) {
-                fc = (s.faceMode == ColorMode::Fixed)
-                    ? WithPlotAlpha(s.faceColor, alpha)
-                    : SampleColormapLut(ax.colormapLut, cv, clo, chi, alpha);
+            keel::Array<SurfaceVert> verts;
+            verts.resize(rows * cols);
+            for (keel::usize r = 0u; r < rows; ++r) {
+                for (keel::usize c = 0u; c < cols; ++c) {
+                    const keel::usize idx = r * cols + c;
+                    const keel::f64 xv = gridCoordX(s, r, c, cols);
+                    const keel::f64 yv = gridCoordY(s, r, c, cols);
+                    const keel::f64 zv = s.z[idx];
+                    SurfaceVert v{};
+                    if (keel::is_finite(xv) && keel::is_finite(yv) && keel::is_finite(zv) &&
+                        (!ax.xLog || xv > 0.0) && (!yLog || yv > 0.0)) {
+                        const keel::f32 sx = TickEngine::DataToScreenX(xv, state.xLo, state.xHi, ax.xLog, ax.xReverse, pr);
+                        const keel::f32 sy = TickEngine::DataToScreenY(yv, yLo, yHi, yLog, ax.yReverse, pr);
+                        if (keel::is_finite(sx) && keel::is_finite(sy)) {
+                            v.rx = (sx - pr.x) * sxScale;
+                            v.ry = (sy - pr.y) * syScale;
+                            v.posOk = 1u;
+                        }
+                    }
+                    if (isFixed) {
+                        v.cOk = 1u;
+                    } else {
+                        const keel::f64 cv = (hasCdata && idx < s.cdata.size()) ? s.cdata[idx] : zv;
+                        if (keel::is_finite(cv)) {
+                            v.normC = keel::as<keel::f32>(keel::clamp((cv - clo) * invCSpan, 0.0, 1.0));
+                            v.cOk = 1u;
+                        }
+                    }
+                    verts[idx] = v;
+                }
             }
-            Color ec(0u, 0u, 0u, 0u);
-            if (draw_edge) {
-                ec = (s.edgeMode == ColorMode::Fixed)
-                    ? WithPlotAlpha(s.edgeColor, 210u)
-                    : SampleColormapLut(ax.colormapLut, cv, clo, chi, 235u);
+
+            const keel::usize cellRows = rows - 1u;
+            const keel::usize cellCols = cols - 1u;
+            keel::Array<keel::u8> cellValid;
+            cellValid.resize(cellRows * cellCols, 0u);
+            for (keel::usize r = 0u; r < cellRows; ++r) {
+                for (keel::usize c = 0u; c < cellCols; ++c) {
+                    const SurfaceVert& v00 = verts[r * cols + c];
+                    const SurfaceVert& v01 = verts[r * cols + (c + 1u)];
+                    const SurfaceVert& v11 = verts[(r + 1u) * cols + (c + 1u)];
+                    const SurfaceVert& v10 = verts[(r + 1u) * cols + c];
+                    if (!v00.posOk || !v01.posOk || !v11.posOk || !v10.posOk) continue;
+                    const bool cValid = isFixed
+                        ? true
+                        : (isInterp
+                            ? (v00.cOk && v01.cOk && v11.cOk && v10.cOk)
+                            : (v00.cOk != 0u));
+                    if (cValid) {
+                        cellValid[r * cellCols + c] = 1u;
+                    }
+                }
             }
 
-            path.Clear();
-            const Vec2 ring[4] = {p00, p01, p11, p10};
-            path.AddClosedRing(keel::ArrayRef<Vec2>(ring, 4u));
-            canvas.DrawPath(path, PathPaint{
-                .fillColor = fc,
-                .strokeColor = ec,
-                .strokeWidthPx = keel::max(0.5f, s.lineWidth),
-                .renderFill = draw_fill,
-                .renderStroke = draw_edge
+            dstPixels->resize(keel::as<keel::usize>(rw) * keel::as<keel::usize>(rh), 0u);
+            keel::mem_zero(dstPixels->data(), dstPixels->size() * sizeof(keel::u32));
+
+            // Watertight interior triangle rasterization (top-left fill rule).
+            for (keel::usize r = 0u; r < cellRows; ++r) {
+                for (keel::usize c = 0u; c < cellCols; ++c) {
+                    if (!cellValid[r * cellCols + c]) continue;
+                    const SurfaceVert& v00 = verts[r * cols + c];
+                    const SurfaceVert& v01 = verts[r * cols + (c + 1u)];
+                    const SurfaceVert& v11 = verts[(r + 1u) * cols + (c + 1u)];
+                    const SurfaceVert& v10 = verts[(r + 1u) * cols + c];
+                    const keel::usize flatLi = keel::as<keel::usize>(keel::clamp(v00.normC, 0.0f, 1.0f) * 255.0f + 0.5f);
+                    const keel::u32 flatAbgr = lut256[flatLi < 256u ? flatLi : 255u];
+                    rasterizeSurfaceTri(*dstPixels, rw, rh, lut256, v00, v01, v11, isInterp, flatAbgr);
+                    rasterizeSurfaceTri(*dstPixels, rw, rh, lut256, v00, v11, v10, isInterp, flatAbgr);
+                }
+            }
+
+            // Analytical 1px anti-aliasing along outer silhouette and NaN-hole edges.
+            for (keel::usize r = 0u; r < cellRows; ++r) {
+                for (keel::usize c = 0u; c < cellCols; ++c) {
+                    if (!cellValid[r * cellCols + c]) continue;
+                    const bool topB = (r == 0u) || !cellValid[(r - 1u) * cellCols + c];
+                    const bool botB = (r + 1u == cellRows) || !cellValid[(r + 1u) * cellCols + c];
+                    const bool leftB = (c == 0u) || !cellValid[r * cellCols + (c - 1u)];
+                    const bool rightB = (c + 1u == cellCols) || !cellValid[r * cellCols + (c + 1u)];
+                    if (!topB && !botB && !leftB && !rightB) continue;
+
+                    const SurfaceVert& v00 = verts[r * cols + c];
+                    const SurfaceVert& v01 = verts[r * cols + (c + 1u)];
+                    const SurfaceVert& v11 = verts[(r + 1u) * cols + (c + 1u)];
+                    const SurfaceVert& v10 = verts[(r + 1u) * cols + c];
+                    const keel::f32 inX = 0.25f * (v00.rx + v01.rx + v11.rx + v10.rx);
+                    const keel::f32 inY = 0.25f * (v00.ry + v01.ry + v11.ry + v10.ry);
+                    const keel::f32 flatNormC = keel::clamp(v00.normC, 0.0f, 1.0f);
+                    if (topB) antiAliasSurfaceBoundaryEdge(*dstPixels, rw, rh, lut256, v00, v01, inX, inY, isInterp, flatNormC, alpha);
+                    if (botB) antiAliasSurfaceBoundaryEdge(*dstPixels, rw, rh, lut256, v10, v11, inX, inY, isInterp, flatNormC, alpha);
+                    if (leftB) antiAliasSurfaceBoundaryEdge(*dstPixels, rw, rh, lut256, v00, v10, inX, inY, isInterp, flatNormC, alpha);
+                    if (rightB) antiAliasSurfaceBoundaryEdge(*dstPixels, rw, rh, lut256, v01, v11, inX, inY, isInterp, flatNormC, alpha);
+                }
+            }
+        }
+
+        const keel::Array<keel::u32>& finalPixels = (cacheEntry != nullptr) ? cacheEntry->pixels : localPixels;
+        const PixelRef pref(finalPixels.as_ref(), rw, rh);
+        keel::discard(canvas.DrawPixels(pref, pr, 0.0f, 255u));
+    }
+
+    if (draw_edge) {
+        const keel::f32 lw = keel::max(0.5f, s.lineWidth);
+        if (s.edgeMode == ColorMode::Fixed) {
+            VectorPath gridPath;
+            gridPath.Reserve(rows * cols * 2u, rows * cols * 2u);
+            for (keel::usize r = 0u; r < rows; ++r) {
+                bool open = false;
+                for (keel::usize c = 0u; c < cols; ++c) {
+                    const keel::usize idx = r * cols + c;
+                    const keel::f64 xv = gridCoordX(s, r, c, cols);
+                    const keel::f64 yv = gridCoordY(s, r, c, cols);
+                    const keel::f64 zv = s.z[idx];
+                    if (!keel::is_finite(xv) || !keel::is_finite(yv) || !keel::is_finite(zv)) {
+                        open = false;
+                        continue;
+                    }
+                    const Vec2 pt(
+                        TickEngine::DataToScreenX(xv, state.xLo, state.xHi, ax.xLog, ax.xReverse, pr),
+                        TickEngine::DataToScreenY(yv, yLo, yHi, yLog, ax.yReverse, pr)
+                    );
+                    if (!open) {
+                        gridPath.MoveTo(pt);
+                        open = true;
+                    } else {
+                        gridPath.LineTo(pt);
+                    }
+                }
+            }
+            for (keel::usize c = 0u; c < cols; ++c) {
+                bool open = false;
+                for (keel::usize r = 0u; r < rows; ++r) {
+                    const keel::usize idx = r * cols + c;
+                    const keel::f64 xv = gridCoordX(s, r, c, cols);
+                    const keel::f64 yv = gridCoordY(s, r, c, cols);
+                    const keel::f64 zv = s.z[idx];
+                    if (!keel::is_finite(xv) || !keel::is_finite(yv) || !keel::is_finite(zv)) {
+                        open = false;
+                        continue;
+                    }
+                    const Vec2 pt(
+                        TickEngine::DataToScreenX(xv, state.xLo, state.xHi, ax.xLog, ax.xReverse, pr),
+                        TickEngine::DataToScreenY(yv, yLo, yHi, yLog, ax.yReverse, pr)
+                    );
+                    if (!open) {
+                        gridPath.MoveTo(pt);
+                        open = true;
+                    } else {
+                        gridPath.LineTo(pt);
+                    }
+                }
+            }
+            canvas.DrawPath(gridPath, PathPaint{
+                .strokeColor = WithPlotAlpha(s.edgeColor, 210u),
+                .strokeWidthPx = lw,
+                .renderFill = false,
+                .renderStroke = true
             });
+        } else {
+            const bool hasCdata = !s.cdata.empty();
+            for (keel::usize r = 0u; r < rows; ++r) {
+                for (keel::usize c = 0u; c + 1u < cols; ++c) {
+                    const keel::usize i0 = r * cols + c;
+                    const keel::usize i1 = r * cols + (c + 1u);
+                    if (!keel::is_finite(s.z[i0]) || !keel::is_finite(s.z[i1])) continue;
+                    const keel::f64 cv = (hasCdata && i0 < s.cdata.size()) ? s.cdata[i0] : s.z[i0];
+                    if (!keel::is_finite(cv)) continue;
+                    const Color ec = SampleColormapLut(ax.colormapLut, cv, clo, chi, 235u);
+                    const Vec2 p0(
+                        TickEngine::DataToScreenX(gridCoordX(s, r, c, cols), state.xLo, state.xHi, ax.xLog, ax.xReverse, pr),
+                        TickEngine::DataToScreenY(gridCoordY(s, r, c, cols), yLo, yHi, yLog, ax.yReverse, pr)
+                    );
+                    const Vec2 p1(
+                        TickEngine::DataToScreenX(gridCoordX(s, r, c + 1u, cols), state.xLo, state.xHi, ax.xLog, ax.xReverse, pr),
+                        TickEngine::DataToScreenY(gridCoordY(s, r, c + 1u, cols), yLo, yHi, yLog, ax.yReverse, pr)
+                    );
+                    MarkerPainter::DrawStyledSegment(canvas, p0, p1, s.lineStyle, ec, lw);
+                }
+            }
+            for (keel::usize c = 0u; c < cols; ++c) {
+                for (keel::usize r = 0u; r + 1u < rows; ++r) {
+                    const keel::usize i0 = r * cols + c;
+                    const keel::usize i1 = (r + 1u) * cols + c;
+                    if (!keel::is_finite(s.z[i0]) || !keel::is_finite(s.z[i1])) continue;
+                    const keel::f64 cv = (hasCdata && i0 < s.cdata.size()) ? s.cdata[i0] : s.z[i0];
+                    if (!keel::is_finite(cv)) continue;
+                    const Color ec = SampleColormapLut(ax.colormapLut, cv, clo, chi, 235u);
+                    const Vec2 p0(
+                        TickEngine::DataToScreenX(gridCoordX(s, r, c, cols), state.xLo, state.xHi, ax.xLog, ax.xReverse, pr),
+                        TickEngine::DataToScreenY(gridCoordY(s, r, c, cols), yLo, yHi, yLog, ax.yReverse, pr)
+                    );
+                    const Vec2 p1(
+                        TickEngine::DataToScreenX(gridCoordX(s, r + 1u, c, cols), state.xLo, state.xHi, ax.xLog, ax.xReverse, pr),
+                        TickEngine::DataToScreenY(gridCoordY(s, r + 1u, c, cols), yLo, yHi, yLog, ax.yReverse, pr)
+                    );
+                    MarkerPainter::DrawStyledSegment(canvas, p0, p1, s.lineStyle, ec, lw);
+                }
+            }
         }
     }
 }
@@ -713,7 +1209,9 @@ void MatrixContourRenderer::DrawMatrixAndContourSeries(
     const AxesSceneView& ax,
     const AxesInteractiveState& state,
     const ResolvedAxesBox& box,
-    Color fig_bg
+    Color fig_bg,
+    PlotSurfaceCache* surfaceCache,
+    keel::u64 sceneGeneration
 ) {
     if (box.plotRect.w <= 2.0f || box.plotRect.h <= 2.0f) return;
     canvas.PushClip(box.plotRect);
@@ -730,7 +1228,7 @@ void MatrixContourRenderer::DrawMatrixAndContourSeries(
             break;
         case ChartKind::Surface:
             if (!ax.is3D) {
-                drawSurface2D(canvas, ax, state, box, s);
+                drawSurface2D(canvas, ax, state, box, s, surfaceCache, sceneGeneration);
             }
             break;
         case ChartKind::Contour:

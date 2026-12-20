@@ -94,6 +94,15 @@ constexpr StopRgb kParulaStops[] = {
     {1.00f, 0.9769f, 0.9839f, 0.0805f},
 };
 
+constexpr StopRgb kJetStops[] = {
+    {0.000f, 0.0f, 0.0f, 0.5156f},
+    {0.125f, 0.0f, 0.0f, 1.0f},
+    {0.375f, 0.0f, 1.0f, 1.0f},
+    {0.625f, 1.0f, 1.0f, 0.0f},
+    {0.875f, 1.0f, 0.0f, 0.0f},
+    {1.000f, 0.5f, 0.0f, 0.0f},
+};
+
 constexpr StopRgb kCoolStops[] = {
     {0.00f, 0.0f, 1.0f, 1.0f},
     {1.00f, 1.0f, 0.0f, 1.0f},
@@ -248,6 +257,7 @@ keel::ArrayRef<Color> ResolveGuiColormapLut(Colormap map) noexcept {
 
 keel::ArrayRef<Color> ResolveNamedColormapLut(keel::StringRef name) noexcept {
     static const keel::StaticArray<Color, 256> kParula = BuildGradientLut(kParulaStops, sizeof(kParulaStops) / sizeof(kParulaStops[0]));
+    static const keel::StaticArray<Color, 256> kJet = BuildGradientLut(kJetStops, sizeof(kJetStops) / sizeof(kJetStops[0]));
     static const keel::StaticArray<Color, 256> kCool = BuildGradientLut(kCoolStops, sizeof(kCoolStops) / sizeof(kCoolStops[0]));
     static const keel::StaticArray<Color, 256> kSpring = BuildGradientLut(kSpringStops, sizeof(kSpringStops) / sizeof(kSpringStops[0]));
     static const keel::StaticArray<Color, 256> kSummer = BuildGradientLut(kSummerStops, sizeof(kSummerStops) / sizeof(kSummerStops[0]));
@@ -267,7 +277,7 @@ keel::ArrayRef<Color> ResolveNamedColormapLut(keel::StringRef name) noexcept {
     if (EqualsIgnoreCase(name, "magma")) return ResolveGuiColormapLut(Colormap::Magma);
     if (EqualsIgnoreCase(name, "plasma")) return ResolveGuiColormapLut(Colormap::Plasma);
     if (EqualsIgnoreCase(name, "cividis")) return ResolveGuiColormapLut(Colormap::Cividis);
-    if (EqualsIgnoreCase(name, "jet")) return ResolveGuiColormapLut(Colormap::Jet);
+    if (EqualsIgnoreCase(name, "jet")) return keel::ArrayRef<Color>(kJet.data(), kJet.size());
     if (EqualsIgnoreCase(name, "hot")) return ResolveGuiColormapLut(Colormap::Hot);
     if (EqualsIgnoreCase(name, "gray") || EqualsIgnoreCase(name, "grayscale") || EqualsIgnoreCase(name, "grey")) {
         return ResolveGuiColormapLut(Colormap::Grayscale);

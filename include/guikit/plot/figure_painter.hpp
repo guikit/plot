@@ -18,14 +18,24 @@ public:
         keel::ArrayRef<ResolvedAxesBox> boxes,
         Rect superTitleRect,
         keel::i32 activeAxesId = -1,
-        Color activeAccent = Color(0u, 122u, 204u, 220u)
+        Color activeAccent = Color(0u, 122u, 204u, 220u),
+        PlotSurfaceCache* surfaceCache = nullptr
+    );
+
+    /// Renders a pre-finalized scene preview into `bounds` without re-running `SceneFinalizer`.
+    static void PaintFinalizedPreview(
+        ICanvas& canvas,
+        Rect bounds,
+        const FigureSceneView& finalizedScene,
+        PlotSurfaceCache* surfaceCache = nullptr
     );
 
     /// Renders a static vector preview of `rawScene` into `bounds` (used by gallery thumbnails & tests).
     static void PaintPreview(
         ICanvas& canvas,
         Rect bounds,
-        const FigureSceneView& rawScene
+        const FigureSceneView& rawScene,
+        PlotSurfaceCache* surfaceCache = nullptr
     );
 };
 

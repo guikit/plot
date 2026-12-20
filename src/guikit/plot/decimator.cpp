@@ -196,18 +196,58 @@ bool Decimator::Decimate2DSurface(
         dstC = arena.alloc_slice<keel::f64>(newTotal);
     }
 
+    keel::f64 cMean = 0.0;
+    if (hasC) {
+        keel::f64 sum = 0.0;
+        keel::usize cnt = 0u;
+        for (keel::usize i = 0u; i < total; ++i) {
+            if (keel::is_finite(src.cdata[i])) {
+                sum += src.cdata[i];
+                ++cnt;
+            }
+        }
+        if (cnt > 0u) {
+            cMean = sum / keel::as<keel::f64>(cnt);
+        }
+    }
+
     for (keel::usize r = 0u; r < newRows; ++r) {
-        const keel::usize sr = (newRows > 1u) ? (r * (rows - 1u) / (newRows - 1u)) : 0u;
+        const keel::usize sr = (r + 1u == newRows)
+            ? (rows - 1u)
+            : ((newRows > 1u) ? (r * (rows - 1u) / (newRows - 1u)) : 0u);
+        const keel::usize r0 = r * rows / newRows;
+        const keel::usize r1 = keel::min(rows, keel::max(r0 + 1u, (r + 1u) * rows / newRows));
         if (!hasGridY) {
             dstY[r] = hasVecY ? src.y[sr] : SampleAxisCoord(src.y, sr, rows);
         }
+        const bool innerRow = (r > 0u && r + 1u < newRows);
         for (keel::usize c = 0u; c < newCols; ++c) {
-            const keel::usize sc = (newCols > 1u) ? (c * (cols - 1u) / (newCols - 1u)) : 0u;
+            const keel::usize sc = (c + 1u == newCols)
+                ? (cols - 1u)
+                : ((newCols > 1u) ? (c * (cols - 1u) / (newCols - 1u)) : 0u);
             if (r == 0u && !hasGridX) {
                 dstX[c] = hasVecX ? src.x[sc] : SampleAxisCoord(src.x, sc, cols);
             }
-            const keel::usize srcIdx = sc * rows + sr;
-            const keel::usize dstIdx = c * newRows + r;
+            keel::usize srcIdx = sr * cols + sc;
+            if (hasC && innerRow && c > 0u && c + 1u < newCols) {
+                const keel::usize c0 = c * cols / newCols;
+                const keel::usize c1 = keel::min(cols, keel::max(c0 + 1u, (c + 1u) * cols / newCols));
+                keel::f64 bestDev = -1.0;
+                for (keel::usize rr = r0; rr < r1; ++rr) {
+                    const keel::usize rowOff = rr * cols;
+                    for (keel::usize cc = c0; cc < c1; ++cc) {
+                        const keel::f64 cv = src.cdata[rowOff + cc];
+                        if (keel::is_finite(cv)) {
+                            const keel::f64 dev = keel::abs(cv - cMean);
+                            if (dev > bestDev) {
+                                bestDev = dev;
+                                srcIdx = rowOff + cc;
+                            }
+                        }
+                    }
+                }
+            }
+            const keel::usize dstIdx = r * newCols + c;
             dstZ[dstIdx] = src.z[srcIdx];
             if (hasGridX) dstX[dstIdx] = src.x[srcIdx];
             if (hasGridY) dstY[dstIdx] = src.y[srcIdx];

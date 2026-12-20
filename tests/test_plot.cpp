@@ -1,6 +1,10 @@
 #include "guikit/backend/null_canvas.hpp"
 #include "guikit/context.hpp"
 #include "guikit/plot.hpp"
+#include "guikit/plot/cartesian_2d_renderer.hpp"
+#include "guikit/plot/decimator.hpp"
+#include "guikit/plot/marker_painter.hpp"
+#include "guikit/plot/matrix_contour_renderer.hpp"
 #include "guikit/testing/test_driver.hpp"
 #include "keel/arena.h"
 #include "keel/array.h"
@@ -8,6 +12,7 @@
 #include "keel/fs.h"
 #include "keel/io.h"
 #include "keel/math.h"
+#include "keel/number.h"
 
 namespace {
 
@@ -2070,6 +2075,405 @@ void TestStylePatchBaselineToolbarAndPaperWhiteExport() {
     }
 }
 
+void TestCurvilinearSurfaceRasterCacheColorbarAndConstantLine() {
+    using namespace guikit;
+    using namespace guikit::plot;
+
+    // 1. Curvilinear 2D Surface: Interp vs Flat, watertight shared diagonal, NaN transparency, and PlotSurfaceCache hit
+    {
+        struct SpyPixelsCanvas final : public NullCanvas {
+            keel::u32 drawPixelsCalls = 0u;
+            keel::u32 drawPathCalls = 0u;
+            keel::u32 lastW = 0u;
+            keel::u32 lastH = 0u;
+            keel::Array<keel::u32> lastPixels{};
+            bool DrawPixels(PixelRef pixels, Rect, keel::f32 = 0.0f, keel::u8 = 255u) override {
+                ++drawPixelsCalls;
+                lastW = pixels.Width();
+                lastH = pixels.Height();
+                lastPixels.resize(pixels.Size());
+                for (keel::usize i = 0u; i < pixels.Size(); ++i) {
+                    lastPixels[i] = pixels.Flat()[i];
+                }
+                return true;
+            }
+            void DrawPath(const VectorPath&, const PathPaint&) override {
+                ++drawPathCalls;
+            }
+        };
+
+        keel::Arena arena(64u * 1024u);
+        AxesSceneView ax{};
+        ax.nodeId = 10;
+        ax.xLo = 0.0; ax.xHi = 10.0;
+        ax.yLo = 0.0; ax.yHi = 10.0;
+        ax.cLo = 0.0; ax.cHi = 1.0;
+        ax.colormapLut = ResolveNamedColormapLut("jet");
+
+        // 3x3 curvilinear quad grid where cell (1,1) has a NaN CData corner
+        const keel::f64 xs[9] = {
+            1.0, 5.0, 9.0,
+            1.5, 5.2, 9.0,
+            2.0, 5.5, 8.8
+        };
+        const keel::f64 ys[9] = {
+            1.0, 1.0, 1.0,
+            5.0, 5.0, 5.0,
+            9.0, 9.0, 9.0
+        };
+        const keel::f64 zs[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+        const keel::f64 nanV = keel::Limits<keel::f64>::quiet_nan();
+        const keel::f64 cs[9] = {
+            0.0, 1.0, 0.5,
+            0.0, 1.0, 0.5,
+            0.0, 1.0, nanV
+        };
+
+        SeriesSceneView s{};
+        s.nodeId = 101;
+        s.kind = ChartKind::Surface;
+        s.gridRows = 3u;
+        s.gridCols = 3u;
+        s.x = keel::ArrayRef<keel::f64>(xs, 9u);
+        s.y = keel::ArrayRef<keel::f64>(ys, 9u);
+        s.z = keel::ArrayRef<keel::f64>(zs, 9u);
+        s.cdata = keel::ArrayRef<keel::f64>(cs, 9u);
+        s.cdataCols = 1u;
+        s.faceMode = ColorMode::Interp;
+        s.edgeMode = ColorMode::None;
+        s.faceAlpha = 1.0f;
+        ax.series = keel::ArrayRef<SeriesSceneView>(&s, 1u);
+
+        AxesInteractiveState st{};
+        st.axesNodeId = 10;
+        st.xLo = 0.0; st.xHi = 10.0; st.yLo = 0.0; st.yHi = 10.0;
+
+        ResolvedAxesBox box{};
+        box.axesNodeId = 10;
+        box.plotRect = Rect(0.0f, 0.0f, 100.0f, 100.0f);
+
+        SpyPixelsCanvas spy;
+        PlotSurfaceCache cache;
+        MatrixContourRenderer::DrawMatrixAndContourSeries(spy, ax, st, box, Color(255u, 255u, 255u, 255u), &cache);
+        Check(spy.drawPixelsCalls == 1u && spy.drawPathCalls == 0u, "2D Surface renders with 1 DrawPixels and 0 DrawPath");
+        Check(spy.lastW == 100u && spy.lastH == 100u, "2D Surface raster matches plotRect pixel size");
+        Check(cache.entries.size() == 1u, "PlotSurfaceCache stores rasterized surface buffer");
+
+        // Watertight check inside valid cell (0,0) around x in [25..42], y in [65..75] (note Y is up, screen Y down)
+        keel::u32 opaqueInterior = 0u;
+        keel::u32 gapInterior = 0u;
+        for (keel::u32 py = 65u; py <= 75u; ++py) {
+            for (keel::u32 px = 25u; px <= 42u; ++px) {
+                const keel::u8 a = keel::as<keel::u8>((spy.lastPixels[py * 100u + px] >> 24u) & 0xFFu);
+                if (a == 255u) ++opaqueInterior;
+                else ++gapInterior;
+            }
+        }
+        Check(opaqueInterior > 100u && gapInterior == 0u, "2D Surface interior diagonal is watertight with zero cracks");
+
+        // Interp mid-point (x=3.2, y=3.0 -> px=32, py=70) must interpolate scalar CData (~0.5 -> green/cyan in jet, NOT purple RGB blend)
+        const keel::u32 midPx = spy.lastPixels[70u * 100u + 32u];
+        const keel::u8 midG = keel::as<keel::u8>((midPx >> 8u) & 0xFFu);
+        const keel::u8 midR = keel::as<keel::u8>(midPx & 0xFFu);
+        const keel::u8 midB = keel::as<keel::u8>((midPx >> 16u) & 0xFFu);
+        Check(midG > midR && midG > midB, "Interp surface interpolates CData through jet colormap (green/cyan midpoint)");
+
+        // NaN cell (1,1) near top-right (x=7.0, y=7.0 -> px=70, py=30) must remain transparent
+        const keel::u32 nanPx = spy.lastPixels[30u * 100u + 70u];
+        Check(((nanPx >> 24u) & 0xFFu) == 0u, "NaN CData cell in Interp mode remains transparent");
+
+        // Second render hits PlotSurfaceCache (no re-rasterization, identical buffer)
+        const keel::u64 tickBefore = cache.tick;
+        MatrixContourRenderer::DrawMatrixAndContourSeries(spy, ax, st, box, Color(255u, 255u, 255u, 255u), &cache);
+        Check(spy.drawPixelsCalls == 2u && cache.tick == tickBefore + 1u, "PlotSurfaceCache records cache hit on repeated paint");
+
+        // Flat mode uses corner (0,0) = 0.0 (pure dark blue in jet) across cell (0,0)
+        s.faceMode = ColorMode::Flat;
+        MatrixContourRenderer::DrawMatrixAndContourSeries(spy, ax, st, box, Color(255u, 255u, 255u, 255u), &cache);
+        const keel::u32 flatMid = spy.lastPixels[70u * 100u + 32u];
+        const Color c0 = ax.colormapLut[0u];
+        const keel::u32 expectedFlat = (keel::as<keel::u32>(c0.a) << 24u) |
+                                       (keel::as<keel::u32>(c0.b) << 16u) |
+                                       (keel::as<keel::u32>(c0.g) << 8u) |
+                                       keel::as<keel::u32>(c0.r);
+        Check(flatMid == expectedFlat && flatMid != midPx, "Flat surface paints cell with exact corner C(r,c) color");
+
+        // 2. HitTester on 2D curvilinear Surface
+        s.faceMode = ColorMode::Interp;
+        const HitTestResult hitIn = HitTester::FindNearestPoint(ax, st, box.plotRect, Vec2(32.0f, 70.0f));
+        Check(hitIn.found && hitIn.hasC && hitIn.exactC > 0.3 && hitIn.exactC < 0.7,
+              "HitTester returns interpolated CData inside 2D curvilinear Surface");
+        const HitTestResult hitOut = HitTester::FindNearestPoint(ax, st, box.plotRect, Vec2(5.0f, 5.0f));
+        Check(!hitOut.found, "HitTester returns not-found outside 2D curvilinear Surface");
+    }
+
+    // 3. AxesLayout colorbar aligns strictly with shrunk plotRect under axis equal (both height and width shrink)
+    {
+        keel::Arena arena(32u * 1024u);
+        NullCanvas nc;
+        Rect stRect{};
+        keel::Array<ResolvedAxesBox> boxes;
+
+        // Height shrink: wide canvas + wide x-range vs narrow y-range
+        FigureDocument docH;
+        auto& axH = docH.AddAxes("EqualH");
+        axH.colorbarVisible = true;
+        axH.colorbarLocation = keel::String::from("eastoutside");
+        axH.colorbarLabel = keel::String::from("dB");
+        axH.hasDataAspect = true; axH.darX = 1.0; axH.darY = 1.0;
+        axH.hasExplicitXLim = true; axH.xLo = 0.0; axH.xHi = 200.0;
+        axH.hasExplicitYLim = true; axH.yLo = 0.0; axH.yHi = 60.0;
+        axH.cLo = -30.0; axH.cHi = 0.0;
+        AxesLayout::ComputeFigureLayout(docH.BuildView(arena), {}, Rect(0.0f, 0.0f, 600.0f, 500.0f), &nc, stRect, boxes);
+        Check(boxes.size() == 1u && boxes[0u].hasColorbar, "Colorbar present when axis equal shrinks height");
+        Check(keel::abs(boxes[0u].colorbarRect.y - boxes[0u].plotRect.y) < 0.5f &&
+              keel::abs(boxes[0u].colorbarRect.h - boxes[0u].plotRect.h) < 0.5f &&
+              keel::abs(boxes[0u].colorbarRect.x - (boxes[0u].plotRect.Right() + 12.0f)) < 0.5f,
+              "Eastoutside colorbar matches shrunk plotRect height and right edge");
+
+        // Width shrink: wide canvas + tall y-range
+        FigureDocument docW;
+        auto& axW = docW.AddAxes("EqualW");
+        axW.colorbarVisible = true;
+        axW.colorbarLocation = keel::String::from("eastoutside");
+        axW.hasDataAspect = true; axW.darX = 1.0; axW.darY = 1.0;
+        axW.hasExplicitXLim = true; axW.xLo = 0.0; axW.xHi = 50.0;
+        axW.hasExplicitYLim = true; axW.yLo = 0.0; axW.yHi = 200.0;
+        AxesLayout::ComputeFigureLayout(docW.BuildView(arena), {}, Rect(0.0f, 0.0f, 800.0f, 400.0f), &nc, stRect, boxes);
+        Check(boxes.size() == 1u && boxes[0u].hasColorbar, "Colorbar present when axis equal shrinks width");
+        Check(keel::abs(boxes[0u].colorbarRect.x - (boxes[0u].plotRect.Right() + 12.0f)) < 0.5f &&
+              keel::abs(boxes[0u].colorbarRect.h - boxes[0u].plotRect.h) < 0.5f,
+              "Eastoutside colorbar hugs right edge when axis equal shrinks width");
+    }
+
+    // 4. ConstantLine horizontal label alignment (left vs right)
+    {
+        struct TextCaptureCanvas final : public NullCanvas {
+            keel::Array<keel::String> texts{};
+            keel::Array<keel::f32> alignXs{};
+            void DrawTextBoxStyled(keel::StringRef text, Rect, keel::f32, Color, FontStyle, keel::f32 alignX, keel::f32) override {
+                texts.push_back(keel::String::from(text));
+                alignXs.push_back(alignX);
+            }
+        };
+        AxesSceneView ax{};
+        ax.nodeId = 20;
+        ax.xLo = 0.0; ax.xHi = 100.0;
+        ax.yLo = 0.0; ax.yHi = 100.0;
+        const keel::f64 v1[1] = {30.0};
+        const keel::f64 v2[1] = {70.0};
+        const keel::f64 iy[1] = {1.0};
+        SeriesSceneView sL{};
+        sL.kind = ChartKind::ConstantLine; sL.x = keel::ArrayRef<keel::f64>(v1, 1u);
+        sL.aux1 = keel::ArrayRef<keel::f64>(iy, 1u); sL.label = "LeftLbl"; sL.halign = 0u;
+        SeriesSceneView sR{};
+        sR.kind = ChartKind::ConstantLine; sR.x = keel::ArrayRef<keel::f64>(v2, 1u);
+        sR.aux1 = keel::ArrayRef<keel::f64>(iy, 1u); sR.label = "RightLbl"; sR.halign = 2u;
+        const SeriesSceneView list[2] = {sL, sR};
+        ax.series = keel::ArrayRef<SeriesSceneView>(list, 2u);
+        AxesInteractiveState st{}; st.axesNodeId = 20; st.xLo = 0.0; st.xHi = 100.0; st.yLo = 0.0; st.yHi = 100.0;
+        ResolvedAxesBox box{}; box.axesNodeId = 20; box.plotRect = Rect(0.0f, 0.0f, 400.0f, 300.0f);
+        TextCaptureCanvas tc;
+        Cartesian2DRenderer::DrawSignalSeries(tc, ax, st, box, Color(255u, 255u, 255u, 255u));
+        Check(tc.texts.size() == 2u && tc.alignXs[0u] == 0.0f && tc.alignXs[1u] == 1.0f,
+              "ConstantLine honors halign left (0.0) and right (1.0)");
+    }
+}
+
+void TestDecimate2DSurfaceRowMajorAndDenseDashDot() {
+    using namespace guikit;
+    using namespace guikit::plot;
+
+    // 1. Non-square (24 x 8) row-major curvilinear Surface decimation preserves corners & echo peak
+    {
+        const keel::u32 rows = 24u;
+        const keel::u32 cols = 8u;
+        const keel::usize total = keel::as<keel::usize>(rows) * keel::as<keel::usize>(cols);
+        keel::Array<keel::f64> gx; gx.resize(total);
+        keel::Array<keel::f64> gy; gy.resize(total);
+        keel::Array<keel::f64> gz; gz.resize(total);
+        keel::Array<keel::f64> gc; gc.resize(total);
+        for (keel::u32 r = 0u; r < rows; ++r) {
+            for (keel::u32 c = 0u; c < cols; ++c) {
+                const keel::usize idx = keel::as<keel::usize>(r) * cols + c;
+                gx[idx] = keel::as<keel::f64>(c) * 10.0 + keel::as<keel::f64>(r) * 0.5;
+                gy[idx] = keel::as<keel::f64>(r) * 2.0;
+                gz[idx] = 0.0;
+                gc[idx] = -30.0;
+            }
+        }
+        // Plant an interior echo spike at (11, 3)
+        gc[11u * cols + 3u] = 0.0;
+
+        SeriesSceneView src{};
+        src.kind = ChartKind::Surface;
+        src.gridRows = rows;
+        src.gridCols = cols;
+        src.x = gx.as_ref();
+        src.y = gy.as_ref();
+        src.z = gz.as_ref();
+        src.cdata = gc.as_ref();
+
+        keel::Arena arena(64u * 1024u);
+        SeriesSceneView dst{};
+        const bool did = Decimator::Decimate2DSurface(src, 64u, arena, dst);
+        Check(did && dst.gridRows >= 4u && dst.gridCols >= 4u,
+              "Decimate2DSurface decimates 24x8 grid down to maxCells=64");
+        const keel::usize nr = dst.gridRows;
+        const keel::usize nc = dst.gridCols;
+        Check(keel::abs(dst.x[0u] - gx[0u]) < 1e-9 &&
+              keel::abs(dst.y[0u] - gy[0u]) < 1e-9 &&
+              keel::abs(dst.x[nc - 1u] - gx[cols - 1u]) < 1e-9 &&
+              keel::abs(dst.y[nc - 1u] - gy[cols - 1u]) < 1e-9 &&
+              keel::abs(dst.x[(nr - 1u) * nc] - gx[(rows - 1u) * cols]) < 1e-9 &&
+              keel::abs(dst.y[(nr - 1u) * nc] - gy[(rows - 1u) * cols]) < 1e-9 &&
+              keel::abs(dst.x[nr * nc - 1u] - gx[total - 1u]) < 1e-9 &&
+              keel::abs(dst.y[nr * nc - 1u] - gy[total - 1u]) < 1e-9,
+              "Decimate2DSurface preserves row-major outer corners without transposition");
+        keel::f64 maxC = -1e9;
+        for (keel::usize i = 0u; i < dst.cdata.size(); ++i) {
+            if (dst.cdata[i] > maxC) maxC = dst.cdata[i];
+        }
+        Check(keel::abs(maxC - 0.0) < 1e-9,
+              "Decimate2DSurface preserves interior CData echo peak");
+    }
+
+    // 2. Dense 500-vertex polyline with 0.22px segments in DashDot emits continuous dash-dot subpaths
+    {
+        struct PathCaptureCanvas final : public NullCanvas {
+            keel::usize pathCalls = 0u;
+            keel::usize moveCount = 0u;
+            keel::usize lineCount = 0u;
+            void DrawPath(const VectorPath& path, const PathPaint& paint) override {
+                if (paint.renderStroke && !path.Empty()) {
+                    ++pathCalls;
+                    for (keel::usize i = 0u; i < path.verbs.size(); ++i) {
+                        if (path.verbs[i] == PathVerb::MoveTo) ++moveCount;
+                        else if (path.verbs[i] == PathVerb::LineTo) ++lineCount;
+                    }
+                }
+            }
+        };
+        keel::Array<Vec2> pts;
+        pts.reserve(500u);
+        for (keel::usize i = 0u; i < 500u; ++i) {
+            pts.push_back(Vec2(10.0f + keel::as<keel::f32>(i) * 0.22f, 50.0f));
+        }
+        PathCaptureCanvas pc;
+        MarkerPainter::DrawStyledPolyline(pc, pts.as_ref(), LineStyle::DashDot, Color(255u, 255u, 255u, 255u), 1.5f);
+        Check(pc.pathCalls == 1u && pc.moveCount >= 6u && pc.lineCount >= 20u,
+              "MarkerPainter::DrawStyledPolyline draws continuous dash-dot pattern across sub-0.5px segments");
+    }
+
+    // 3. Localized single-cell CData mutation invalidates PlotSurfaceCache (exact hash)
+    {
+        struct CapturePixelsCanvas final : public NullCanvas {
+            keel::Array<keel::u32> captured{};
+            bool DrawPixels(PixelRef pixels, Rect, keel::f32, keel::u8) override {
+                captured.clear();
+                captured.reserve(keel::as<keel::usize>(pixels.Width()) * keel::as<keel::usize>(pixels.Height()));
+                for (keel::u32 y = 0u; y < pixels.Height(); ++y) {
+                    const auto row = pixels.Row(y);
+                    for (keel::u32 x = 0u; x < pixels.Width(); ++x) {
+                        captured.push_back(row[x]);
+                    }
+                }
+                return true;
+            }
+        };
+        const keel::u32 rows = 20u, cols = 20u;
+        const keel::usize total = keel::as<keel::usize>(rows) * keel::as<keel::usize>(cols);
+        keel::Array<keel::f64> gx; gx.resize(cols);
+        keel::Array<keel::f64> gy; gy.resize(rows);
+        keel::Array<keel::f64> gz; gz.resize(total, 0.0);
+        keel::Array<keel::f64> gc; gc.resize(total, 0.0);
+        for (keel::u32 c = 0u; c < cols; ++c) gx[c] = keel::as<keel::f64>(c);
+        for (keel::u32 r = 0u; r < rows; ++r) gy[r] = keel::as<keel::f64>(r);
+
+        AxesSceneView ax{};
+        ax.nodeId = 10;
+        ax.xLo = 0.0; ax.xHi = 19.0; ax.yLo = 0.0; ax.yHi = 19.0;
+        ax.cLo = 0.0; ax.cHi = 10.0;
+        ax.colormapLut = ResolveNamedColormapLut("jet");
+        SeriesSceneView s{};
+        s.nodeId = 77;
+        s.kind = ChartKind::Surface;
+        s.gridRows = rows; s.gridCols = cols;
+        s.x = gx.as_ref(); s.y = gy.as_ref(); s.z = gz.as_ref(); s.cdata = gc.as_ref();
+        s.faceMode = ColorMode::Interp;
+        s.edgeMode = ColorMode::None;
+        s.faceAlpha = 1.0f;
+        ax.series = keel::ArrayRef<SeriesSceneView>(&s, 1u);
+
+        AxesInteractiveState st{}; st.axesNodeId = 10;
+        st.xLo = 0.0; st.xHi = 19.0; st.yLo = 0.0; st.yHi = 19.0;
+        ResolvedAxesBox box{}; box.axesNodeId = 10; box.plotRect = Rect(0.0f, 0.0f, 200.0f, 200.0f);
+        PlotSurfaceCache cache{};
+        CapturePixelsCanvas cap;
+
+        MatrixContourRenderer::DrawMatrixAndContourSeries(cap, ax, st, box, Color::DefaultLightInk(), &cache, 1u);
+        const keel::Array<keel::u32> before = keel::move(cap.captured);
+        // Mutate a single interior cell without changing nodeId or sceneGeneration
+        gc[10u * cols + 10u] = 10.0;
+        MatrixContourRenderer::DrawMatrixAndContourSeries(cap, ax, st, box, Color::DefaultLightInk(), &cache, 1u);
+        bool diffFound = false;
+        for (keel::usize i = 0u; i < before.size() && i < cap.captured.size(); ++i) {
+            if (before[i] != cap.captured[i]) { diffFound = true; break; }
+        }
+        Check(!before.empty() && before.size() == cap.captured.size() && diffFound,
+              "PlotSurfaceCache invalidates on single interior CData mutation");
+    }
+
+    // 4. Large 2x2 diagonal Surface renders smooth anti-aliased boundary pixels
+    {
+        struct CaptureAlphaCanvas final : public NullCanvas {
+            keel::usize partialAlpha = 0u;
+            keel::usize opaquePixels = 0u;
+            bool DrawPixels(PixelRef pixels, Rect, keel::f32, keel::u8) override {
+                partialAlpha = 0u;
+                opaquePixels = 0u;
+                for (keel::u32 y = 0u; y < pixels.Height(); ++y) {
+                    const auto row = pixels.Row(y);
+                    for (keel::u32 x = 0u; x < pixels.Width(); ++x) {
+                        const keel::u8 a = keel::as<keel::u8>((row[x] >> 24u) & 0xFFu);
+                        if (a == 255u) ++opaquePixels;
+                        else if (a > 0u) ++partialAlpha;
+                    }
+                }
+                return true;
+            }
+        };
+        const keel::f64 gx[4] = {0.0, 0.8, 0.2, 1.0};
+        const keel::f64 gy[4] = {0.1, 0.0, 1.0, 0.9};
+        const keel::f64 gz[4] = {0.0, 0.0, 0.0, 0.0};
+        const keel::f64 gc[4] = {0.0, 0.5, 0.5, 1.0};
+        AxesSceneView ax{};
+        ax.nodeId = 11;
+        ax.xLo = -0.1; ax.xHi = 1.1; ax.yLo = -0.1; ax.yHi = 1.1;
+        ax.cLo = 0.0; ax.cHi = 1.0;
+        ax.colormapLut = ResolveNamedColormapLut("jet");
+        SeriesSceneView s{};
+        s.nodeId = 88;
+        s.kind = ChartKind::Surface;
+        s.gridRows = 2u; s.gridCols = 2u;
+        s.x = keel::ArrayRef<keel::f64>(gx, 4u);
+        s.y = keel::ArrayRef<keel::f64>(gy, 4u);
+        s.z = keel::ArrayRef<keel::f64>(gz, 4u);
+        s.cdata = keel::ArrayRef<keel::f64>(gc, 4u);
+        s.faceMode = ColorMode::Interp;
+        s.edgeMode = ColorMode::None;
+        s.faceAlpha = 1.0f;
+        ax.series = keel::ArrayRef<SeriesSceneView>(&s, 1u);
+        AxesInteractiveState st{}; st.axesNodeId = 11;
+        st.xLo = -0.1; st.xHi = 1.1; st.yLo = -0.1; st.yHi = 1.1;
+        ResolvedAxesBox box{}; box.axesNodeId = 11; box.plotRect = Rect(0.0f, 0.0f, 800.0f, 600.0f);
+        CaptureAlphaCanvas ac;
+        MatrixContourRenderer::DrawMatrixAndContourSeries(ac, ax, st, box, Color::DefaultLightInk(), nullptr, 1u);
+        Check(ac.opaquePixels > 100000u && ac.partialAlpha > 100u,
+              "Large diagonal 2x2 Surface produces anti-aliased boundary pixels");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -2090,6 +2494,8 @@ int main() {
     TestFiguresGalleryEmptyAndNoMatchStates();
     TestFiguresExplorerAsyncInitialTargetFigure();
     TestStylePatchBaselineToolbarAndPaperWhiteExport();
+    TestCurvilinearSurfaceRasterCacheColorbarAndConstantLine();
+    TestDecimate2DSurfaceRowMajorAndDenseDashDot();
 
     keel::println("test_plot: {} passed, {} failed", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

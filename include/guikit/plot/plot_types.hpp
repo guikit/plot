@@ -829,6 +829,34 @@ struct PlotBaseLayerCache {
     }
 };
 
+/// Single cached RGBA raster entry for a 2D curvilinear `ChartKind::Surface` (`pcolor`).
+struct PlotSurfaceCacheEntry {
+    keel::i32 seriesNodeId = -1;
+    keel::u64 stateHash = 0u;
+    keel::u64 lastUsedTick = 0u;
+    keel::u32 width = 0u;
+    keel::u32 height = 0u;
+    keel::Array<keel::u32> pixels{};
+};
+
+/// Widget-owned LRU cache of rasterized 2D `ChartKind::Surface` pixel buffers (stateless renderers).
+struct PlotSurfaceCache {
+    static constexpr keel::usize kMaxEntries = 16u;
+    keel::Array<PlotSurfaceCacheEntry> entries{};
+    keel::u64 tick = 0u;
+
+    void Invalidate() noexcept {
+        for (keel::usize i = 0u; i < entries.size(); ++i) {
+            entries[i].stateHash = 0u;
+        }
+    }
+
+    void Clear() noexcept {
+        entries.clear();
+        tick = 0u;
+    }
+};
+
 /// Returns a copy of `c` with overridden alpha channel `alpha`.
 [[nodiscard]] constexpr Color WithPlotAlpha(Color c, keel::u8 alpha = 255u) noexcept {
     return Color(c.r, c.g, c.b, alpha);

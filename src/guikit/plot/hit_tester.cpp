@@ -151,6 +151,123 @@ HitTestResult HitTester::FindNearestPoint(
             continue;
         }
 
+        if (sd.kind == ChartKind::Surface && !sd.is3D) {
+            const keel::usize rows = keel::as<keel::usize>(sd.gridRows);
+            const keel::usize cols = keel::as<keel::usize>(sd.gridCols);
+            if (rows >= 2u && cols >= 2u && sd.z.size() >= rows * cols) {
+                const keel::f64 qx = TickEngine::ScreenToDataX(cursorPx.x, state.xLo, state.xHi, ax.xLog, ax.xReverse, plotRect);
+                const keel::f64 qy = TickEngine::ScreenToDataY(cursorPx.y, yLo, yHi, yLog, yRev, plotRect);
+                auto surfX = [&](keel::usize r, keel::usize c) noexcept -> keel::f64 {
+                    if (sd.x.size() >= (r + 1u) * cols) return sd.x[r * cols + c];
+                    if (c < sd.x.size()) return sd.x[c];
+                    return keel::as<keel::f64>(c + 1u);
+                };
+                auto surfY = [&](keel::usize r, keel::usize c) noexcept -> keel::f64 {
+                    if (sd.y.size() >= (r + 1u) * cols) return sd.y[r * cols + c];
+                    if (r < sd.y.size()) return sd.y[r];
+                    return keel::as<keel::f64>(r + 1u);
+                };
+                auto surfC = [&](keel::usize r, keel::usize c) noexcept -> keel::f64 {
+                    const keel::usize idx = r * cols + c;
+                    if (!sd.cdata.empty() && idx < sd.cdata.size()) return sd.cdata[idx];
+                    return sd.z[idx];
+                };
+                auto pointInTri = [](
+                    keel::f64 px, keel::f64 py,
+                    keel::f64 x0, keel::f64 y0,
+                    keel::f64 x1, keel::f64 y1,
+                    keel::f64 x2, keel::f64 y2,
+                    keel::f64& w0, keel::f64& w1, keel::f64& w2
+                ) noexcept -> bool {
+                    const keel::f64 denom = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2);
+                    if (keel::abs(denom) <= 1e-18) return false;
+                    w0 = ((y1 - y2) * (px - x2) + (x2 - x1) * (py - y2)) / denom;
+                    w1 = ((y2 - y0) * (px - x2) + (x0 - x2) * (py - y2)) / denom;
+                    w2 = 1.0 - w0 - w1;
+                    constexpr keel::f64 kEps = -1e-9;
+                    return w0 >= kEps && w1 >= kEps && w2 >= kEps;
+                };
+
+                const bool isInterp = (sd.faceMode == ColorMode::Interp);
+                bool hitFound = false;
+                for (keel::usize r = 0u; r + 1u < rows && !hitFound; ++r) {
+                    for (keel::usize c = 0u; c + 1u < cols; ++c) {
+                        const keel::f64 x00 = surfX(r, c), y00 = surfY(r, c), z00 = sd.z[r * cols + c];
+                        const keel::f64 x01 = surfX(r, c + 1u), y01 = surfY(r, c + 1u), z01 = sd.z[r * cols + (c + 1u)];
+                        const keel::f64 x11 = surfX(r + 1u, c + 1u), y11 = surfY(r + 1u, c + 1u), z11 = sd.z[(r + 1u) * cols + (c + 1u)];
+                        const keel::f64 x10 = surfX(r + 1u, c), y10 = surfY(r + 1u, c), z10 = sd.z[(r + 1u) * cols + c];
+                        if (!keel::is_finite(x00) || !keel::is_finite(y00) || !keel::is_finite(z00) ||
+                            !keel::is_finite(x01) || !keel::is_finite(y01) || !keel::is_finite(z01) ||
+                            !keel::is_finite(x11) || !keel::is_finite(y11) || !keel::is_finite(z11) ||
+                            !keel::is_finite(x10) || !keel::is_finite(y10) || !keel::is_finite(z10)) {
+                            continue;
+                        }
+                        const keel::f64 minX = keel::min(keel::min(x00, x01), keel::min(x11, x10));
+                        const keel::f64 maxX = keel::max(keel::max(x00, x01), keel::max(x11, x10));
+                        if (qx < minX || qx > maxX) continue;
+                        const keel::f64 minY = keel::min(keel::min(y00, y01), keel::min(y11, y10));
+                        const keel::f64 maxY = keel::max(keel::max(y00, y01), keel::max(y11, y10));
+                        if (qy < minY || qy > maxY) continue;
+
+                        const keel::f64 c00 = surfC(r, c);
+                        const keel::f64 c01 = surfC(r, c + 1u);
+                        const keel::f64 c11 = surfC(r + 1u, c + 1u);
+                        const keel::f64 c10 = surfC(r + 1u, c);
+                        if (isInterp) {
+                            if (!keel::is_finite(c00) || !keel::is_finite(c01) ||
+                                !keel::is_finite(c11) || !keel::is_finite(c10)) {
+                                continue;
+                            }
+                        } else if (!keel::is_finite(c00) && sd.faceMode != ColorMode::Fixed) {
+                            continue;
+                        }
+
+                        keel::f64 w0 = 0.0, w1 = 0.0, w2 = 0.0;
+                        keel::f64 hitC = c00;
+                        bool inCell = false;
+                        if (pointInTri(qx, qy, x00, y00, x01, y01, x11, y11, w0, w1, w2)) {
+                            inCell = true;
+                            if (isInterp) hitC = w0 * c00 + w1 * c01 + w2 * c11;
+                        } else if (pointInTri(qx, qy, x00, y00, x11, y11, x10, y10, w0, w1, w2)) {
+                            inCell = true;
+                            if (isInterp) hitC = w0 * c00 + w1 * c11 + w2 * c10;
+                        }
+                        if (!inCell) continue;
+
+                        const keel::usize cornerR[4] = {r, r, r + 1u, r + 1u};
+                        const keel::usize cornerC[4] = {c, c + 1u, c + 1u, c};
+                        const keel::f64 cornerX[4] = {x00, x01, x11, x10};
+                        const keel::f64 cornerY[4] = {y00, y01, y11, y10};
+                        keel::usize nearI = 0u;
+                        keel::f64 nearD2 = (qx - cornerX[0]) * (qx - cornerX[0]) + (qy - cornerY[0]) * (qy - cornerY[0]);
+                        for (keel::usize k = 1u; k < 4u; ++k) {
+                            const keel::f64 d2 = (qx - cornerX[k]) * (qx - cornerX[k]) + (qy - cornerY[k]) * (qy - cornerY[k]);
+                            if (d2 < nearD2) {
+                                nearD2 = d2;
+                                nearI = k;
+                            }
+                        }
+
+                        imageFallback.found = true;
+                        imageFallback.axesNodeId = ax.nodeId;
+                        imageFallback.seriesNodeId = sd.nodeId;
+                        imageFallback.pointIndex = keel::as<keel::u64>(cornerR[nearI] * cols + cornerC[nearI]);
+                        imageFallback.exactX = qx;
+                        imageFallback.exactY = qy;
+                        imageFallback.hasZ = false;
+                        imageFallback.hasC = keel::is_finite(hitC);
+                        imageFallback.exactC = hitC;
+                        imageFallback.rightYAxis = rightY;
+                        imageFallback.seriesColor = sd.color;
+                        imageFallback.seriesLabel = keel::String::from(sd.label.empty() ? keel::StringRef("Surface") : sd.label);
+                        hitFound = true;
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+
         if (sd.kind != ChartKind::Line && sd.kind != ChartKind::Stairs &&
             sd.kind != ChartKind::Stem && sd.kind != ChartKind::Area &&
             sd.kind != ChartKind::ErrorBar && sd.kind != ChartKind::Scatter &&

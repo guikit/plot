@@ -15,6 +15,7 @@
 #include "keel/format.h"
 #include "keel/hash.h"
 #include "keel/math.h"
+#include "keel/memory.h"
 
 namespace guikit::plot {
 
@@ -218,6 +219,9 @@ void FigureCanvas::Reset() noexcept {
     m_axesStates.clear();
     m_layoutBoxes.clear();
     m_pinnedTips.clear();
+    m_pendingPinReplaceLast = false;
+    m_hasFinalizedScene = false;
+    m_finalizedSceneKey = 0u;
     m_lastNotifiedViewportW = 0u;
     m_lastNotifiedViewportH = 0u;
     m_hasHoverReadout = false;
@@ -227,6 +231,7 @@ void FigureCanvas::Reset() noexcept {
     m_dragMoved = false;
     m_wheelLodPending = false;
     m_baseCache.Invalidate();
+    m_surfaceCache.Clear();
 }
 
 AxesInteractiveState* FigureCanvas::FindOrCreateAxesState(const AxesSceneView& ax) {
@@ -263,6 +268,9 @@ void FigureCanvas::SyncStatesFromScene(const FigureSceneView& scene) {
         m_lastSceneGen = scene.sceneGeneration;
         m_axesStates.clear();
         m_pinnedTips.clear();
+        m_pendingPinReplaceLast = false;
+        m_hasFinalizedScene = false;
+        m_finalizedSceneKey = 0u;
         m_lastNotifiedViewportW = 0u;
         m_lastNotifiedViewportH = 0u;
         m_hasHoverTip = false;
@@ -575,6 +583,9 @@ FigureCanvasResponse FigureCanvas::Render(
         m_lastSceneGen = rawScene.sceneGeneration;
         m_axesStates.clear();
         m_pinnedTips.clear();
+        m_pendingPinReplaceLast = false;
+        m_hasFinalizedScene = false;
+        m_finalizedSceneKey = 0u;
         m_lastNotifiedViewportW = 0u;
         m_lastNotifiedViewportH = 0u;
         m_hasHoverTip = false;
@@ -595,7 +606,6 @@ FigureCanvasResponse FigureCanvas::Render(
         }
     }
 
-    m_frameArena.reset();
     const keel::u32 approxW = keel::max<keel::u32>(200u, keel::as<keel::u32>(m_lastCanvasBounds.w > 10.0f ? m_lastCanvasBounds.w : 800.0f));
     const bool curIdeDark = ui.GetTheme().palette.background.IsDarkSurface();
     if (rawScene.ok && rawScene.canvasTheme == FigureCanvasTheme::FollowIde && opts.host != nullptr) {
@@ -616,8 +626,97 @@ FigureCanvasResponse FigureCanvas::Render(
     m_lastIdeDark = curIdeDark;
     FigureSceneView effRaw = rawScene;
     effRaw.bgColor = ResolveEffectiveFigureBg(rawScene, curIdeDark);
-    const FigureSceneView scene = SceneFinalizer::FinalizeFigure(effRaw, m_frameArena, approxW, true, m_axesStates.as_ref());
-    m_frameScene = scene;
+
+    auto hashF64Bits = [](keel::Fnv1aHasher& hasher, keel::f64 v) noexcept {
+        keel::u64 bits = 0u;
+        keel::mem_copy(&bits, &v, sizeof(bits));
+        hasher.add_int(bits);
+    };
+    auto hashStr = [](keel::Fnv1aHasher& hasher, keel::StringRef s) noexcept {
+        hasher.add_int(s.size());
+        hasher.add_chars(s.data(), s.size());
+    };
+    keel::Fnv1aHasher fk;
+    fk.add_int(effRaw.ok ? 1 : 0);
+    fk.add_int(effRaw.figNodeId);
+    fk.add_int(effRaw.sceneGeneration);
+    fk.add_int(effRaw.bgColor.r);
+    fk.add_int(effRaw.bgColor.g);
+    fk.add_int(effRaw.bgColor.b);
+    fk.add_int(effRaw.bgColor.a);
+    fk.add_int(keel::to_underlying(effRaw.canvasTheme));
+    fk.add_int(keel::to_underlying(effRaw.seriesPalette));
+    fk.add_int(effRaw.hasCustomSeriesPalette ? 1 : 0);
+    fk.add_int(approxW / 32u);
+    hashStr(fk, effRaw.superTitle);
+    fk.add_int(effRaw.superTitleVisible ? 1 : 0);
+    fk.add_int(effRaw.annotations.size());
+    fk.add_int(effRaw.axes.size());
+    for (keel::usize i = 0u; i < effRaw.axes.size(); ++i) {
+        const AxesSceneView& ax = effRaw.axes[i];
+        fk.add_int(ax.nodeId);
+        fk.add_int(ax.visible ? 1 : 0);
+        fk.add_int(ax.boxOn ? 1 : 0);
+        fk.add_int(ax.xGrid ? 1 : 0);
+        fk.add_int(ax.yGrid ? 1 : 0);
+        fk.add_int(ax.zGrid ? 1 : 0);
+        fk.add_int(ax.gridMinor ? 1 : 0);
+        fk.add_int(keel::to_underlying(ax.gridLineStyle));
+        fk.add_int(keel::round_i64(keel::as<keel::f64>(ax.gridAlpha) * 1000.0));
+        fk.add_int(ax.colorbarVisible ? 1 : 0);
+        hashStr(fk, ax.colorbarLocation);
+        hashStr(fk, ax.colorbarLabel);
+        fk.add_int(ax.legendVisible ? 1 : 0);
+        hashStr(fk, ax.legendLocation);
+        hashStr(fk, ax.colormapName);
+        fk.add_int(ax.colormapReversed ? 1 : 0);
+        fk.add_int(ax.colormapLut.size());
+        hashStr(fk, ax.title);
+        hashStr(fk, ax.xLabel);
+        hashStr(fk, ax.yLabel);
+        fk.add_int(ax.xReverse ? 1 : 0);
+        fk.add_int(ax.yReverse ? 1 : 0);
+        fk.add_int(ax.xLog ? 1 : 0);
+        fk.add_int(ax.yLog ? 1 : 0);
+        fk.add_int(ax.hasDataAspect ? 1 : 0);
+        fk.add_int(ax.hasPba ? 1 : 0);
+        hashF64Bits(fk, ax.xLo);
+        hashF64Bits(fk, ax.xHi);
+        hashF64Bits(fk, ax.yLo);
+        hashF64Bits(fk, ax.yHi);
+        hashF64Bits(fk, ax.cLo);
+        hashF64Bits(fk, ax.cHi);
+        hashF64Bits(fk, ax.viewAz);
+        hashF64Bits(fk, ax.viewEl);
+        hashF64Bits(fk, ax.posLeft);
+        hashF64Bits(fk, ax.posBottom);
+        hashF64Bits(fk, ax.posWidth);
+        hashF64Bits(fk, ax.posHeight);
+        fk.add_int(ax.series.size());
+        if (const AxesInteractiveState* st = FindAxesState(ax.nodeId)) {
+            fk.add_int(st->hasLocalLimits ? 1 : 0);
+            if (st->hasLocalLimits) {
+                hashF64Bits(fk, st->xLo);
+                hashF64Bits(fk, st->xHi);
+                hashF64Bits(fk, st->yLo);
+                hashF64Bits(fk, st->yHi);
+                hashF64Bits(fk, st->y2Lo);
+                hashF64Bits(fk, st->y2Hi);
+            }
+            fk.add_int(st->hiddenSeriesIds.size());
+            for (keel::usize h = 0u; h < st->hiddenSeriesIds.size(); ++h) {
+                fk.add_int(st->hiddenSeriesIds[h]);
+            }
+        }
+    }
+    const bool canReuseFinalized = (effRaw.sceneGeneration > 0u) && m_hasFinalizedScene && (m_finalizedSceneKey == fk.state);
+    if (!canReuseFinalized) {
+        m_frameArena.reset();
+        m_frameScene = SceneFinalizer::FinalizeFigure(effRaw, m_frameArena, approxW, true, m_axesStates.as_ref());
+        m_finalizedSceneKey = fk.state;
+        m_hasFinalizedScene = (effRaw.sceneGeneration > 0u);
+    }
+    const FigureSceneView scene = m_frameScene;
 
     SyncStatesFromScene(scene);
 
@@ -639,8 +738,13 @@ FigureCanvasResponse FigureCanvas::Render(
             tip.color = asyncHit.seriesColor;
             tip.label = keel::move(asyncHit.seriesLabel);
             if (asyncHit.pinOnResult) {
-                if (!asyncHit.appendPin) m_pinnedTips.clear();
-                m_pinnedTips.push_back(tip.clone());
+                if (m_pendingPinReplaceLast && !m_pinnedTips.empty()) {
+                    m_pinnedTips.back() = tip.clone();
+                } else {
+                    if (!asyncHit.appendPin) m_pinnedTips.clear();
+                    m_pinnedTips.push_back(tip.clone());
+                }
+                m_pendingPinReplaceLast = false;
                 ui.RequestRepaint(2);
             } else {
                 m_hasHoverTip = true;
@@ -896,7 +1000,7 @@ FigureCanvasResponse FigureCanvas::Render(
             if (!restored) {
                 FigurePainter::PaintBaseScene(
                     canvas, bounds, fscene, self->m_axesStates.as_ref(), self->m_layoutBoxes.as_ref(),
-                    self->m_superTitleRect, self->m_activeAxesId, accent
+                    self->m_superTitleRect, self->m_activeAxesId, accent, &self->m_surfaceCache
                 );
                 if (canUseCache) {
                     keel::u32 cw = 0u, ch = 0u;
@@ -1244,7 +1348,8 @@ FigureCanvasResponse FigureCanvas::Render(
                             ui.RequestRepaint(2);
                         }
                     }
-                    if (opts.host != nullptr && !ax.polar && !ax.is3D && (!pinnedLocally || true)) {
+                    if (opts.host != nullptr && !ax.polar && !ax.is3D) {
+                        m_pendingPinReplaceLast = pinnedLocally;
                         AsyncHitTestQuery hq;
                         hq.figNodeId = scene.figNodeId;
                         hq.axesNodeId = ax.nodeId;
@@ -1401,6 +1506,7 @@ FigureCanvasResponse FigureCanvas::Render(
     if (cres.hovered || cres.focused) {
         if (ui.IsKeyPressed(Key::Escape) && !m_pinnedTips.empty()) {
             m_pinnedTips.clear();
+            m_pendingPinReplaceLast = false;
             ui.RequestRepaint(2);
         } else if (ui.IsKeyPressed(Key::Home) || ui.IsKeyPressed(Key::R)) {
             RestoreAxesAutoView(scene, m_activeAxesId, opts.host);
@@ -1432,6 +1538,7 @@ FigureCanvasResponse FigureCanvas::Render(
         }
         if (cmenu.Item("Clear Pinned Data Tips", {.disabled = m_pinnedTips.empty()})) {
             m_pinnedTips.clear();
+            m_pendingPinReplaceLast = false;
         }
         if (activeAx != nullptr) {
             cmenu.Separator();

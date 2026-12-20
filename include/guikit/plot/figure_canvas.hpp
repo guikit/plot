@@ -66,7 +66,10 @@ public:
     FigureCanvas() = default;
 
     void Reset() noexcept;
-    void InvalidateCache() noexcept { m_baseCache.Invalidate(); }
+    void InvalidateCache() noexcept {
+        m_baseCache.Invalidate();
+        m_surfaceCache.Invalidate();
+    }
     void ClearPinnedTips() noexcept { m_pinnedTips.clear(); }
 
     FigureCanvasResponse Render(
@@ -132,6 +135,7 @@ private:
     keel::Array<ResolvedAxesBox> m_layoutBoxes{};
     Rect m_superTitleRect{};
     PlotBaseLayerCache m_baseCache{};
+    PlotSurfaceCache m_surfaceCache{};
 
     Id m_canvasId{Id::Null()};
     Rect m_lastCanvasBounds{};
@@ -152,12 +156,15 @@ private:
     keel::f64 m_hoverDataX = 0.0;
     keel::f64 m_hoverDataY = 0.0;
     bool m_hasHoverTip = false;
+    bool m_pendingPinReplaceLast = false;
     PlotDataTip m_hoverTip{};
     keel::Array<PlotDataTip> m_pinnedTips{};
     keel::String m_statusBanner{};
 
     // Persistent per-frame scene storage (stays alive until `Context::EndFrame` executes `CanvasWidget` draw thunk).
-    keel::Arena m_frameArena{1024u * 1024u};
+    keel::Arena m_frameArena{4u * 1024u * 1024u};
+    bool m_hasFinalizedScene = false;
+    keel::u64 m_finalizedSceneKey = 0u;
     FigureSceneView m_frameScene{};
     keel::i32 m_frameFocusedId = -1;
     Color m_frameActiveAccent{};

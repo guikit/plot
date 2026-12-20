@@ -42,7 +42,7 @@ void DrawBasicLegend(
         const keel::f32 ry = lr.y + 5.0f + keel::as<keel::f32>(i) * rowH;
         const keel::f32 cy = ry + rowH * 0.5f;
         const keel::u8 alpha = le.seriesVisible ? 255u : 90u;
-        const Color sc = le.color.WithAlpha(alpha);
+        const Color sc = AdaptNeutralInkForSurface(le.color, bg).WithAlpha(alpha);
 
         if (le.isPatch) {
             const Color fc = (le.faceMode == ColorMode::None)
@@ -122,28 +122,50 @@ void DrawBasicColorbar(
         box.colorbarHorizontal ? cr.w : cr.h,
         box.colorbarHorizontal
     );
+    const bool isWest = (ax.colorbarLocation == "westoutside");
+    const bool isNorth = (ax.colorbarLocation == "northoutside");
+    keel::f32 maxCbTickW = 22.0f;
     for (keel::usize i = 0u; i < ct.majorValues.size() && i < ct.majorLabels.size(); ++i) {
         const keel::StringRef lbl = ct.majorLabels[i].as_ref();
-        const keel::f32 bw = keel::max(54.0f, canvas.MeasureText(lbl, fs).x + 6.0f);
+        const keel::f32 tw = canvas.MeasureText(lbl, fs).x;
+        maxCbTickW = keel::max(maxCbTickW, tw);
+        const keel::f32 bw = keel::max(54.0f, tw + 6.0f);
         if (box.colorbarHorizontal) {
             const keel::f32 sx = TickEngine::DataToScreenX(ct.majorValues[i], ax.cLo, ax.cHi, false, false, cr);
-            canvas.DrawLine(Vec2(sx, cr.Bottom()), Vec2(sx, cr.Bottom() - 4.0f), fg, 1.0f);
-            canvas.DrawTextBox(lbl, Rect(sx - bw * 0.5f, cr.Bottom() + 2.0f, bw, fs + 4.0f), fs, fg, 0.5f, 0.5f);
+            canvas.DrawLine(Vec2(sx, cr.y), Vec2(sx, cr.y + 3.5f), fg, 1.0f);
+            canvas.DrawLine(Vec2(sx, cr.Bottom()), Vec2(sx, cr.Bottom() - 3.5f), fg, 1.0f);
+            const keel::f32 ty = isNorth ? (cr.y - fs - 6.0f) : (cr.Bottom() + 2.0f);
+            canvas.DrawTextBox(lbl, Rect(sx - bw * 0.5f, ty, bw, fs + 4.0f), fs, fg, 0.5f, 0.5f);
         } else {
             const keel::f32 sy = TickEngine::DataToScreenY(ct.majorValues[i], ax.cLo, ax.cHi, false, false, cr);
-            canvas.DrawLine(Vec2(cr.Right(), sy), Vec2(cr.Right() - 4.0f, sy), fg, 1.0f);
-            canvas.DrawTextBox(lbl, Rect(cr.Right() + 4.0f, sy - fs * 0.65f, bw, fs * 1.3f), fs, fg, 0.0f, 0.5f);
+            canvas.DrawLine(Vec2(cr.x, sy), Vec2(cr.x + 3.5f, sy), fg, 1.0f);
+            canvas.DrawLine(Vec2(cr.Right(), sy), Vec2(cr.Right() - 3.5f, sy), fg, 1.0f);
+            if (isWest) {
+                canvas.DrawTextBox(lbl, Rect(cr.x - 5.0f - bw, sy - fs * 0.65f, bw, fs * 1.3f), fs, fg, 1.0f, 0.5f);
+            } else {
+                canvas.DrawTextBox(lbl, Rect(cr.Right() + 5.0f, sy - fs * 0.65f, bw, fs * 1.3f), fs, fg, 0.0f, 0.5f);
+            }
         }
     }
-    if (!ax.colorbarLabel.empty() && !box.colorbarHorizontal) {
-        canvas.DrawTextBox(
-            ax.colorbarLabel,
-            Rect(cr.x - 16.0f, cr.y - 18.0f, cr.w + 48.0f, 16.0f),
-            fs,
-            fg,
-            0.5f,
-            0.5f
-        );
+    if (!ax.colorbarLabel.empty()) {
+        const keel::f32 lblFs = fs * 1.05f;
+        if (box.colorbarHorizontal) {
+            const keel::f32 ly = isNorth ? (cr.y - fs - lblFs - 10.0f) : (cr.Bottom() + fs + 6.0f);
+            canvas.DrawTextBox(ax.colorbarLabel, Rect(cr.x, ly, cr.w, lblFs * 1.35f), lblFs, fg, 0.5f, 0.5f);
+        } else {
+            const keel::f32 tw = canvas.MeasureText(ax.colorbarLabel, lblFs).x;
+            const keel::f32 lx = isWest
+                ? keel::max(2.0f, cr.x - 5.0f - maxCbTickW - 10.0f - lblFs)
+                : (cr.Right() + 5.0f + maxCbTickW + 8.0f);
+            canvas.DrawTextStyled(
+                ax.colorbarLabel,
+                Vec2(lx, cr.Center().y + tw * 0.5f),
+                lblFs,
+                fg,
+                FontStyle::Regular,
+                -90.0f
+            );
+        }
     }
 }
 
@@ -208,7 +230,8 @@ void FigurePainter::PaintBaseScene(
     keel::ArrayRef<ResolvedAxesBox> boxes,
     Rect superTitleRect,
     keel::i32 activeAxesId,
-    Color activeAccent
+    Color activeAccent,
+    PlotSurfaceCache* surfaceCache
 ) {
     const Color figBg = figData.bgColor;
     const Color figInk = ResolveFigureInk(figBg);
@@ -252,7 +275,7 @@ void FigurePainter::PaintBaseScene(
             Surface3DRenderer::DrawAxes3D(canvas, ax, *stPtr, box, isActive, figBg, activeAccent);
         } else {
             Cartesian2DRenderer::DrawBackdropAndGrids(canvas, ax, *stPtr, box, figBg);
-            MatrixContourRenderer::DrawMatrixAndContourSeries(canvas, ax, *stPtr, box, figBg);
+            MatrixContourRenderer::DrawMatrixAndContourSeries(canvas, ax, *stPtr, box, figBg, surfaceCache, figData.sceneGeneration);
             StatisticalRenderer::DrawStatisticalSeries(canvas, ax, *stPtr, box, figBg);
             Cartesian2DRenderer::DrawSignalSeries(canvas, ax, *stPtr, box, figBg);
             MatrixContourRenderer::DrawScatterAndQuiverSeries(canvas, ax, *stPtr, box);
@@ -268,20 +291,13 @@ void FigurePainter::PaintBaseScene(
     canvas.PopClip();
 }
 
-void FigurePainter::PaintPreview(
+void FigurePainter::PaintFinalizedPreview(
     ICanvas& canvas,
     Rect bounds,
-    const FigureSceneView& rawScene
+    const FigureSceneView& figData,
+    PlotSurfaceCache* surfaceCache
 ) {
     if (bounds.w < 4.0f || bounds.h < 4.0f) return;
-
-    keel::Arena arena(256u * 1024u);
-    const FigureSceneView figData = SceneFinalizer::FinalizeFigure(
-        rawScene,
-        arena,
-        keel::max<keel::u32>(64u, keel::as<keel::u32>(bounds.w)),
-        true
-    );
 
     keel::Array<AxesInteractiveState> states;
     states.reserve(figData.axes.size());
@@ -310,8 +326,28 @@ void FigurePainter::PaintPreview(
         states.as_ref(),
         layoutBoxes.as_ref(),
         superTitleRect,
-        -1
+        -1,
+        Color(0u, 122u, 204u, 220u),
+        surfaceCache
     );
+}
+
+void FigurePainter::PaintPreview(
+    ICanvas& canvas,
+    Rect bounds,
+    const FigureSceneView& rawScene,
+    PlotSurfaceCache* surfaceCache
+) {
+    if (bounds.w < 4.0f || bounds.h < 4.0f) return;
+
+    keel::Arena arena(2u * 1024u * 1024u);
+    const FigureSceneView figData = SceneFinalizer::FinalizeFigure(
+        rawScene,
+        arena,
+        keel::max<keel::u32>(64u, keel::as<keel::u32>(bounds.w)),
+        true
+    );
+    PaintFinalizedPreview(canvas, bounds, figData, surfaceCache);
 }
 
 } // namespace guikit::plot

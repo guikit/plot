@@ -95,8 +95,77 @@ void MarkerPainter::DrawStyledPolyline(
         return;
     }
 
+    keel::f32 pat[4] = {};
+    keel::usize patCount = 0u;
+    if (style == LineStyle::Dashed) {
+        pat[0u] = keel::max(5.0f, width_px * 4.5f);
+        pat[1u] = keel::max(3.5f, width_px * 3.0f);
+        patCount = 2u;
+    } else if (style == LineStyle::Dotted) {
+        pat[0u] = keel::max(1.8f, width_px * 1.4f);
+        pat[1u] = keel::max(2.8f, width_px * 2.2f);
+        patCount = 2u;
+    } else {
+        // Dash-Dot ('-.')
+        pat[0u] = keel::max(6.0f, width_px * 5.0f);
+        pat[1u] = keel::max(2.5f, width_px * 2.2f);
+        pat[2u] = keel::max(1.8f, width_px * 1.4f);
+        pat[3u] = keel::max(2.5f, width_px * 2.2f);
+        patCount = 4u;
+    }
+
+    VectorPath path;
+    path.Reserve(pts.size() * 2u, pts.size());
+
+    keel::usize patIdx = 0u;
+    keel::f32 patRem = pat[0u];
+    bool penDown = false;
+
     for (keel::usize i = 0u; i + 1u < pts.size(); ++i) {
-        DrawStyledSegment(canvas, pts[i], pts[i + 1u], style, color, width_px);
+        const Vec2 p0 = pts[i];
+        const Vec2 p1 = pts[i + 1u];
+        const keel::f32 dx = p1.x - p0.x;
+        const keel::f32 dy = p1.y - p0.y;
+        const keel::f32 segLen = keel::sqrt(dx * dx + dy * dy);
+        if (segLen <= 1e-4f) {
+            continue;
+        }
+        const keel::f32 ux = dx / segLen;
+        const keel::f32 uy = dy / segLen;
+        Vec2 cur = p0;
+        keel::f32 segRem = segLen;
+        while (segRem > 1e-4f) {
+            const keel::f32 step = keel::min(segRem, patRem);
+            const Vec2 next(cur.x + ux * step, cur.y + uy * step);
+            const bool drawOn = ((patIdx & 1u) == 0u);
+            if (drawOn) {
+                if (!penDown) {
+                    path.MoveTo(cur);
+                    penDown = true;
+                }
+                path.LineTo(next);
+            } else {
+                penDown = false;
+            }
+            cur = next;
+            segRem -= step;
+            patRem -= step;
+            if (patRem <= 1e-4f) {
+                patIdx = (patIdx + 1u) % patCount;
+                patRem = pat[patIdx];
+                if ((patIdx & 1u) != 0u) {
+                    penDown = false;
+                }
+            }
+        }
+    }
+
+    if (!path.Empty()) {
+        PathPaint paint{};
+        paint.strokeColor = color;
+        paint.strokeWidthPx = width_px;
+        paint.renderStroke = true;
+        canvas.DrawPath(path, paint);
     }
 }
 

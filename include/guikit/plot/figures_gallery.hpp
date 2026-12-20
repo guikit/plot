@@ -80,6 +80,7 @@ private:
         keel::Arena previewArena{512u * 1024u};
         FigureSceneView previewScene{};
         PlotBaseLayerCache pixelCache{};
+        PlotSurfaceCache surfaceCache{};
     };
 
     [[nodiscard]] PreviewEntry* FindOrCreateEntry(keel::i32 figId);

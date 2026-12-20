@@ -527,7 +527,7 @@ void FiguresGallery::Render(
                                             );
                                         }
                                         if (!restored) {
-                                            FigurePainter::PaintPreview(canvas, bounds, pscene);
+                                            FigurePainter::PaintFinalizedPreview(canvas, bounds, pscene, &entry->surfaceCache);
                                             if (canvas.UsesCpuFramebuffer()) {
                                                 keel::u32 cw = 0u, ch = 0u;
                                                 if (canvas.CaptureRegion(bounds, entry->pixelCache.pixels, cw, ch)) {
