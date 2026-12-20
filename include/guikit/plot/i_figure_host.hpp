@@ -17,6 +17,8 @@ public:
     virtual ~IFigureHost() = default;
 
     [[nodiscard]] virtual bool IsConnected() const noexcept { return true; }
+    /// Returns `false` while an async/IPC host is connected but still awaiting an authoritative figure list snapshot.
+    [[nodiscard]] virtual bool IsFigureListReady() const noexcept { return true; }
     [[nodiscard]] virtual keel::StringRef DisconnectedTitle() const noexcept { return "Disconnected"; }
     [[nodiscard]] virtual keel::StringRef DisconnectedHint() const noexcept { return ""; }
     [[nodiscard]] virtual keel::u64 SceneGeneration() const noexcept { return 0u; }

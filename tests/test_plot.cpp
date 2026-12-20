@@ -1635,6 +1635,94 @@ void TestFiguresGalleryEmptyAndNoMatchStates() {
     Check(!drv.GetContext().WantsTextInput(), "Second Escape blurs empty FiguresGallery filter input");
 }
 
+void TestFiguresExplorerAsyncInitialTargetFigure() {
+    using namespace guikit::plot;
+
+    struct AsyncListHost final : IFigureHost {
+        InMemoryFigureHost inner;
+        bool listReady = false;
+        bool sceneReadyWhileListPending = false;
+
+        [[nodiscard]] bool IsConnected() const noexcept override { return true; }
+        [[nodiscard]] bool IsFigureListReady() const noexcept override { return listReady; }
+        [[nodiscard]] keel::u64 SceneGeneration() const noexcept override { return inner.SceneGeneration(); }
+        [[nodiscard]] keel::usize FigureCount() const noexcept override {
+            return listReady ? inner.FigureCount() : 0u;
+        }
+        [[nodiscard]] FigureSummary FigureSummaryAt(keel::usize index) const override {
+            return listReady ? inner.FigureSummaryAt(index) : FigureSummary{};
+        }
+        [[nodiscard]] keel::i32 ActiveFigureId() const noexcept override {
+            return listReady ? inner.ActiveFigureId() : -1;
+        }
+        bool TryGetFigureScene(keel::i32 figId, keel::u64 expectedGen, keel::Arena& arena, FigureSceneView& outScene) override {
+            return (listReady || sceneReadyWhileListPending)
+                ? inner.TryGetFigureScene(figId, expectedGen, arena, outScene)
+                : false;
+        }
+    };
+
+    AsyncListHost host;
+    auto& f1 = host.inner.AddFigure("First");
+    f1.AddAxes("A1");
+    auto& f2 = host.inner.AddFigure("Second");
+    auto& f2a1 = f2.AddAxes("S1");
+    auto& f2a2 = f2.AddAxes("S2");
+    keel::f64 xs[2] = {0.0, 1.0};
+    keel::f64 ys[2] = {0.0, 1.0};
+    f2a1.AddLine("l1", keel::ArrayRef<keel::f64>(xs, 2u), keel::ArrayRef<keel::f64>(ys, 2u));
+    f2a2.AddLine("l2", keel::ArrayRef<keel::f64>(xs, 2u), keel::ArrayRef<keel::f64>(ys, 2u));
+
+    FiguresExplorer explorer;
+    explorer.OpenFigure(f2.figNodeId, f2a2.nodeId);
+
+    guikit::TestDriver drv({800.0f, 600.0f});
+    drv.Mount([&](guikit::Context& ui) {
+        explorer.Render(ui, host);
+    });
+    drv.Settle(3u);
+
+    Check(!explorer.IsOverview(), "FiguresExplorer stays out of overview while initial figure list is loading");
+    Check(explorer.ActiveFigureId() == f2.figNodeId, "FiguresExplorer preserves target figure id while list is loading");
+    Check(explorer.FocusedAxesId() == f2a2.nodeId, "FiguresExplorer preserves target subplot id while list is loading");
+    Check(drv.Exists("Loading figure..."), "FiguresExplorer shows Loading figure... while initial list is in flight");
+    Check(!drv.Exists("No open figures"), "FiguresExplorer does not flash No open figures before initial list arrives");
+
+    // FigureViewResp arriving before FigureListResp immediately populates AddressBar breadcrumb and window title
+    host.sceneReadyWhileListPending = true;
+    drv.Settle(2u);
+    Check(!explorer.IsOverview(), "FiguresExplorer stays on target figure when scene arrives ahead of list");
+    Check(drv.Exists("Figure 2: Second"), "AddressBar renders figure breadcrumb from scene before list arrives");
+    Check(explorer.BuildWindowTitle("NumKit Figures").as_ref().contains("Second"),
+          "Window title reflects target figure from scene before list arrives");
+
+    host.listReady = true;
+    host.sceneReadyWhileListPending = false;
+    drv.Settle(2u);
+    Check(!explorer.IsOverview(), "FiguresExplorer opens directly on target figure once list arrives");
+    Check(explorer.ActiveFigureId() == f2.figNodeId, "FiguresExplorer keeps target figure active after list arrives");
+    Check(explorer.FocusedAxesId() == f2a2.nodeId, "FiguresExplorer keeps target subplot focused after list arrives");
+
+    // Switching target figure clears stale previous window title immediately while next list/scene loads
+    explorer.OpenFigure(f1.figNodeId, -1);
+    drv.Settle(1u);
+    Check(explorer.BuildWindowTitle("NumKit Figures").as_ref().contains("First"),
+          "Window title updates to First after switching to Figure 1");
+    host.listReady = false;
+    explorer.OpenFigure(f2.figNodeId, f2a2.nodeId);
+    drv.Settle(1u);
+    Check(explorer.BuildWindowTitle("NumKit Figures").as_ref() == "NumKit Figures",
+          "Stale previous figure title is cleared while new target figure loads");
+    host.listReady = true;
+    drv.Settle(2u);
+
+    host.inner.CloseFigure(f1.figNodeId);
+    host.inner.CloseFigure(f2.figNodeId);
+    drv.Settle(2u);
+    Check(explorer.IsOverview(), "FiguresExplorer switches to overview when authoritative figure list is empty");
+    Check(drv.Exists("No open figures"), "FiguresExplorer shows No open figures once authoritative list is empty");
+}
+
 } // namespace
 
 int main() {
@@ -1653,6 +1741,7 @@ int main() {
     TestSubplotTopMarginAndAspectTitleSpan();
     TestSubplotHoverHighlightAndDoubleClickDrillDown();
     TestFiguresGalleryEmptyAndNoMatchStates();
+    TestFiguresExplorerAsyncInitialTargetFigure();
 
     keel::println("test_plot: {} passed, {} failed", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

@@ -82,6 +82,12 @@ void FiguresExplorer::OpenOverview() noexcept {
 }
 
 void FiguresExplorer::OpenFigure(keel::i32 figId, keel::i32 focusedAxesId) noexcept {
+    if (m_targetFigId != figId) {
+        m_lastFigTitle.clear();
+        m_lastFigNumber = -1;
+        m_lastAxesCount = 0u;
+        m_lastFocusedSubplotLabel.clear();
+    }
     m_overviewActive = false;
     m_targetFigId = figId;
     m_focusedAxesId = focusedAxesId;
@@ -151,6 +157,12 @@ void FiguresExplorer::RecordRecentPath(keel::StringRef canonical) {
 }
 
 void FiguresExplorer::ApplyNavEntry(const NavEntry& entry, bool recordHistory) noexcept {
+    if (m_targetFigId != entry.figId) {
+        m_lastFigTitle.clear();
+        m_lastFigNumber = -1;
+        m_lastAxesCount = 0u;
+        m_lastFocusedSubplotLabel.clear();
+    }
     m_overviewActive = entry.overview;
     m_targetFigId = entry.figId;
     m_focusedAxesId = entry.axesId;
@@ -311,6 +323,12 @@ bool FiguresExplorer::NavigateAddress(const IFigureHost& host, keel::StringRef e
     }
     if (matchedNodeId < 0) return false;
 
+    if (m_targetFigId != matchedNodeId) {
+        m_lastFigTitle.clear();
+        m_lastFigNumber = -1;
+        m_lastAxesCount = 0u;
+        m_lastFocusedSubplotLabel.clear();
+    }
     m_overviewActive = false;
     m_targetFigId = matchedNodeId;
     m_focusedAxesId = -1;
@@ -355,6 +373,7 @@ void FiguresExplorer::Render(
     const FiguresExplorerOptions& opts
 ) {
     const bool connected = host.IsConnected();
+    const bool listReady = connected && host.IsFigureListReady();
     const keel::usize totalFigs = connected ? host.FigureCount() : 0u;
     const keel::i32 activeEngineFigId = connected ? host.ActiveFigureId() : -1;
 
@@ -364,11 +383,11 @@ void FiguresExplorer::Render(
         summaries.push_back(host.FigureSummaryAt(i));
     }
 
-    if (!m_overviewActive && connected && summaries.empty()) {
+    if (!m_overviewActive && listReady && summaries.empty()) {
         m_overviewActive = true;
         m_focusedAxesId = -1;
         m_lastAxesCount = 0u;
-    } else if (!m_overviewActive && connected && !summaries.empty()) {
+    } else if (!m_overviewActive && listReady && !summaries.empty()) {
         bool targetAlive = false;
         for (keel::usize i = 0u; i < summaries.size(); ++i) {
             if (summaries[i].nodeId == m_targetFigId) { targetAlive = true; break; }
@@ -395,6 +414,8 @@ void FiguresExplorer::Render(
                 curFigLabel = summaries[i].displayTitle.empty()
                     ? keel::format("Figure {}", summaries[i].number)
                     : summaries[i].displayTitle.clone();
+                m_lastFigNumber = curFigNumber;
+                m_lastFigTitle = curFigLabel.clone();
                 break;
             }
         }
@@ -405,15 +426,22 @@ void FiguresExplorer::Render(
         if (hasScene) {
             m_lastFigNumber = figScene.figNumber;
             m_lastAxesCount = figScene.axes.size();
-            m_lastFigTitle = figScene.displayTitle.empty()
-                ? keel::format("Figure {}", figScene.figNumber)
-                : keel::String::from(figScene.displayTitle);
+            m_lastFigTitle = !figScene.displayTitle.empty()
+                ? keel::String::from(figScene.displayTitle)
+                : (!figScene.name.empty()
+                    ? keel::format("Figure {}: {}", figScene.figNumber, figScene.name)
+                    : keel::format("Figure {}", figScene.figNumber));
+            if (curFigNumber <= 0 && figScene.figNumber > 0) {
+                curFigNumber = figScene.figNumber;
+                curFigLabel = m_lastFigTitle.clone();
+            }
             AxesLayout::CollectVisualSubplotOrder(figScene.axes, visualOrder);
             ResolvePendingSubplot(figScene, visualOrder.as_ref());
         }
     }
 
-    if (m_navPendingRecord || m_navStack.empty()) {
+    if ((m_navPendingRecord || m_navStack.empty()) &&
+        (m_overviewActive || !connected || listReady || m_targetFigId > 0)) {
         m_navPendingRecord = false;
         RecordNavHistory(NavEntry{m_overviewActive, m_targetFigId, m_focusedAxesId});
     }
@@ -686,7 +714,7 @@ void FiguresExplorer::Render(
         } else if (!hasScene) {
             keel::discard(EmptyState(
                 ui,
-                summaries.empty() ? opts.emptyTitle : keel::StringRef("Loading figure..."),
+                (!listReady || !summaries.empty()) ? keel::StringRef("Loading figure...") : opts.emptyTitle,
                 {.size = UiSize::Sm}
             ));
             if (auto sb = StatusBar(ui, {.size = UiSize::Sm})) {
