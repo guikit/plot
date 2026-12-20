@@ -156,6 +156,8 @@ AxesSceneView SceneFinalizer::FinalizeAxes(
 
     RangeAccum rx, ry, ry2, rz, rr, rc;
     bool hasBarLike = false;
+    bool hasImage = false;
+    bool hasNonImage = false;
     keel::usize cycleIdx = 0u;
     keel::u32 legendCount = 0u;
 
@@ -190,26 +192,40 @@ AxesSceneView SceneFinalizer::FinalizeAxes(
             RangeAccum& targetY = isRight ? ry2 : ry;
 
             if (s.kind == ChartKind::ImageIndexed || s.kind == ChartKind::ImageRgb || s.kind == ChartKind::Heatmap) {
-                const keel::f64 rows = keel::as<keel::f64>(s.imageRows > 0u ? s.imageRows : (s.gridRows > 0u ? s.gridRows : 1u));
-                const keel::f64 cols = keel::as<keel::f64>(s.imageCols > 0u ? s.imageCols : (s.gridCols > 0u ? s.gridCols : 1u));
-                if (s.x.size() >= 2u) {
-                    rx.Include(s.x[0u], ax.xLog);
-                    rx.Include(s.x[s.x.size() - 1u], ax.xLog);
-                } else {
-                    rx.Include(0.5, ax.xLog);
-                    rx.Include(cols + 0.5, ax.xLog);
+                hasImage = true;
+                const keel::usize origR = (s.gridRows > 0u) ? keel::as<keel::usize>(s.gridRows)
+                                                            : (s.imageRows > 0u ? keel::as<keel::usize>(s.imageRows) : 1u);
+                const keel::usize origC = (s.gridCols > 0u) ? keel::as<keel::usize>(s.gridCols)
+                                                            : (s.imageCols > 0u ? keel::as<keel::usize>(s.imageCols) : 1u);
+                keel::f64 xf = 1.0;
+                keel::f64 xl = keel::as<keel::f64>(origC);
+                if (!s.x.empty()) {
+                    xf = s.x[0u];
+                    xl = (s.x.size() >= 2u) ? s.x[s.x.size() - 1u] : xf;
+                    if (xl < xf) keel::swap(xf, xl);
                 }
-                if (s.y.size() >= 2u) {
-                    targetY.Include(s.y[0u], yLog);
-                    targetY.Include(s.y[s.y.size() - 1u], yLog);
-                } else {
-                    targetY.Include(0.5, yLog);
-                    targetY.Include(rows + 0.5, yLog);
+                keel::f64 yf = 1.0;
+                keel::f64 yl = keel::as<keel::f64>(origR);
+                if (!s.y.empty()) {
+                    yf = s.y[0u];
+                    yl = (s.y.size() >= 2u) ? s.y[s.y.size() - 1u] : yf;
+                    if (yl < yf) keel::swap(yf, yl);
                 }
-                for (keel::usize k = 0u; k < s.cdata.size(); ++k) {
-                    rc.Include(s.cdata[k]);
+                const keel::f64 hx = (origC > 1u) ? (0.5 * (xl - xf) / keel::as<keel::f64>(origC - 1u)) : 0.5;
+                const keel::f64 hy = (origR > 1u) ? (0.5 * (yl - yf) / keel::as<keel::f64>(origR - 1u)) : 0.5;
+                rx.Include(xf - hx, ax.xLog);
+                rx.Include(xl + hx, ax.xLog);
+                targetY.Include(yf - hy, yLog);
+                targetY.Include(yl + hy, yLog);
+                if (s.kind != ChartKind::ImageRgb) {
+                    for (keel::usize k = 0u; k < s.cdata.size(); ++k) {
+                        rc.Include(s.cdata[k]);
+                    }
                 }
+            } else if (s.kind == ChartKind::Text) {
+                // Text annotations do not expand data auto-limits by default.
             } else if (s.kind == ChartKind::BoxChart) {
+                hasNonImage = true;
                 hasBarLike = true;
                 for (keel::usize b = 0u; b < s.boxes.size(); ++b) {
                     const BoxSummaryView& bx = s.boxes[b];
@@ -224,6 +240,7 @@ AxesSceneView SceneFinalizer::FinalizeAxes(
                     }
                 }
             } else if (s.kind == ChartKind::ConstantLine) {
+                hasNonImage = true;
                 if (!s.x.empty() && s.y.empty()) {
                     const bool isY = !s.aux1.empty() && (s.aux1[0u] > 0.5);
                     if (isY) {
@@ -235,6 +252,7 @@ AxesSceneView SceneFinalizer::FinalizeAxes(
                     for (keel::usize k = 0u; k < s.y.size(); ++k) targetY.Include(s.y[k], yLog);
                 }
             } else if (s.kind == ChartKind::Surface || s.kind == ChartKind::Contour) {
+                hasNonImage = true;
                 for (keel::usize k = 0u; k < s.x.size(); ++k) rx.Include(s.x[k], ax.xLog);
                 for (keel::usize k = 0u; k < s.y.size(); ++k) targetY.Include(s.y[k], yLog);
                 for (keel::usize k = 0u; k < s.z.size(); ++k) rz.Include(s.z[k], ax.zLog);
@@ -244,6 +262,7 @@ AxesSceneView SceneFinalizer::FinalizeAxes(
                     for (keel::usize k = 0u; k < s.z.size(); ++k) rc.Include(s.z[k]);
                 }
             } else {
+                hasNonImage = true;
                 const keel::usize ny = s.y.size();
                 const keel::usize nx = s.x.size();
                 if (ax.polar) {
@@ -278,20 +297,25 @@ AxesSceneView SceneFinalizer::FinalizeAxes(
             }
         }
 
-        if (s.handleVisible && !s.label.empty()) {
+        const bool legendEligible = s.handleVisible && !s.label.empty() &&
+                                    s.kind != ChartKind::Text &&
+                                    s.kind != ChartKind::ImageIndexed &&
+                                    s.kind != ChartKind::ImageRgb;
+        if (legendEligible) {
             ++legendCount;
         }
         outSeries[i] = s;
     }
 
     // 2. Apply auto-limits when explicit limits are not supplied.
+    const bool imageOnlyTight = (hasImage && !hasNonImage);
     if (!ax.hasExplicitXLim) {
-        FinalizeRange(rx, ax.xLog, !hasBarLike, ax.autoXLo, ax.autoXHi);
+        FinalizeRange(rx, ax.xLog, !hasBarLike && !imageOnlyTight && !ax.isHeatmap, ax.autoXLo, ax.autoXHi);
         ax.xLo = ax.autoXLo;
         ax.xHi = ax.autoXHi;
     }
     if (!ax.hasExplicitYLim) {
-        FinalizeRange(ry, ax.yLog, !ax.isHeatmap, ax.autoYLo, ax.autoYHi);
+        FinalizeRange(ry, ax.yLog, !imageOnlyTight && !ax.isHeatmap, ax.autoYLo, ax.autoYHi);
         ax.yLo = ax.autoYLo;
         ax.yHi = ax.autoYHi;
     }
@@ -354,7 +378,10 @@ AxesSceneView SceneFinalizer::FinalizeAxes(
         keel::usize w = 0u;
         for (keel::usize i = 0u; i < nSeries; ++i) {
             const SeriesSceneView& s = outSeries[i];
-            if (!s.handleVisible || s.label.empty()) continue;
+            if (!s.handleVisible || s.label.empty() ||
+                s.kind == ChartKind::Text ||
+                s.kind == ChartKind::ImageIndexed ||
+                s.kind == ChartKind::ImageRgb) continue;
             LegendEntryView le{};
             le.seriesNodeId = s.nodeId;
             le.seriesVisible = s.visible;

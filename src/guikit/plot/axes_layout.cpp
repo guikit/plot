@@ -60,10 +60,12 @@ void AxesLayout::ComputeFigureLayout(
         const keel::f32 pxTop = work.y + work.h - keel::as<keel::f32>(normBottom + normHeight) * work.h;
 
         Rect plotR(pxLeft, pxTop, pxW, pxH);
-        const keel::f32 minLeftPad = ax.yLabel.empty() ? 46.0f : 62.0f;
-        const keel::f32 minRightPad = ax.yyEnabled ? (ax.yLabel2.empty() ? 46.0f : 62.0f) : 20.0f;
-        const keel::f32 minTopPad = (!ax.title.empty() || !ax.subtitle.empty()) ? 34.0f : 16.0f;
-        const keel::f32 minBotPad = ax.xLabel.empty() ? 32.0f : 48.0f;
+        const keel::f32 minLeftPad = !ax.visible ? 8.0f : (ax.yLabel.empty() ? 46.0f : 62.0f);
+        const keel::f32 minRightPad = !ax.visible ? 8.0f : (ax.yyEnabled ? (ax.yLabel2.empty() ? 46.0f : 62.0f) : 20.0f);
+        const keel::f32 minTopPad = (!ax.title.empty() || !ax.subtitle.empty())
+            ? (!ax.visible ? 30.0f : 34.0f)
+            : (!ax.visible ? 8.0f : 16.0f);
+        const keel::f32 minBotPad = !ax.visible ? 8.0f : (ax.xLabel.empty() ? 32.0f : 48.0f);
 
         if (nAxes == 1u || singleFocus) {
             const keel::f32 targetL = keel::max(plotR.x, work.x + minLeftPad);

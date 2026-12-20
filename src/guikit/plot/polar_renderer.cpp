@@ -2,6 +2,7 @@
 
 #include "keel/format.h"
 #include "keel/math.h"
+#include "guikit/plot/cartesian_2d_renderer.hpp"
 #include "guikit/plot/marker_painter.hpp"
 #include "guikit/plot/tick_engine.hpp"
 
@@ -268,6 +269,16 @@ void PolarRenderer::DrawPolarAxes(
                 canvas.DrawLine(center, tip, col, keel::max(1.0f, s.lineWidth));
                 MarkerPainter::DrawMarker(canvas, tip, s.marker.empty() ? keel::StringRef("o") : s.marker, 0.5f * s.markerSize, col, true, col, false, 1.2f);
             }
+        } else if (s.kind == ChartKind::Text) {
+            if (s.x.empty() || s.y.empty() || s.label.empty()) continue;
+            if (!keel::is_finite(s.x[0u]) || !keel::is_finite(s.y[0u])) continue;
+            const Vec2 tp = polarToScreen(ax, s.x[0u], s.y[0u], state.rLo, state.rHi, center, rad_px);
+            Cartesian2DRenderer::DrawTextAtScreenPoint(
+                canvas,
+                s,
+                tp,
+                Rect(center.x - rad_px, center.y - rad_px, rad_px * 2.0f, rad_px * 2.0f)
+            );
         }
     }
 

@@ -64,6 +64,7 @@ HitTestResult HitTester::FindNearestPoint(
         return best;
     }
 
+    HitTestResult imageFallback;
     for (keel::usize si = 0u; si < ax.series.size(); ++si) {
         const SeriesSceneView& sd = ax.series[si];
         if (!sd.visible) continue;
@@ -75,35 +76,77 @@ HitTestResult HitTester::FindNearestPoint(
         const bool yRev = rightY ? false : ax.yReverse;
 
         if (sd.kind == ChartKind::Heatmap || sd.kind == ChartKind::ImageIndexed || sd.kind == ChartKind::ImageRgb) {
-            const keel::u32 rows = sd.imageRows > 0u ? sd.imageRows : sd.gridRows;
-            const keel::u32 cols = sd.imageCols > 0u ? sd.imageCols : sd.gridCols;
-            if (rows == 0u || cols == 0u) continue;
+            const keel::u32 origRows = (sd.gridRows > 0u) ? sd.gridRows : sd.imageRows;
+            const keel::u32 origCols = (sd.gridCols > 0u) ? sd.gridCols : sd.imageCols;
+            if (origRows == 0u || origCols == 0u) continue;
             const keel::f64 qx = TickEngine::ScreenToDataX(cursorPx.x, state.xLo, state.xHi, ax.xLog, ax.xReverse, plotRect);
             const keel::f64 qy = TickEngine::ScreenToDataY(cursorPx.y, yLo, yHi, yLog, yRev, plotRect);
-            const keel::f64 x0 = (sd.x.size() >= 2u) ? sd.x[0u] : 0.5;
-            const keel::f64 x1 = (sd.x.size() >= 2u) ? sd.x[sd.x.size() - 1u] : (keel::as<keel::f64>(cols) + 0.5);
-            const keel::f64 y0 = (sd.y.size() >= 2u) ? sd.y[0u] : 0.5;
-            const keel::f64 y1 = (sd.y.size() >= 2u) ? sd.y[sd.y.size() - 1u] : (keel::as<keel::f64>(rows) + 0.5);
-            const keel::f64 tx = (qx - x0) / ((x1 != x0) ? (x1 - x0) : 1.0);
-            const keel::f64 ty = (qy - y0) / ((y1 != y0) ? (y1 - y0) : 1.0);
-            if (tx >= 0.0 && tx <= 1.0 && ty >= 0.0 && ty <= 1.0) {
-                const keel::u32 cIdx = keel::clamp<keel::u32>(keel::as<keel::u32>(tx * keel::as<keel::f64>(cols)), 0u, cols - 1u);
-                const keel::u32 rIdx = keel::clamp<keel::u32>(keel::as<keel::u32>(ty * keel::as<keel::f64>(rows)), 0u, rows - 1u);
-                const keel::usize idx = keel::as<keel::usize>(cIdx) * keel::as<keel::usize>(rows) + keel::as<keel::usize>(rIdx);
-                best.found = true;
-                best.axesNodeId = ax.nodeId;
-                best.seriesNodeId = sd.nodeId;
-                best.pointIndex = keel::as<keel::u64>(idx);
-                best.exactX = keel::as<keel::f64>(cIdx + 1u);
-                best.exactY = keel::as<keel::f64>(rIdx + 1u);
+
+            keel::f64 xf = 1.0;
+            keel::f64 xl = keel::as<keel::f64>(origCols);
+            if (!sd.x.empty()) {
+                xf = sd.x[0u];
+                xl = (sd.x.size() >= 2u) ? sd.x[sd.x.size() - 1u] : xf;
+            }
+            keel::f64 yf = 1.0;
+            keel::f64 yl = keel::as<keel::f64>(origRows);
+            if (!sd.y.empty()) {
+                yf = sd.y[0u];
+                yl = (sd.y.size() >= 2u) ? sd.y[sd.y.size() - 1u] : yf;
+            }
+            const keel::f64 hx = (origCols > 1u) ? (0.5 * keel::abs(xl - xf) / keel::as<keel::f64>(origCols - 1u)) : 0.5;
+            const keel::f64 hy = (origRows > 1u) ? (0.5 * keel::abs(yl - yf) / keel::as<keel::f64>(origRows - 1u)) : 0.5;
+            const keel::f64 xMinEdge = keel::min(xf, xl) - hx;
+            const keel::f64 xMaxEdge = keel::max(xf, xl) + hx;
+            const keel::f64 yMinEdge = keel::min(yf, yl) - hy;
+            const keel::f64 yMaxEdge = keel::max(yf, yl) + hy;
+            if (qx >= xMinEdge && qx <= xMaxEdge && qy >= yMinEdge && qy <= yMaxEdge) {
+                const keel::f64 fc = (origCols > 1u && xl != xf)
+                    ? ((qx - xf) / (xl - xf)) * keel::as<keel::f64>(origCols - 1u)
+                    : 0.0;
+                const keel::f64 fr = (origRows > 1u && yl != yf)
+                    ? ((qy - yf) / (yl - yf)) * keel::as<keel::f64>(origRows - 1u)
+                    : 0.0;
+                const keel::u32 cIdx = keel::as<keel::u32>(
+                    keel::clamp<keel::i64>(keel::round_i64(fc), keel::i64(0), keel::as<keel::i64>(origCols) - 1)
+                );
+                const keel::u32 rIdx = keel::as<keel::u32>(
+                    keel::clamp<keel::i64>(keel::round_i64(fr), keel::i64(0), keel::as<keel::i64>(origRows) - 1)
+                );
+                const keel::usize idx = keel::as<keel::usize>(cIdx) * keel::as<keel::usize>(origRows) + keel::as<keel::usize>(rIdx);
+                imageFallback.found = true;
+                imageFallback.axesNodeId = ax.nodeId;
+                imageFallback.seriesNodeId = sd.nodeId;
+                imageFallback.pointIndex = keel::as<keel::u64>(idx);
+                imageFallback.exactX = (origCols > 1u)
+                    ? (xf + (xl - xf) * keel::as<keel::f64>(cIdx) / keel::as<keel::f64>(origCols - 1u))
+                    : xf;
+                imageFallback.exactY = (origRows > 1u)
+                    ? (yf + (yl - yf) * keel::as<keel::f64>(rIdx) / keel::as<keel::f64>(origRows - 1u))
+                    : yf;
+                imageFallback.hasZ = false;
+                imageFallback.hasC = false;
                 if (idx < sd.cdata.size()) {
-                    best.hasC = true;
-                    best.exactC = sd.cdata[idx];
+                    imageFallback.hasC = true;
+                    imageFallback.exactC = sd.cdata[idx];
+                } else if (sd.kind == ChartKind::ImageIndexed && sd.imageRows > 0u && sd.imageCols > 0u) {
+                    const keel::usize dr = keel::min<keel::usize>(
+                        keel::as<keel::usize>(sd.imageRows) - 1u,
+                        (keel::as<keel::usize>(rIdx) * keel::as<keel::usize>(sd.imageRows)) / keel::as<keel::usize>(origRows)
+                    );
+                    const keel::usize dc = keel::min<keel::usize>(
+                        keel::as<keel::usize>(sd.imageCols) - 1u,
+                        (keel::as<keel::usize>(cIdx) * keel::as<keel::usize>(sd.imageCols)) / keel::as<keel::usize>(origCols)
+                    );
+                    const keel::usize pOff = dr * keel::as<keel::usize>(sd.imageCols) + dc;
+                    if (pOff < sd.imagePixels.size() && sd.imagePixels[pOff] < 255u) {
+                        imageFallback.hasC = true;
+                        imageFallback.exactC = sd.cMin + (keel::as<keel::f64>(sd.imagePixels[pOff]) / 254.0) * (sd.cMax - sd.cMin);
+                    }
                 }
-                best.rightYAxis = rightY;
-                best.seriesColor = sd.color;
-                best.seriesLabel = keel::String::from(sd.label.empty() ? keel::StringRef("Image") : sd.label);
-                return best;
+                imageFallback.rightYAxis = rightY;
+                imageFallback.seriesColor = sd.color;
+                imageFallback.seriesLabel = keel::String::from(sd.label.empty() ? keel::StringRef("Image") : sd.label);
             }
             continue;
         }
@@ -144,7 +187,10 @@ HitTestResult HitTester::FindNearestPoint(
         }
     }
 
-    return best;
+    if (best.found) {
+        return best;
+    }
+    return imageFallback;
 }
 
 } // namespace guikit::plot

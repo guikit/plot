@@ -103,6 +103,8 @@ void DrawDataTipCallout(
     for (keel::usize a = 0u; a < fig.axes.size(); ++a) {
         const AxesSceneView& ax = fig.axes[a];
         h.add_int(ax.nodeId);
+        h.add_int(ax.visible ? 1 : 0);
+        h.add_int(ax.boxOn ? 1 : 0);
         h.add_int(ax.xGrid ? 1 : 0);
         h.add_int(ax.yGrid ? 1 : 0);
         h.add_int(ax.zGrid ? 1 : 0);
@@ -110,13 +112,43 @@ void DrawDataTipCallout(
         h.add_int(ax.legendVisible ? 1 : 0);
         h.add_int(ax.colorbarVisible ? 1 : 0);
         h.add_bytes(ax.colormapName.data(), ax.colormapName.size());
+        h.add_int(ax.colormapLut.size());
+        if (!ax.colormapLut.empty()) {
+            const Color c0 = ax.colormapLut[0u];
+            const Color c1 = ax.colormapLut[ax.colormapLut.size() - 1u];
+            h.add_int(c0.r); h.add_int(c0.g); h.add_int(c0.b);
+            h.add_int(c1.r); h.add_int(c1.g); h.add_int(c1.b);
+        }
         h.add_int(ax.series.size());
         for (keel::usize s = 0u; s < ax.series.size(); ++s) {
             const SeriesSceneView& sd = ax.series[s];
+            h.add_int(keel::to_underlying(sd.kind));
             h.add_int(sd.visible ? 1 : 0);
+            h.add_int(sd.color.r); h.add_int(sd.color.g); h.add_int(sd.color.b);
+            h.add_int(keel::to_underlying(sd.lineStyle));
+            h.add_int(keel::round_i64(keel::as<keel::f64>(sd.lineWidth) * 100.0));
+            h.add_bytes(sd.marker.data(), sd.marker.size());
+            h.add_int(keel::round_i64(keel::as<keel::f64>(sd.markerSize) * 100.0));
+            h.add_int(keel::to_underlying(sd.faceMode));
+            h.add_int(sd.faceColor.r); h.add_int(sd.faceColor.g); h.add_int(sd.faceColor.b);
+            h.add_int(keel::round_i64(keel::as<keel::f64>(sd.faceAlpha) * 1000.0));
+            h.add_int(keel::to_underlying(sd.edgeMode));
+            h.add_int(sd.edgeColor.r); h.add_int(sd.edgeColor.g); h.add_int(sd.edgeColor.b);
             h.add_int(sd.x.size());
             h.add_int(sd.y.size());
             h.add_int(sd.cdata.size());
+            if (sd.kind == ChartKind::Text) {
+                h.add_bytes(sd.label.data(), sd.label.size());
+                h.add_int(sd.halign);
+                h.add_int(sd.valign);
+                h.add_int(sd.textClip ? 1 : 0);
+                h.add_int(sd.textBox ? 1 : 0);
+                h.add_int(keel::round_i64(keel::as<keel::f64>(sd.textMargin) * 100.0));
+                h.add_int(keel::round_i64(keel::as<keel::f64>(sd.textRotation) * 10.0));
+                h.add_int(keel::round_i64(keel::as<keel::f64>(sd.fontSize) * 100.0));
+                h.add_int(sd.fontBold ? 1 : 0);
+                h.add_int(sd.fontItalic ? 1 : 0);
+            }
         }
     }
     for (keel::usize i = 0u; i < states.size(); ++i) {
@@ -1071,6 +1103,20 @@ FigureCanvasResponse FigureCanvas::Render(
             }
             m_dragMode = DragMode::None;
             ui.RequestRepaint(2);
+        }
+    }
+
+    // Manipulation cursors (Default at rest; Grabbing during active pan/orbit; Crosshair for BoxZoom / DataCursor)
+    if (m_dragMode == DragMode::Pan || m_dragMode == DragMode::Orbit3D) {
+        ui.SetCursor(CursorType::Grabbing);
+    } else if (m_dragMode == DragMode::BoxZoom) {
+        ui.SetCursor(CursorType::Crosshair);
+    } else if (cres.hovered && !ui.IsPointInOpenPopup(mouse) &&
+               hitIdx != keel::kInvalidIndex && m_layoutBoxes[hitIdx].plotRect.Contains(mouse)) {
+        const bool shiftBoxZoom = ui.GetKeyModifiers().shift &&
+                                  m_tool != PlotTool::ZoomIn && m_tool != PlotTool::ZoomOut;
+        if (m_tool == PlotTool::BoxZoom || m_tool == PlotTool::DataCursor || shiftBoxZoom) {
+            ui.SetCursor(CursorType::Crosshair);
         }
     }
 

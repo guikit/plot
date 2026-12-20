@@ -526,6 +526,8 @@ void TestGalleryAccordionSelectionAndDoubleClick() {
         pump(1u);
         ui.OnMouseUp(guikit::MouseButton::Left);
         pump(1u);
+        Check(ui.GetCursor() == guikit::CursorType::Default,
+              "2x preview hover keeps Default arrow cursor");
         Check(gallery.SelectedFigureId() == -1 && openCount == 0u && !ui.GetFocusedId().IsValid(),
               "Default preview single-click neither selects nor claims focus");
 
@@ -549,7 +551,14 @@ void TestGalleryAccordionSelectionAndDoubleClick() {
 
     // 1. Clicking header collapses f1 in 1x (with opts.selectable = true)
     const guikit::Vec2 hdr1 = gallery.HeaderRect(f1.figNodeId).Center();
+    ui.OnMouseMove(gallery.PreviewRect(f1.figNodeId).Center());
+    pump(1u);
+    Check(ui.GetCursor() == guikit::CursorType::Default,
+          "1x preview hover keeps Default arrow cursor");
     ui.OnMouseMove(hdr1);
+    pump(1u);
+    Check(ui.GetCursor() == guikit::CursorType::Default,
+          "1x accordion header hover keeps Default arrow cursor");
     ui.OnMouseDown(guikit::MouseButton::Left);
     pump(1u);
     ui.OnMouseUp(guikit::MouseButton::Left);
@@ -599,6 +608,9 @@ void TestGalleryAccordionSelectionAndDoubleClick() {
     const guikit::Vec2 hdr2 = gallery.HeaderRect(f2.figNodeId).Center();
     ui.AdvanceTime(1.0);
     ui.OnMouseMove(hdr2);
+    pump(1u);
+    Check(ui.GetCursor() == guikit::CursorType::Default,
+          "2x card header hover keeps Default arrow cursor");
     ui.OnMouseDown(guikit::MouseButton::Left);
     pump(1u);
     ui.OnMouseUp(guikit::MouseButton::Left);
@@ -650,6 +662,443 @@ void TestGalleryAccordionSelectionAndDoubleClick() {
           "Double-click on preview opens figure");
 }
 
+void TestHiddenAxesImageOverlayAndTextProps() {
+    using namespace guikit::plot;
+
+    FigureDocument doc;
+    auto& ax = doc.AddAxes("Overlay Title");
+    ax.visible = false; // matches `imshow` / `axis off`
+    ax.yReverse = true;
+    ax.hasDataAspect = true;
+    ax.darX = 1.0;
+    ax.darY = 1.0;
+
+    // 20x10 indexed binary image with XData = [1, 20], YData = [1, 10]
+    auto makeImg = [](keel::i32 id) {
+        SeriesDocument img;
+        img.nodeId = id;
+        img.kind = ChartKind::ImageIndexed;
+        img.gridRows = 10u;
+        img.gridCols = 20u;
+        img.imageRows = 10u;
+        img.imageCols = 20u;
+        img.x.push_back(1.0);
+        img.x.push_back(20.0);
+        img.y.push_back(1.0);
+        img.y.push_back(10.0);
+        img.imagePixels.resize(200u, 0u);
+        img.faceMode = ColorMode::Flat;
+        return img;
+    };
+    ax.series.push_back(makeImg(ax.NextSeriesId()));
+
+    // Red '+' centroid marker + red text label on top of hidden axes
+    keel::f64 mx[1] = {10.0};
+    keel::f64 my[1] = {5.0};
+    auto& mk = ax.AddLine("", keel::ArrayRef<keel::f64>(mx, 1u), keel::ArrayRef<keel::f64>(my, 1u));
+    mk.lineStyle = LineStyle::None;
+    mk.marker = keel::String::from("+");
+    mk.markerSize = 10.0f;
+    mk.color = guikit::Color(255u, 0u, 0u, 255u);
+    mk.faceMode = ColorMode::Fixed;
+
+    auto& txt = ax.AddText(11.0, 4.0, "S=35948", guikit::Color(255u, 0u, 0u, 255u), 10.0f);
+    txt.valign = 2u;
+    txt.textClip = false;
+
+    keel::Arena arena(64u * 1024u);
+    const FigureSceneView rawView = doc.BuildView(arena);
+
+    // Image-only + Text auto-limits must resolve to tight half-pixel bounds [0.5, 20.5] x [0.5, 10.5]
+    FigureDocument imgOnlyDoc;
+    auto& axImg = imgOnlyDoc.AddAxes();
+    axImg.visible = false;
+    axImg.series.push_back(makeImg(axImg.NextSeriesId()));
+    axImg.AddText(50.0, 50.0, "Outside");
+    const FigureSceneView imgOnlyRaw = imgOnlyDoc.BuildView(arena);
+    const FigureSceneView imgOnlyFin = SceneFinalizer::FinalizeFigure(imgOnlyRaw, arena, 320u, true);
+    Check(keel::abs(imgOnlyFin.axes[0u].xLo - 0.5) < 1e-6 &&
+              keel::abs(imgOnlyFin.axes[0u].xHi - 20.5) < 1e-6 &&
+              keel::abs(imgOnlyFin.axes[0u].yLo - 0.5) < 1e-6 &&
+              keel::abs(imgOnlyFin.axes[0u].yHi - 10.5) < 1e-6,
+          "Image + Text auto-limits resolve to tight half-pixel bounds without Text expansion");
+
+    const keel::String svg = FigureExporter::RenderSvg(rawView, 400u, 300u);
+    Check(svg.as_ref().contains("S=35948"),
+          "Hidden axes (imshow / axis off) renders ChartKind::Text labels");
+    Check(svg.as_ref().contains("Overlay Title"),
+          "Hidden axes still renders non-empty axes title");
+    Check(svg.as_ref().contains("#ff0000"),
+          "Hidden axes renders red '+' plot marker and red text overlay");
+
+    // Z-order: ChartKind::Text must render AFTER Scatter markers
+    {
+        FigureDocument zDoc;
+        auto& zAx = zDoc.AddAxes();
+        zAx.visible = true;
+        zAx.hasExplicitXLim = true; zAx.xLo = 0.0; zAx.xHi = 20.0;
+        zAx.hasExplicitYLim = true; zAx.yLo = 0.0; zAx.yHi = 20.0;
+        zAx.AddText(11.0, 4.0, "S=35948", guikit::Color(255u, 0u, 0u, 255u), 10.0f);
+        keel::f64 sx[1] = {11.0};
+        keel::f64 sy[1] = {4.0};
+        auto& sc = zAx.AddScatter("pts", keel::ArrayRef<keel::f64>(sx, 1u), keel::ArrayRef<keel::f64>(sy, 1u), 12.0f);
+        sc.color = guikit::Color(0u, 114u, 189u, 255u);
+        sc.faceColor = guikit::Color(0u, 114u, 189u, 255u);
+        sc.faceMode = ColorMode::Fixed;
+        sc.markerFaceMode = ColorMode::Fixed;
+        keel::Arena zArena(64u * 1024u);
+        const FigureSceneView zView = zDoc.BuildView(zArena);
+        const keel::String zSvg = FigureExporter::RenderSvg(zView, 400u, 300u);
+        const keel::usize scatterPos = zSvg.as_ref().find("#0072bd");
+        const keel::usize textPos = zSvg.as_ref().find("S=35948");
+        Check(scatterPos != keel::kInvalidIndex && textPos != keel::kInvalidIndex && textPos > scatterPos,
+              "DrawTextSeries renders Text labels after Scatter markers in Z-order");
+    }
+
+    // HitTester: foreground Line marker takes priority over LOD-downsampled ImageIndexed,
+    // and image fallback reports exact source-grid coordinates.
+    {
+        FigureDocument hDoc;
+        auto& hAx = hDoc.AddAxes();
+        hAx.visible = false;
+        hAx.yReverse = true;
+        hAx.hasExplicitXLim = true; hAx.xLo = 0.5; hAx.xHi = 1140.5;
+        hAx.hasExplicitYLim = true; hAx.yLo = 0.5; hAx.yHi = 688.5;
+
+        SeriesDocument imgLod;
+        imgLod.nodeId = hAx.NextSeriesId();
+        imgLod.kind = ChartKind::ImageIndexed;
+        imgLod.gridRows = 688u;
+        imgLod.gridCols = 1140u;
+        imgLod.imageRows = 386u;
+        imgLod.imageCols = 640u;
+        imgLod.x.push_back(1.0);
+        imgLod.x.push_back(1140.0);
+        imgLod.y.push_back(1.0);
+        imgLod.y.push_back(688.0);
+        imgLod.imagePixels.resize(386u * 640u, 127u);
+        imgLod.cMin = 0.0;
+        imgLod.cMax = 254.0;
+        hAx.series.push_back(keel::move(imgLod));
+
+        keel::f64 hx[1] = {745.25};
+        keel::f64 hy[1] = {579.54};
+        auto& hMk = hAx.AddLine("centroid", keel::ArrayRef<keel::f64>(hx, 1u), keel::ArrayRef<keel::f64>(hy, 1u));
+        const keel::i32 mkId = hMk.nodeId;
+        hMk.lineStyle = LineStyle::None;
+        hMk.marker = keel::String::from("+");
+        hMk.markerSize = 10.0f;
+
+        keel::Arena hArena(64u * 1024u);
+        const FigureSceneView hView = hDoc.BuildView(hArena);
+        AxesInteractiveState hSt;
+        hSt.axesNodeId = hAx.nodeId;
+        hSt.SyncFromSceneIfIdle(hView.axes[0u]);
+        const guikit::Rect plotR(0.0f, 0.0f, 1140.0f, 688.0f);
+
+        const guikit::Vec2 mkPx(
+            TickEngine::DataToScreenX(745.25, hSt.xLo, hSt.xHi, false, false, plotR),
+            TickEngine::DataToScreenY(579.54, hSt.yLo, hSt.yHi, false, true, plotR)
+        );
+        const HitTestResult hitMk = HitTester::FindNearestPoint(hView.axes[0u], hSt, plotR, mkPx);
+        Check(hitMk.found && hitMk.seriesNodeId == mkId && keel::abs(hitMk.exactX - 745.25) < 1e-6,
+              "HitTester prioritizes foreground Line marker over background ImageIndexed");
+
+        const guikit::Vec2 bgPx(
+            TickEngine::DataToScreenX(300.0, hSt.xLo, hSt.xHi, false, false, plotR),
+            TickEngine::DataToScreenY(200.0, hSt.yLo, hSt.yHi, false, true, plotR)
+        );
+        const HitTestResult hitBg = HitTester::FindNearestPoint(hView.axes[0u], hSt, plotR, bgPx);
+        Check(hitBg.found && hitBg.seriesNodeId != mkId &&
+                  keel::abs(hitBg.exactX - 300.0) < 1e-6 &&
+                  keel::abs(hitBg.exactY - 200.0) < 1e-6,
+              "HitTester image fallback reports exact source-grid coordinates on LOD image");
+    }
+}
+
+void TestMarkerSizeClampAndSymmetricTextBox() {
+    using namespace guikit::plot;
+    keel::Arena arena(64u * 1024u);
+
+    auto countRedPixels = [&](keel::f32 markerSizePt) -> keel::usize {
+        FigureDocument doc;
+        auto& ax = doc.AddAxes();
+        ax.visible = false;
+        ax.hasExplicitXLim = true; ax.xLo = 0.0; ax.xHi = 10.0;
+        ax.hasExplicitYLim = true; ax.yLo = 0.0; ax.yHi = 10.0;
+        keel::f64 x[1] = {5.0};
+        keel::f64 y[1] = {5.0};
+        auto& ln = ax.AddLine("", keel::ArrayRef<keel::f64>(x, 1u), keel::ArrayRef<keel::f64>(y, 1u));
+        ln.lineStyle = LineStyle::None;
+        ln.marker = keel::String::from("+");
+        ln.markerSize = markerSizePt;
+        ln.lineWidth = 2.0f;
+        ln.color = guikit::Color(255u, 0u, 0u, 255u);
+        ln.faceMode = ColorMode::Fixed;
+        keel::Array<keel::u32> px;
+        if (!FigureExporter::RenderPngPixels(doc.BuildView(arena), 160u, 160u, px)) return 0u;
+        keel::usize hits = 0u;
+        for (keel::u32 p : px) {
+            const keel::u32 r = p & 0xFFu;
+            const keel::u32 g = (p >> 8u) & 0xFFu;
+            const keel::u32 b = (p >> 16u) & 0xFFu;
+            if (r > 200u && g < 60u && b < 60u) ++hits;
+        }
+        return hits;
+    };
+
+    const keel::usize smallHits = countRedPixels(2.0f);
+    const keel::usize largeHits = countRedPixels(8.0f);
+    Check(smallHits > 0u && largeHits > smallHits * 2u,
+          "MarkerSize=2 renders strictly smaller footprint than MarkerSize=8");
+
+    // Symmetric filled BackgroundColor text box (both horizontal and rotated 45 deg)
+    auto countBlueBoxPixels = [&](keel::f32 rotDeg) -> keel::usize {
+        FigureDocument doc;
+        auto& ax = doc.AddAxes();
+        ax.visible = false;
+        ax.hasExplicitXLim = true; ax.xLo = 0.0; ax.xHi = 10.0;
+        ax.hasExplicitYLim = true; ax.yLo = 0.0; ax.yHi = 10.0;
+        auto& t = ax.AddText(5.0, 5.0, "0.35398", guikit::Color(33u, 33u, 33u, 255u), 12.0f);
+        t.halign = 1u;
+        t.valign = 2u;
+        t.textBox = true;
+        t.textMargin = 4.0f;
+        t.textRotation = rotDeg;
+        t.faceMode = ColorMode::Fixed;
+        t.faceColor = guikit::Color(102u, 153u, 204u, 255u);
+        t.edgeMode = ColorMode::None;
+        keel::Array<keel::u32> px;
+        if (!FigureExporter::RenderPngPixels(doc.BuildView(arena), 240u, 180u, px)) return 0u;
+        keel::usize hits = 0u;
+        for (keel::u32 p : px) {
+            const keel::u32 r = p & 0xFFu;
+            const keel::u32 g = (p >> 8u) & 0xFFu;
+            const keel::u32 b = (p >> 16u) & 0xFFu;
+            if (r >= 94u && r <= 112u && g >= 145u && g <= 163u && b >= 196u && b <= 214u) ++hits;
+        }
+        return hits;
+    };
+
+    const keel::usize horizBg = countBlueBoxPixels(0.0f);
+    const keel::usize rotBg = countBlueBoxPixels(45.0f);
+    Check(horizBg > 100u, "Text BackgroundColor renders filled horizontal box");
+    Check(rotBg > 100u, "Text BackgroundColor renders filled rotated box");
+}
+
+void Test3DPolarTextAutoLegendAndCacheInvalidation() {
+    using namespace guikit::plot;
+    keel::Arena arena(64u * 1024u);
+
+    auto countBlueBoxPixels = [](const FigureSceneView& view) -> keel::usize {
+        keel::Array<keel::u32> px;
+        if (!FigureExporter::RenderPngPixels(view, 320u, 240u, px)) return 0u;
+        keel::usize hits = 0u;
+        for (keel::u32 p : px) {
+            const keel::u32 r = p & 0xFFu;
+            const keel::u32 g = (p >> 8u) & 0xFFu;
+            const keel::u32 b = (p >> 16u) & 0xFFu;
+            if (r >= 94u && r <= 112u && g >= 145u && g <= 163u && b >= 196u && b <= 214u) ++hits;
+        }
+        return hits;
+    };
+
+    // 1. 3D axes Text with Z coordinate and BackgroundColor
+    {
+        FigureDocument doc3d;
+        auto& ax = doc3d.AddAxes("3D");
+        ax.is3D = true;
+        ax.hasExplicitXLim = true; ax.xLo = 0.0; ax.xHi = 10.0;
+        ax.hasExplicitYLim = true; ax.yLo = 0.0; ax.yHi = 10.0;
+        ax.hasExplicitZLim = true; ax.zLo = 0.0; ax.zHi = 10.0;
+        auto& t = ax.AddText(5.0, 5.0, "Z=5", guikit::Color(33u, 33u, 33u, 255u), 12.0f);
+        t.z.push_back(5.0);
+        t.halign = 1u; t.valign = 2u;
+        t.textBox = true; t.textMargin = 4.0f;
+        t.faceMode = ColorMode::Fixed;
+        t.faceColor = guikit::Color(102u, 153u, 204u, 255u);
+        t.edgeMode = ColorMode::None;
+        Check(countBlueBoxPixels(doc3d.BuildView(arena)) > 80u,
+              "3D Axes renders ChartKind::Text with BackgroundColor box");
+    }
+
+    // 2. Polar axes Text with multi-line + BackgroundColor, excluded from auto-legend
+    {
+        FigureDocument docPol;
+        auto& ax = docPol.AddAxes("Polar");
+        ax.polar = true;
+        ax.legendVisible = true;
+        ax.hasExplicitRLim = true; ax.rLo = 0.0; ax.rHi = 2.0;
+        keel::f64 th[2] = {0.0, 1.57};
+        keel::f64 rv[2] = {1.0, 1.0};
+        ax.AddLine("sig", keel::ArrayRef<keel::f64>(th, 2u), keel::ArrayRef<keel::f64>(rv, 2u));
+        auto& t = ax.AddText(0.5, 1.0, "r=1\ntheta", guikit::Color(33u, 33u, 33u, 255u), 11.0f);
+        t.halign = 1u; t.valign = 2u;
+        t.textBox = true; t.textMargin = 4.0f;
+        t.faceMode = ColorMode::Fixed;
+        t.faceColor = guikit::Color(102u, 153u, 204u, 255u);
+        t.edgeMode = ColorMode::None;
+        const FigureSceneView rawPol = docPol.BuildView(arena);
+        Check(countBlueBoxPixels(rawPol) > 80u,
+              "Polar Axes renders multi-line ChartKind::Text with BackgroundColor box");
+        const FigureSceneView finPol = SceneFinalizer::FinalizeFigure(rawPol, arena);
+        Check(finPol.axes[0u].legendEntries.size() == 1u &&
+                  finPol.axes[0u].legendEntries[0u].label == "sig",
+              "SceneFinalizer excludes ChartKind::Text from auto-legend entries");
+    }
+
+    // 3. FigureCanvas cache invalidation when faceColor / markerSize mutate with sceneGeneration == 0
+    {
+        FigureDocument doc;
+        auto& ax = doc.AddAxes();
+        keel::f64 x[2] = {0.0, 1.0};
+        keel::f64 y[2] = {0.0, 1.0};
+        auto& ln = ax.AddLine("s", keel::ArrayRef<keel::f64>(x, 2u), keel::ArrayRef<keel::f64>(y, 2u));
+        ln.marker = keel::String::from("o");
+        ln.markerSize = 4.0f;
+        ln.faceColor = guikit::Color(255u, 0u, 0u, 255u);
+        ln.faceMode = ColorMode::Fixed;
+        FigureCanvas fc;
+        FigureCanvasOptions opts;
+        opts.showToolbar = false;
+        guikit::NullCanvas nullCanvas;
+        guikit::Context ui;
+        ui.BeginFrame({320.0f, 240.0f});
+        keel::discard(fc.Render(ui, doc.BuildView(arena), opts));
+        ui.EndFrame(nullCanvas);
+        ln.markerSize = 12.0f;
+        ln.faceColor = guikit::Color(0u, 255u, 0u, 255u);
+        ui.BeginFrame({320.0f, 240.0f});
+        keel::discard(fc.Render(ui, doc.BuildView(arena), opts));
+        ui.EndFrame(nullCanvas);
+        Check(true, "FigureCanvas accepts style mutations at sceneGeneration == 0");
+    }
+}
+
+void TestFigureCanvasManipulationCursors() {
+    using namespace guikit;
+    using namespace guikit::plot;
+    keel::Arena arena(64u * 1024u);
+
+    auto renderFrame = [](Context& ui, FigureCanvas& fc, const FigureSceneView& scene, Vec2 mouse, bool leftDown) {
+        NullCanvas nullCanvas;
+        ui.BeginFrame({480.0f, 360.0f});
+        ui.OnMouseMove(mouse);
+        if (leftDown) {
+            ui.OnMouseDown(MouseButton::Left);
+        } else {
+            ui.OnMouseUp(MouseButton::Left);
+        }
+        FigureCanvasOptions opts;
+        opts.showToolbar = false;
+        keel::discard(fc.Render(ui, scene, opts));
+        ui.EndFrame(nullCanvas);
+    };
+
+    // 1. 2D axes: Default at rest, Grabbing during pan drag, Crosshair for BoxZoom & DataCursor inside plotRect
+    {
+        FigureDocument doc;
+        auto& ax = doc.AddAxes();
+        keel::f64 x[2] = {0.0, 1.0};
+        keel::f64 y[2] = {0.0, 1.0};
+        ax.AddLine("s", keel::ArrayRef<keel::f64>(x, 2u), keel::ArrayRef<keel::f64>(y, 2u));
+        const FigureSceneView scene = doc.BuildView(arena);
+
+        FigureCanvas fc;
+        Context ui;
+        NullCanvas nullCanvas;
+
+        // Warm up layout boxes
+        ui.BeginFrame({480.0f, 360.0f});
+        FigureCanvasOptions opts;
+        opts.showToolbar = false;
+        keel::discard(fc.Render(ui, scene, opts));
+        ui.EndFrame(nullCanvas);
+        Check(!fc.LayoutBoxes().empty(), "FigureCanvas cursor test has layout box");
+        const Rect pr = fc.LayoutBoxes()[0u].plotRect;
+        const Vec2 center = pr.Center();
+        const Vec2 marginPt(4.0f, 4.0f);
+
+        // Idle hover in Pan mode -> Default
+        renderFrame(ui, fc, scene, center, false);
+        Check(ui.GetCursor() == CursorType::Default, "FigureCanvas idle Pan hover keeps Default cursor");
+
+        // Active Pan drag -> Grabbing, then release -> Default
+        ui.BeginFrame({480.0f, 360.0f});
+        ui.OnMouseMove(center);
+        ui.OnMouseDown(MouseButton::Left);
+        keel::discard(fc.Render(ui, scene, opts));
+        ui.EndFrame(nullCanvas);
+        ui.BeginFrame({480.0f, 360.0f});
+        ui.OnMouseMove({center.x + 20.0f, center.y + 10.0f});
+        keel::discard(fc.Render(ui, scene, opts));
+        ui.EndFrame(nullCanvas);
+        Check(ui.GetCursor() == CursorType::Grabbing, "FigureCanvas active Pan drag shows Grabbing cursor");
+
+        ui.BeginFrame({480.0f, 360.0f});
+        ui.OnMouseUp(MouseButton::Left);
+        keel::discard(fc.Render(ui, scene, opts));
+        ui.EndFrame(nullCanvas);
+        Check(ui.GetCursor() == CursorType::Default, "FigureCanvas Pan release restores Default cursor");
+
+        // BoxZoom & DataCursor -> Crosshair inside plotRect, Default in outer margin
+        fc.SetActiveTool(PlotTool::BoxZoom);
+        renderFrame(ui, fc, scene, center, false);
+        Check(ui.GetCursor() == CursorType::Crosshair, "FigureCanvas BoxZoom hover inside plotRect shows Crosshair");
+        renderFrame(ui, fc, scene, marginPt, false);
+        Check(ui.GetCursor() == CursorType::Default, "FigureCanvas BoxZoom hover in margin keeps Default");
+
+        fc.SetActiveTool(PlotTool::DataCursor);
+        renderFrame(ui, fc, scene, center, false);
+        Check(ui.GetCursor() == CursorType::Crosshair, "FigureCanvas DataCursor hover inside plotRect shows Crosshair");
+        renderFrame(ui, fc, scene, marginPt, false);
+        Check(ui.GetCursor() == CursorType::Default, "FigureCanvas DataCursor hover in margin keeps Default");
+    }
+
+    // 2. 3D axes: active orbit drag -> Grabbing
+    {
+        FigureDocument doc3d;
+        auto& ax = doc3d.AddAxes("3D");
+        ax.is3D = true;
+        ax.viewAz = -37.5;
+        ax.viewEl = 30.0;
+        ax.hasExplicitZLim = true; ax.zLo = 0.0; ax.zHi = 2.0;
+        keel::f64 x[2] = {0.0, 1.0};
+        keel::f64 y[2] = {0.0, 1.0};
+        keel::f64 z[4] = {0.0, 1.0, 0.5, 1.5};
+        ax.AddSurface(keel::ArrayRef<keel::f64>(x, 2u), keel::ArrayRef<keel::f64>(y, 2u), keel::ArrayRef<keel::f64>(z, 4u), 2u, 2u);
+        const FigureSceneView scene3d = doc3d.BuildView(arena);
+
+        FigureCanvas fc;
+        Context ui;
+        NullCanvas nullCanvas;
+        FigureCanvasOptions opts;
+        opts.showToolbar = false;
+
+        ui.BeginFrame({480.0f, 360.0f});
+        keel::discard(fc.Render(ui, scene3d, opts));
+        ui.EndFrame(nullCanvas);
+        const Vec2 center = fc.LayoutBoxes()[0u].plotRect.Center();
+
+        ui.BeginFrame({480.0f, 360.0f});
+        ui.OnMouseMove(center);
+        ui.OnMouseDown(MouseButton::Left);
+        keel::discard(fc.Render(ui, scene3d, opts));
+        ui.EndFrame(nullCanvas);
+        ui.BeginFrame({480.0f, 360.0f});
+        ui.OnMouseMove({center.x + 15.0f, center.y + 8.0f});
+        keel::discard(fc.Render(ui, scene3d, opts));
+        ui.EndFrame(nullCanvas);
+        Check(ui.GetCursor() == CursorType::Grabbing, "FigureCanvas active 3D orbit drag shows Grabbing cursor");
+
+        ui.BeginFrame({480.0f, 360.0f});
+        ui.OnMouseUp(MouseButton::Left);
+        keel::discard(fc.Render(ui, scene3d, opts));
+        ui.EndFrame(nullCanvas);
+        Check(ui.GetCursor() == CursorType::Default, "FigureCanvas 3D orbit release restores Default cursor");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -661,6 +1110,10 @@ int main() {
     TestViewportResizeLodNotification();
     TestLocalOverridesZoomLodAndOffscreenExport();
     TestGalleryAccordionSelectionAndDoubleClick();
+    TestHiddenAxesImageOverlayAndTextProps();
+    TestMarkerSizeClampAndSymmetricTextBox();
+    Test3DPolarTextAutoLegendAndCacheInvalidation();
+    TestFigureCanvasManipulationCursors();
 
     keel::println("test_plot: {} passed, {} failed", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

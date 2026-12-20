@@ -25,6 +25,20 @@ public:
         Color figBg
     );
 
+    static void DrawTextAtScreenPoint(
+        ICanvas& canvas,
+        const SeriesSceneView& s,
+        Vec2 pt,
+        Rect clipRect
+    );
+
+    static void DrawTextSeries(
+        ICanvas& canvas,
+        const AxesSceneView& ax,
+        const AxesInteractiveState& st,
+        const ResolvedAxesBox& box
+    );
+
     static void DrawAxesBorderAndTitles(
         ICanvas& canvas,
         const AxesSceneView& ax,

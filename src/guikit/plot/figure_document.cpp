@@ -128,6 +128,22 @@ SeriesDocument& AxesDocument::AddSurface(
     return series.back();
 }
 
+SeriesDocument& AxesDocument::AddText(keel::f64 x, keel::f64 y, keel::StringRef text, Color color, keel::f32 textFontSize) {
+    SeriesDocument s;
+    s.nodeId = NextSeriesId();
+    s.kind = ChartKind::Text;
+    s.handleVisible = false;
+    s.label = keel::String::from(text);
+    s.x.push_back(x);
+    s.y.push_back(y);
+    s.color = color;
+    s.faceMode = ColorMode::None;
+    s.edgeMode = ColorMode::None;
+    s.fontSize = textFontSize;
+    series.push_back(keel::move(s));
+    return series.back();
+}
+
 void FigureDocument::Clear() noexcept {
     axes.clear();
     currentAxesId = -1;
@@ -324,7 +340,10 @@ FigureSceneView FigureDocument::BuildView(keel::Arena& arena) const {
                     s.quiverAutoscale = sd.quiverAutoscale;
                     s.fontBold = sd.fontBold;
                     s.fontItalic = sd.fontItalic;
+                    s.textClip = sd.textClip;
+                    s.textBox = sd.textBox;
                     s.halign = sd.halign;
+                    s.valign = sd.valign;
                     s.cdataCols = sd.cdataCols;
                     s.gridRows = sd.gridRows;
                     s.gridCols = sd.gridCols;
@@ -370,6 +389,8 @@ FigureSceneView FigureDocument::BuildView(keel::Arena& arena) const {
                     s.cMin = sd.cMin;
                     s.cMax = sd.cMax;
                     s.fontSize = sd.fontSize;
+                    s.textRotation = sd.textRotation;
+                    s.textMargin = sd.textMargin;
                     sv[j] = s;
                 }
                 av.series = keel::ArrayRef<SeriesSceneView>(sv.data(), sv.size());

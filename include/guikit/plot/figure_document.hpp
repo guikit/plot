@@ -36,7 +36,10 @@ struct SeriesDocument {
     bool quiverAutoscale = true;
     bool fontBold = false;
     bool fontItalic = false;
+    bool textClip = false;
+    bool textBox = false;
     keel::u8 halign = 0u;
+    keel::u8 valign = 2u;
     keel::u8 cdataCols = 0u;
     keel::u32 gridRows = 0u;
     keel::u32 gridCols = 0u;
@@ -75,6 +78,8 @@ struct SeriesDocument {
     keel::f64 cMin = 0.0;
     keel::f64 cMax = 1.0;
     keel::f32 fontSize = 10.0f;
+    keel::f32 textRotation = 0.0f;
+    keel::f32 textMargin = 3.0f;
 };
 
 /// Owning storage for a single axes/subplot inside `FigureDocument`.
@@ -172,6 +177,7 @@ public:
     SeriesDocument& AddPolarLine(keel::StringRef label, keel::ArrayRef<keel::f64> thetaRad, keel::ArrayRef<keel::f64> rho);
     SeriesDocument& AddHeatmap(keel::ArrayRef<keel::f64> valuesColMajor, keel::u32 rows, keel::u32 cols);
     SeriesDocument& AddSurface(keel::ArrayRef<keel::f64> xVec, keel::ArrayRef<keel::f64> yVec, keel::ArrayRef<keel::f64> zColMajor, keel::u32 rows, keel::u32 cols);
+    SeriesDocument& AddText(keel::f64 x, keel::f64 y, keel::StringRef text, Color color = Color(33u, 33u, 33u, 255u), keel::f32 textFontSize = 10.0f);
 
     [[nodiscard]] keel::i32 NextSeriesId() noexcept { return m_nextSeriesId++; }
 

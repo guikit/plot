@@ -3,6 +3,7 @@
 #include "keel/algo.h"
 #include "keel/math.h"
 #include "keel/static_array.h"
+#include "guikit/plot/cartesian_2d_renderer.hpp"
 #include "guikit/plot/marker_painter.hpp"
 #include "guikit/plot/tick_engine.hpp"
 
@@ -895,6 +896,16 @@ void Surface3DRenderer::DrawAxes3D(
          0.0},
         zTicks, state.zLo, state.zHi, ax.zLog, ax.zReverse, hz, 2, ax.zLabel
     );
+
+    for (keel::usize i = 0u; i < ax.series.size(); ++i) {
+        const SeriesSceneView& s = ax.series[i];
+        if (!s.visible || s.kind != ChartKind::Text || s.x.empty() || s.y.empty() || s.label.empty()) continue;
+        const keel::f64 dz = s.z.empty() ? 0.0 : s.z[0u];
+        if (!keel::is_finite(s.x[0u]) || !keel::is_finite(s.y[0u]) || !keel::is_finite(dz)) continue;
+        const Vec3 cp = cam.dataToCube(s.x[0u], s.y[0u], dz);
+        if (!keel::is_finite(cp.x) || !keel::is_finite(cp.y) || !keel::is_finite(cp.z)) continue;
+        Cartesian2DRenderer::DrawTextAtScreenPoint(canvas, s, cam.projectCube(cp), pr);
+    }
 
     if (is_active_axes) {
         canvas.DrawRoundRect(pr, 2.0f, Color(0u, 0u, 0u, 0u), active_accent.WithAlpha(120u), 1.2f);

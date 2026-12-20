@@ -112,7 +112,10 @@ struct SeriesSceneView {
     bool quiverAutoscale = true;
     bool fontBold = false;
     bool fontItalic = false;
+    bool textClip = false;
+    bool textBox = false;
     keel::u8 halign = 0u;
+    keel::u8 valign = 2u;
     keel::u8 cdataCols = 0u;
     keel::u64 rawPointCount = 0u;
     keel::u32 gridRows = 0u;
@@ -152,6 +155,8 @@ struct SeriesSceneView {
     keel::f64 cMin = 0.0;
     keel::f64 cMax = 1.0;
     keel::f32 fontSize = 10.0f;
+    keel::f32 textRotation = 0.0f;
+    keel::f32 textMargin = 3.0f;
 };
 
 /// Non-owning view of a single legend row.

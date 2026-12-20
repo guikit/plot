@@ -2,6 +2,7 @@
 
 #include "keel/format.h"
 #include "keel/math.h"
+#include "keel/small_array.h"
 #include "guikit/plot/marker_painter.hpp"
 #include "guikit/plot/tick_engine.hpp"
 
@@ -169,8 +170,8 @@ void Cartesian2DRenderer::DrawSignalSeries(
     const ResolvedAxesBox& box,
     Color fig_bg
 ) {
-    if (!ax.visible) return;
     const Rect pr = box.plotRect;
+    if (pr.w <= 1.0f || pr.h <= 1.0f) return;
     canvas.PushClip(pr);
 
     keel::Array<Vec2> seg_pts;
@@ -247,7 +248,7 @@ void Cartesian2DRenderer::DrawSignalSeries(
                 Color me{}, mf{};
                 bool de = false, df = false;
                 resolveMarkerColors(s, fig_bg, me, de, mf, df);
-                const keel::f32 mr = keel::clamp(s.markerSize * 0.55f, 2.0f, 16.0f);
+                const keel::f32 mr = keel::clamp(s.markerSize * 0.55f, 0.8f, 64.0f);
                 const keel::usize stride = (s.isPreDecimated && n > 1200u) ? (n / 600u) : 1u;
                 for (keel::usize i = 0u; i < n; i += stride) {
                     if (!keel::is_finite(s.x[i]) || !keel::is_finite(s.y[i])) continue;
@@ -282,7 +283,7 @@ void Cartesian2DRenderer::DrawSignalSeries(
                 Color me{}, mf{};
                 bool de = false, df = false;
                 resolveMarkerColors(s, fig_bg, me, de, mf, df);
-                const keel::f32 mr = keel::clamp(s.markerSize * 0.55f, 2.0f, 16.0f);
+                const keel::f32 mr = keel::clamp(s.markerSize * 0.55f, 0.8f, 64.0f);
                 for (keel::usize i = 0u; i < n; ++i) {
                     if (keel::is_finite(s.x[i]) && keel::is_finite(s.y[i])) {
                         MarkerPainter::DrawMarker(canvas, mapPt(s.x[i], s.y[i]), s.marker, mr, me, de, mf, df, lw);
@@ -304,7 +305,7 @@ void Cartesian2DRenderer::DrawSignalSeries(
             Color me{}, mf{};
             bool de = false, df = false;
             resolveMarkerColors(s, fig_bg, me, de, mf, df);
-            const keel::f32 mr = keel::clamp(s.markerSize * 0.55f, 2.5f, 14.0f);
+            const keel::f32 mr = keel::clamp(s.markerSize * 0.55f, 0.8f, 64.0f);
 
             for (keel::usize i = 0u; i < n; ++i) {
                 if (!keel::is_finite(s.x[i]) || !keel::is_finite(s.y[i])) continue;
@@ -390,7 +391,7 @@ void Cartesian2DRenderer::DrawSignalSeries(
                 Color me{}, mf{};
                 bool de = false, df = false;
                 resolveMarkerColors(s, fig_bg, me, de, mf, df);
-                const keel::f32 mr = keel::clamp(s.markerSize * 0.55f, 2.0f, 14.0f);
+                const keel::f32 mr = keel::clamp(s.markerSize * 0.55f, 0.8f, 64.0f);
                 for (keel::usize i = 0u; i < n; ++i) {
                     if (keel::is_finite(s.x[i]) && keel::is_finite(s.y[i])) {
                         MarkerPainter::DrawMarker(canvas, mapPt(s.x[i], s.y[i]), s.marker, mr, me, de, mf, df, lw);
@@ -399,26 +400,173 @@ void Cartesian2DRenderer::DrawSignalSeries(
             }
             break;
         }
-        case ChartKind::Text: {
-            if (s.x.empty() || s.y.empty() || s.label.empty() || ax.is3D) break;
-            const Vec2 pt = mapPt(s.x[0u], s.y[0u]);
-            const keel::f32 tfs = keel::clamp(s.fontSize * 1.1f, 9.0f, 28.0f);
-            const FontStyle fstyle = (s.fontBold && s.fontItalic)
-                ? FontStyle::BoldItalic
-                : (s.fontBold ? FontStyle::Bold : (s.fontItalic ? FontStyle::Italic : FontStyle::Regular));
-            const keel::f32 tw = canvas.MeasureTextStyled(s.label, tfs, fstyle).x + 6.0f;
-            keel::f32 tx = pt.x;
-            if (s.halign == 1u) tx -= tw * 0.5f;
-            else if (s.halign == 2u) tx -= tw;
-            canvas.DrawTextBoxStyled(s.label, Rect(tx, pt.y - tfs * 0.65f, tw, tfs * 1.3f), tfs, WithPlotAlpha(s.color), fstyle, 0.0f, 0.5f);
-            break;
-        }
         default:
             break;
         }
     }
 
     canvas.PopClip();
+}
+
+void Cartesian2DRenderer::DrawTextAtScreenPoint(
+    ICanvas& canvas,
+    const SeriesSceneView& s,
+    Vec2 pt,
+    Rect clipRect
+) {
+    if (s.label.empty() || !keel::is_finite(pt.x) || !keel::is_finite(pt.y)) return;
+
+    keel::SmallArray<keel::StringRef, 8> lines;
+    keel::usize line_start = 0u;
+    for (keel::usize k = 0u; k <= s.label.size(); ++k) {
+        if (k == s.label.size() || s.label[k] == '\n') {
+            keel::usize line_end = k;
+            if (line_end > line_start && s.label[line_end - 1u] == '\r') {
+                --line_end;
+            }
+            lines.push_back(s.label.substr(line_start, line_end - line_start));
+            line_start = k + 1u;
+        }
+    }
+    if (lines.empty()) return;
+
+    const keel::f32 tfs = keel::clamp(s.fontSize * 1.1f, 7.0f, 48.0f);
+    const FontStyle fstyle = (s.fontBold && s.fontItalic)
+        ? FontStyle::BoldItalic
+        : (s.fontBold ? FontStyle::Bold : (s.fontItalic ? FontStyle::Italic : FontStyle::Regular));
+    const keel::f32 line_h = keel::max(tfs * 1.2f, canvas.GetLineHeight(tfs));
+    keel::f32 max_w = 0.0f;
+    for (keel::usize k = 0u; k < lines.size(); ++k) {
+        max_w = keel::max(max_w, canvas.MeasureTextStyled(lines[k], tfs, fstyle).x);
+    }
+    const keel::f32 text_w = keel::max(max_w, 1.0f);
+    const keel::f32 total_h = line_h * keel::as<keel::f32>(lines.size());
+
+    keel::f32 align_x = 0.0f;
+    keel::f32 tx = pt.x;
+    if (s.halign == 1u) {
+        tx -= text_w * 0.5f;
+        align_x = 0.5f;
+    } else if (s.halign == 2u) {
+        tx -= text_w;
+        align_x = 1.0f;
+    }
+
+    keel::f32 ty = pt.y - total_h * 0.5f;
+    if (s.valign == 0u || s.valign == 1u) {
+        ty = pt.y;
+    } else if (s.valign == 3u) {
+        ty = pt.y - total_h + line_h * 0.2f;
+    } else if (s.valign == 4u) {
+        ty = pt.y - total_h;
+    }
+
+    if (s.textClip) {
+        canvas.PushClip(clipRect);
+    }
+
+    const bool is_rot = keel::abs(s.textRotation) > 0.5f;
+    const keel::f32 rad = keel::deg_to_rad(-s.textRotation);
+    const keel::f32 ca = keel::cos(rad);
+    const keel::f32 sa = keel::sin(rad);
+
+    if (s.textBox) {
+        const keel::f32 pad = keel::clamp(s.textMargin, 0.0f, 24.0f);
+        const Color bg_fill = (s.faceMode != ColorMode::None)
+            ? WithPlotAlpha(s.faceColor, keel::as<keel::u8>(keel::clamp(s.faceAlpha, 0.0f, 1.0f) * 255.0f))
+            : Color(0u, 0u, 0u, 0u);
+        const Color bg_edge = (s.edgeMode != ColorMode::None && s.lineStyle != LineStyle::None)
+            ? WithPlotAlpha(s.edgeColor)
+            : Color(0u, 0u, 0u, 0u);
+        const keel::f32 bg_sw = (bg_edge.a > 0u) ? keel::max(0.75f, s.lineWidth) : 0.0f;
+        if (bg_fill.a > 0u || bg_edge.a > 0u) {
+            if (!is_rot) {
+                canvas.DrawRoundRect(
+                    Rect(tx - pad, ty - pad, text_w + pad * 2.0f, total_h + pad * 2.0f),
+                    0.0f,
+                    bg_fill,
+                    bg_edge,
+                    bg_sw
+                );
+            } else {
+                const keel::f32 lx0 = (tx - pad) - pt.x;
+                const keel::f32 lx1 = (tx + text_w + pad) - pt.x;
+                const keel::f32 ly0 = (ty - pad) - pt.y;
+                const keel::f32 ly1 = (ty + total_h + pad) - pt.y;
+                auto rotPt = [&](keel::f32 lx, keel::f32 ly) noexcept {
+                    return Vec2(pt.x + lx * ca - ly * sa, pt.y + lx * sa + ly * ca);
+                };
+                VectorPath bg_poly;
+                bg_poly.MoveTo(rotPt(lx0, ly0));
+                bg_poly.LineTo(rotPt(lx1, ly0));
+                bg_poly.LineTo(rotPt(lx1, ly1));
+                bg_poly.LineTo(rotPt(lx0, ly1));
+                bg_poly.Close();
+                PathPaint pp{};
+                pp.fillColor = bg_fill;
+                pp.strokeColor = bg_edge;
+                pp.strokeWidthPx = bg_sw;
+                pp.renderFill = (bg_fill.a > 0u);
+                pp.renderStroke = (bg_edge.a > 0u);
+                canvas.DrawPath(bg_poly, pp);
+            }
+        }
+    }
+
+    const Color tcol = WithPlotAlpha(s.color);
+    if (is_rot) {
+        for (keel::usize k = 0u; k < lines.size(); ++k) {
+            const keel::f32 lw_px = canvas.MeasureTextStyled(lines[k], tfs, fstyle).x;
+            keel::f32 lx = 0.0f;
+            if (s.halign == 1u) lx = -lw_px * 0.5f;
+            else if (s.halign == 2u) lx = -lw_px;
+            const keel::f32 ly = (ty - pt.y) + (keel::as<keel::f32>(k) + 0.8f) * line_h;
+            const Vec2 rpos(pt.x + lx * ca - ly * sa, pt.y + lx * sa + ly * ca);
+            canvas.DrawTextStyled(lines[k], rpos, tfs, tcol, fstyle, -s.textRotation);
+        }
+    } else {
+        for (keel::usize k = 0u; k < lines.size(); ++k) {
+            canvas.DrawTextBoxStyled(
+                lines[k],
+                Rect(tx - align_x * 2.0f, ty + keel::as<keel::f32>(k) * line_h, text_w + 2.0f, line_h),
+                tfs,
+                tcol,
+                fstyle,
+                align_x,
+                0.5f
+            );
+        }
+    }
+
+    if (s.textClip) {
+        canvas.PopClip();
+    }
+}
+
+void Cartesian2DRenderer::DrawTextSeries(
+    ICanvas& canvas,
+    const AxesSceneView& ax,
+    const AxesInteractiveState& st,
+    const ResolvedAxesBox& box
+) {
+    const Rect pr = box.plotRect;
+    if (pr.w <= 1.0f || pr.h <= 1.0f || ax.is3D) return;
+
+    for (keel::usize si = 0u; si < ax.series.size(); ++si) {
+        const SeriesSceneView& s = ax.series[si];
+        if (!s.visible || s.kind != ChartKind::Text) continue;
+        if (s.x.empty() || s.y.empty() || s.label.empty()) continue;
+
+        const keel::f64 yLo = s.rightYAxis ? st.y2Lo : st.yLo;
+        const keel::f64 yHi = s.rightYAxis ? st.y2Hi : st.yHi;
+        const bool yLog = s.rightYAxis ? ax.y2Log : ax.yLog;
+        const bool y_rev = s.rightYAxis ? false : ax.yReverse;
+        const Vec2 pt(
+            TickEngine::DataToScreenX(s.x[0u], st.xLo, st.xHi, ax.xLog, ax.xReverse, pr),
+            TickEngine::DataToScreenY(s.y[0u], yLo, yHi, yLog, y_rev, pr)
+        );
+        DrawTextAtScreenPoint(canvas, s, pt, pr);
+    }
 }
 
 void Cartesian2DRenderer::DrawAxesBorderAndTitles(
@@ -430,9 +578,34 @@ void Cartesian2DRenderer::DrawAxesBorderAndTitles(
     Color fig_bg,
     Color active_accent
 ) {
-    if (!ax.visible) return;
     const Rect pr = box.plotRect;
     const Color fg = ResolveFigureInk(fig_bg);
+    const keel::f32 base_fs = keel::clamp(ax.fontSize * 1.05f, 9.5f, 15.0f);
+    const keel::f32 lbl_fs = base_fs * 1.1f;
+    const keel::f32 title_fs = base_fs * 1.2f;
+
+    if (!ax.visible) {
+        if (!ax.title.empty() && !ax.subtitle.empty()) {
+            canvas.DrawTextBoxStyled(
+                ax.title,
+                Rect(pr.x - 20.0f, pr.y - title_fs * 2.35f, pr.w + 40.0f, title_fs * 1.25f),
+                title_fs, fg, FontStyle::Bold, 0.5f, 0.5f
+            );
+            canvas.DrawTextBox(
+                ax.subtitle,
+                Rect(pr.x - 20.0f, pr.y - title_fs * 1.15f, pr.w + 40.0f, base_fs * 1.2f),
+                base_fs, fg, 0.5f, 0.5f
+            );
+        } else if (!ax.title.empty()) {
+            canvas.DrawTextBoxStyled(
+                ax.title,
+                Rect(pr.x - 20.0f, pr.y - title_fs * 1.45f, pr.w + 40.0f, title_fs * 1.3f),
+                title_fs, fg, FontStyle::Bold, 0.5f, 0.5f
+            );
+        }
+        return;
+    }
+
     const Color border_col = is_active_axes
         ? active_accent.WithAlpha(220u)
         : fg;
@@ -451,10 +624,6 @@ void Cartesian2DRenderer::DrawAxesBorderAndTitles(
     } else if (ax.boxOn) {
         canvas.DrawLine(Vec2(pr.Right(), pr.y), Vec2(pr.Right(), pr.Bottom()), border_col, bw);
     }
-
-    const keel::f32 base_fs = keel::clamp(ax.fontSize * 1.05f, 9.5f, 15.0f);
-    const keel::f32 lbl_fs = base_fs * 1.1f;
-    const keel::f32 title_fs = base_fs * 1.2f;
 
     // Title & Subtitle
     if (!ax.title.empty() && !ax.subtitle.empty()) {

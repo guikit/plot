@@ -99,22 +99,24 @@ void drawImageOrHeatmap(
     const keel::f64 yHi = ry ? state.y2Hi : state.yHi;
     const bool yLog = ry ? ax.y2Log : ax.yLog;
 
-    // Determine data-space pixel center bounds
+    // Determine data-space pixel center bounds (preserve true source grid resolution when LOD-downsampled)
+    const keel::usize orig_r = (s.gridRows > 0u) ? keel::as<keel::usize>(s.gridRows) : img_r;
+    const keel::usize orig_c = (s.gridCols > 0u) ? keel::as<keel::usize>(s.gridCols) : img_c;
     keel::f64 x_first = 1.0;
-    keel::f64 x_last = keel::as<keel::f64>(img_c);
+    keel::f64 x_last = keel::as<keel::f64>(orig_c);
     if (!s.x.empty()) {
         x_first = s.x[0u];
         x_last = (s.x.size() >= 2u) ? s.x[s.x.size() - 1u] : x_first;
     }
     keel::f64 y_first = 1.0;
-    keel::f64 y_last = keel::as<keel::f64>(img_r);
+    keel::f64 y_last = keel::as<keel::f64>(orig_r);
     if (!s.y.empty()) {
         y_first = s.y[0u];
         y_last = (s.y.size() >= 2u) ? s.y[s.y.size() - 1u] : y_first;
     }
 
-    const keel::f64 hx = (img_c > 1u) ? (0.5 * (x_last - x_first) / keel::as<keel::f64>(img_c - 1u)) : 0.5;
-    const keel::f64 hy = (img_r > 1u) ? (0.5 * (y_last - y_first) / keel::as<keel::f64>(img_r - 1u)) : 0.5;
+    const keel::f64 hx = (orig_c > 1u) ? (0.5 * (x_last - x_first) / keel::as<keel::f64>(orig_c - 1u)) : 0.5;
+    const keel::f64 hy = (orig_r > 1u) ? (0.5 * (y_last - y_first) / keel::as<keel::f64>(orig_r - 1u)) : 0.5;
 
     const keel::f32 sx0 = TickEngine::DataToScreenX(x_first - hx, state.xLo, state.xHi, ax.xLog, ax.xReverse, pr);
     const keel::f32 sx1 = TickEngine::DataToScreenX(x_last + hx, state.xLo, state.xHi, ax.xLog, ax.xReverse, pr);

@@ -255,6 +255,7 @@ void FigurePainter::PaintBaseScene(
             StatisticalRenderer::DrawStatisticalSeries(canvas, ax, *stPtr, box, figBg);
             Cartesian2DRenderer::DrawSignalSeries(canvas, ax, *stPtr, box, figBg);
             MatrixContourRenderer::DrawScatterAndQuiverSeries(canvas, ax, *stPtr, box);
+            Cartesian2DRenderer::DrawTextSeries(canvas, ax, *stPtr, box);
             Cartesian2DRenderer::DrawAxesBorderAndTitles(canvas, ax, *stPtr, box, isActive, figBg, activeAccent);
         }
 

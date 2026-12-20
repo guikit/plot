@@ -479,7 +479,7 @@ void FiguresGallery::Render(
                                         .intrinsicSize = {canvasW, canvasH},
                                         .focusable = opts.selectable,
                                         .clip = true,
-                                        .cursor = CursorType::Pointer,
+                                        .cursor = CursorType::Default,
                                         .size = UiSize::Sm,
                                         .width = SizeMode::Stretch,
                                         .height = canvasH
@@ -627,7 +627,7 @@ void FiguresGallery::Render(
                                                 .intrinsicSize = {60.0f, 22.0f},
                                                 .focusable = opts.selectable,
                                                 .clip = true,
-                                                .cursor = CursorType::Pointer,
+                                                .cursor = CursorType::Default,
                                                 .contentHash = hdrHash,
                                                 .tooltip = titleTruncated ? UiText(titleStr.as_ref()) : UiText{},
                                                 .size = UiSize::Sm,
