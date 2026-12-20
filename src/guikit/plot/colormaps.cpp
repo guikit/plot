@@ -132,10 +132,111 @@ constexpr StopRgb kPinkStops[] = {
     {1.00f, 1.0f, 1.0f, 1.0f},
 };
 
+constexpr StopRgb kCoolwarmStops[] = {
+    {0.00f, 0.230f, 0.299f, 0.754f},
+    {0.25f, 0.553f, 0.690f, 0.996f},
+    {0.50f, 0.865f, 0.865f, 0.865f},
+    {0.75f, 0.957f, 0.596f, 0.478f},
+    {1.00f, 0.706f, 0.016f, 0.150f},
+};
+
 constexpr keel::StringRef kBuiltinNames[] = {
-    "parula", "viridis", "turbo", "inferno", "magma", "plasma",
-    "cividis", "jet", "hot", "cool", "spring", "summer",
-    "autumn", "winter", "gray", "bone", "copper", "pink", "hsv"
+    "parula", "viridis", "turbo", "plasma", "inferno", "magma", "cividis",
+    "gray", "bone", "hot", "copper", "pink",
+    "coolwarm", "jet", "hsv", "cool", "winter", "autumn", "spring", "summer"
+};
+
+constexpr ColormapDescriptor kBuiltinDescriptors[] = {
+    {"parula",   "Parula",   ColormapCategory::Perceptual},
+    {"viridis",  "Viridis",  ColormapCategory::Perceptual},
+    {"turbo",    "Turbo",    ColormapCategory::Perceptual},
+    {"plasma",   "Plasma",   ColormapCategory::Perceptual},
+    {"inferno",  "Inferno",  ColormapCategory::Perceptual},
+    {"magma",    "Magma",    ColormapCategory::Perceptual},
+    {"cividis",  "Cividis",  ColormapCategory::Perceptual},
+    {"gray",     "Gray",     ColormapCategory::Sequential},
+    {"bone",     "Bone",     ColormapCategory::Sequential},
+    {"hot",      "Hot",      ColormapCategory::Sequential},
+    {"copper",   "Copper",   ColormapCategory::Sequential},
+    {"pink",     "Pink",     ColormapCategory::Sequential},
+    {"coolwarm", "Coolwarm", ColormapCategory::DivergingCyclic},
+    {"jet",      "Jet",      ColormapCategory::DivergingCyclic},
+    {"hsv",      "HSV",      ColormapCategory::DivergingCyclic},
+    {"cool",     "Cool",     ColormapCategory::DivergingCyclic},
+    {"winter",   "Winter",   ColormapCategory::DivergingCyclic},
+    {"autumn",   "Autumn",   ColormapCategory::DivergingCyclic},
+    {"spring",   "Spring",   ColormapCategory::DivergingCyclic},
+    {"summer",   "Summer",   ColormapCategory::DivergingCyclic},
+};
+
+constexpr Color kClassicCycle[7] = {
+    Color(0u, 114u, 189u, 255u),
+    Color(217u, 83u, 25u, 255u),
+    Color(237u, 177u, 32u, 255u),
+    Color(126u, 47u, 142u, 255u),
+    Color(119u, 172u, 48u, 255u),
+    Color(77u, 190u, 238u, 255u),
+    Color(162u, 20u, 47u, 255u),
+};
+
+constexpr Color kModernCycle[7] = {
+    Color(17u, 113u, 190u, 255u),
+    Color(221u, 84u, 0u, 255u),
+    Color(237u, 177u, 32u, 255u),
+    Color(133u, 22u, 209u, 255u),
+    Color(59u, 170u, 50u, 255u),
+    Color(47u, 190u, 239u, 255u),
+    Color(209u, 4u, 139u, 255u),
+};
+
+constexpr Color kOkabeItoCycle[7] = {
+    Color(0u, 114u, 178u, 255u),
+    Color(230u, 159u, 0u, 255u),
+    Color(0u, 158u, 115u, 255u),
+    Color(213u, 94u, 0u, 255u),
+    Color(86u, 180u, 233u, 255u),
+    Color(204u, 121u, 167u, 255u),
+    Color(240u, 228u, 66u, 255u),
+};
+
+constexpr Color kHighContrastLight[7] = {
+    Color(0u, 68u, 136u, 255u),
+    Color(187u, 85u, 102u, 255u),
+    Color(221u, 170u, 51u, 255u),
+    Color(17u, 119u, 51u, 255u),
+    Color(136u, 34u, 85u, 255u),
+    Color(51u, 187u, 238u, 255u),
+    Color(0u, 0u, 0u, 255u),
+};
+
+constexpr Color kHighContrastDark[7] = {
+    Color(102u, 178u, 255u, 255u),
+    Color(255u, 107u, 129u, 255u),
+    Color(255u, 214u, 70u, 255u),
+    Color(82u, 224u, 130u, 255u),
+    Color(209u, 130u, 255u, 255u),
+    Color(77u, 230u, 255u, 255u),
+    Color(241u, 245u, 249u, 255u),
+};
+
+constexpr Color kMonochromeLight[7] = {
+    Color(20u, 20u, 20u, 255u),
+    Color(68u, 68u, 68u, 255u),
+    Color(112u, 112u, 112u, 255u),
+    Color(152u, 152u, 152u, 255u),
+    Color(44u, 44u, 44u, 255u),
+    Color(92u, 92u, 92u, 255u),
+    Color(136u, 136u, 136u, 255u),
+};
+
+constexpr Color kMonochromeDark[7] = {
+    Color(240u, 242u, 245u, 255u),
+    Color(196u, 200u, 208u, 255u),
+    Color(156u, 163u, 175u, 255u),
+    Color(118u, 126u, 138u, 255u),
+    Color(218u, 222u, 228u, 255u),
+    Color(176u, 182u, 192u, 255u),
+    Color(136u, 144u, 156u, 255u),
 };
 
 } // namespace
@@ -154,6 +255,7 @@ keel::ArrayRef<Color> ResolveNamedColormapLut(keel::StringRef name) noexcept {
     static const keel::StaticArray<Color, 256> kWinter = BuildGradientLut(kWinterStops, sizeof(kWinterStops) / sizeof(kWinterStops[0]));
     static const keel::StaticArray<Color, 256> kCopper = BuildGradientLut(kCopperStops, sizeof(kCopperStops) / sizeof(kCopperStops[0]));
     static const keel::StaticArray<Color, 256> kPink = BuildGradientLut(kPinkStops, sizeof(kPinkStops) / sizeof(kPinkStops[0]));
+    static const keel::StaticArray<Color, 256> kCoolwarm = BuildGradientLut(kCoolwarmStops, sizeof(kCoolwarmStops) / sizeof(kCoolwarmStops[0]));
     static const keel::StaticArray<Color, 256> kHsv = BuildHsvLut();
 
     if (name.empty() || EqualsIgnoreCase(name, "parula")) {
@@ -178,6 +280,7 @@ keel::ArrayRef<Color> ResolveNamedColormapLut(keel::StringRef name) noexcept {
     if (EqualsIgnoreCase(name, "winter")) return keel::ArrayRef<Color>(kWinter.data(), kWinter.size());
     if (EqualsIgnoreCase(name, "copper")) return keel::ArrayRef<Color>(kCopper.data(), kCopper.size());
     if (EqualsIgnoreCase(name, "pink")) return keel::ArrayRef<Color>(kPink.data(), kPink.size());
+    if (EqualsIgnoreCase(name, "coolwarm")) return keel::ArrayRef<Color>(kCoolwarm.data(), kCoolwarm.size());
     if (EqualsIgnoreCase(name, "hsv")) return keel::ArrayRef<Color>(kHsv.data(), kHsv.size());
 
     return keel::ArrayRef<Color>(kParula.data(), kParula.size());
@@ -185,6 +288,41 @@ keel::ArrayRef<Color> ResolveNamedColormapLut(keel::StringRef name) noexcept {
 
 keel::ArrayRef<keel::StringRef> ListBuiltinColormapNames() noexcept {
     return keel::ArrayRef<keel::StringRef>(kBuiltinNames, sizeof(kBuiltinNames) / sizeof(kBuiltinNames[0]));
+}
+
+keel::ArrayRef<ColormapDescriptor> ListBuiltinColormaps() noexcept {
+    return keel::ArrayRef<ColormapDescriptor>(kBuiltinDescriptors, sizeof(kBuiltinDescriptors) / sizeof(kBuiltinDescriptors[0]));
+}
+
+keel::ArrayRef<Color> SeriesPaletteColors(SeriesPalette pal, bool darkSurface) noexcept {
+    switch (pal) {
+        case SeriesPalette::Classic:
+            return keel::ArrayRef<Color>(kClassicCycle, 7u);
+        case SeriesPalette::Modern:
+            return keel::ArrayRef<Color>(kModernCycle, 7u);
+        case SeriesPalette::OkabeIto:
+            return keel::ArrayRef<Color>(kOkabeItoCycle, 7u);
+        case SeriesPalette::HighContrast:
+            return darkSurface
+                ? keel::ArrayRef<Color>(kHighContrastDark, 7u)
+                : keel::ArrayRef<Color>(kHighContrastLight, 7u);
+        case SeriesPalette::Monochrome:
+            return darkSurface
+                ? keel::ArrayRef<Color>(kMonochromeDark, 7u)
+                : keel::ArrayRef<Color>(kMonochromeLight, 7u);
+    }
+    return keel::ArrayRef<Color>(kClassicCycle, 7u);
+}
+
+keel::StringRef SeriesPaletteLabel(SeriesPalette pal) noexcept {
+    switch (pal) {
+        case SeriesPalette::Classic:      return "Classic";
+        case SeriesPalette::Modern:       return "Modern";
+        case SeriesPalette::OkabeIto:     return "Okabe-Ito";
+        case SeriesPalette::HighContrast: return "High Contrast";
+        case SeriesPalette::Monochrome:   return "Monochrome";
+    }
+    return "Classic";
 }
 
 } // namespace guikit::plot

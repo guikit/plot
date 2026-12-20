@@ -128,12 +128,22 @@ AxesSceneView SceneFinalizer::FinalizeAxes(
     const AxesInteractiveState* interactiveState
 ) {
     AxesSceneView ax = raw;
+    const bool legacyMinorAll = raw.gridMinor && !raw.xMinorGrid && !raw.yMinorGrid && !raw.zMinorGrid;
+    if (legacyMinorAll) {
+        ax.xMinorGrid = true;
+        ax.yMinorGrid = true;
+        ax.zMinorGrid = true;
+    }
+    ax.gridMinor = ax.xMinorGrid || ax.yMinorGrid || ax.zMinorGrid;
     if (interactiveState != nullptr) {
         if (interactiveState->hasGridOverride) {
             ax.xGrid = interactiveState->overrideMajorGrid;
             ax.yGrid = interactiveState->overrideMajorGrid;
             ax.zGrid = interactiveState->overrideMajorGrid;
             ax.gridMinor = interactiveState->overrideMinorGrid;
+            ax.xMinorGrid = interactiveState->overrideMinorGrid;
+            ax.yMinorGrid = interactiveState->overrideMinorGrid;
+            ax.zMinorGrid = interactiveState->overrideMinorGrid;
         }
         if (interactiveState->hasLegendOverride) {
             ax.legendVisible = interactiveState->overrideLegendVisible;
@@ -309,30 +319,31 @@ AxesSceneView SceneFinalizer::FinalizeAxes(
 
     // 2. Apply auto-limits when explicit limits are not supplied.
     const bool imageOnlyTight = (hasImage && !hasNonImage);
+    const bool usePad = !ax.tightLimits && !imageOnlyTight && !ax.isHeatmap;
     if (!ax.hasExplicitXLim) {
-        FinalizeRange(rx, ax.xLog, !hasBarLike && !imageOnlyTight && !ax.isHeatmap, ax.autoXLo, ax.autoXHi);
+        FinalizeRange(rx, ax.xLog, !hasBarLike && usePad, ax.autoXLo, ax.autoXHi);
         ax.xLo = ax.autoXLo;
         ax.xHi = ax.autoXHi;
     }
     if (!ax.hasExplicitYLim) {
-        FinalizeRange(ry, ax.yLog, !imageOnlyTight && !ax.isHeatmap, ax.autoYLo, ax.autoYHi);
+        FinalizeRange(ry, ax.yLog, usePad, ax.autoYLo, ax.autoYHi);
         ax.yLo = ax.autoYLo;
         ax.yHi = ax.autoYHi;
     }
     if (!ax.hasExplicitY2Lim && ax.yyEnabled) {
-        FinalizeRange(ry2, ax.y2Log, true, ax.autoY2Lo, ax.autoY2Hi);
+        FinalizeRange(ry2, ax.y2Log, !ax.tightLimits, ax.autoY2Lo, ax.autoY2Hi);
         ax.y2Lo = ax.autoY2Lo;
         ax.y2Hi = ax.autoY2Hi;
     }
     if (!ax.hasExplicitZLim && (ax.is3D || rz.valid)) {
-        FinalizeRange(rz, ax.zLog, true, ax.autoZLo, ax.autoZHi);
+        FinalizeRange(rz, ax.zLog, !ax.tightLimits, ax.autoZLo, ax.autoZHi);
         ax.zLo = ax.autoZLo;
         ax.zHi = ax.autoZHi;
     }
     if (!ax.hasExplicitRLim && ax.polar) {
         RangeAccum rrPos = rr;
         rrPos.Include(0.0, false);
-        FinalizeRange(rrPos, false, true, ax.autoRLo, ax.autoRHi);
+        FinalizeRange(rrPos, false, !ax.tightLimits, ax.autoRLo, ax.autoRHi);
         ax.autoRLo = 0.0;
         ax.rLo = 0.0;
         ax.rHi = ax.autoRHi;
@@ -344,7 +355,16 @@ AxesSceneView SceneFinalizer::FinalizeAxes(
 
     // 3. Populate built-in colormap LUT when caller did not provide one; otherwise clone into arena.
     if (ax.colormapLut.empty()) {
-        ax.colormapLut = ResolveNamedColormapLut(ax.colormapName);
+        const keel::ArrayRef<Color> baseLut = ResolveNamedColormapLut(ax.colormapName);
+        if (ax.colormapReversed && !baseLut.empty()) {
+            auto rev = arena.alloc_slice<Color>(baseLut.size());
+            for (keel::usize k = 0u; k < baseLut.size(); ++k) {
+                rev[k] = baseLut[baseLut.size() - 1u - k];
+            }
+            ax.colormapLut = keel::ArrayRef<Color>(rev.data(), rev.size());
+        } else {
+            ax.colormapLut = baseLut;
+        }
     } else {
         ax.colormapLut = CloneSlice(arena, ax.colormapLut);
     }
@@ -512,6 +532,76 @@ FigureSceneView SceneFinalizer::FinalizeFigure(
                 }
             }
             finalized[i] = FinalizeAxes(raw.axes[i], arena, approxPlotWidthPx, runDecimation, stPtr);
+            if (raw.hasCustomSeriesPalette) {
+                const bool darkBg = IsDarkFigureSurface(raw.bgColor);
+                const keel::ArrayRef<Color> palCols = SeriesPaletteColors(raw.seriesPalette, darkBg);
+                if (!palCols.empty()) {
+                    const keel::usize ns = finalized[i].series.size();
+                    if (ns > 0u) {
+                        auto serMut = arena.alloc_slice<SeriesSceneView>(ns);
+                        auto recolored = arena.alloc_slice<bool>(ns);
+                        keel::usize palOrd = 0u;
+                        for (keel::usize j = 0u; j < ns; ++j) {
+                            SeriesSceneView s = finalized[i].series[j];
+                            const bool eligible =
+                                (s.kind == ChartKind::Line ||
+                                 s.kind == ChartKind::Stairs ||
+                                 s.kind == ChartKind::Stem ||
+                                 s.kind == ChartKind::Area ||
+                                 s.kind == ChartKind::ErrorBar ||
+                                 s.kind == ChartKind::Bar ||
+                                 s.kind == ChartKind::Histogram ||
+                                 s.kind == ChartKind::BoxChart ||
+                                 s.kind == ChartKind::Quiver ||
+                                 s.kind == ChartKind::ConstantLine ||
+                                 (s.kind == ChartKind::Scatter && s.cdata.empty()));
+                            recolored[j] = eligible;
+                            if (eligible) {
+                                const Color pc = palCols[palOrd++ % palCols.size()];
+                                s.color = pc;
+                                if (s.faceMode != ColorMode::None) {
+                                    s.faceColor = pc;
+                                }
+                                if (s.markerEdgeMode != ColorMode::None) {
+                                    s.markerEdgeColor = pc;
+                                }
+                                if (s.markerFaceMode != ColorMode::None) {
+                                    s.markerFaceColor = pc;
+                                }
+                            }
+                            serMut[j] = s;
+                        }
+                        finalized[i].series = keel::ArrayRef<SeriesSceneView>(serMut.data(), ns);
+                        if (!finalized[i].legendEntries.empty()) {
+                            const keel::usize nl = finalized[i].legendEntries.size();
+                            auto legMut = arena.alloc_slice<LegendEntryView>(nl);
+                            for (keel::usize l = 0u; l < nl; ++l) {
+                                LegendEntryView le = finalized[i].legendEntries[l];
+                                if (le.seriesNodeId >= 0) {
+                                    for (keel::usize j = 0u; j < ns; ++j) {
+                                        if (serMut[j].nodeId == le.seriesNodeId) {
+                                            if (recolored[j]) {
+                                                le.color = serMut[j].color;
+                                                if (le.faceMode != ColorMode::None) {
+                                                    le.faceColor = serMut[j].faceColor;
+                                                }
+                                            }
+                                            break;
+                                        }
+                                    }
+                                } else if (l < ns && recolored[l]) {
+                                    le.color = serMut[l].color;
+                                    if (le.faceMode != ColorMode::None) {
+                                        le.faceColor = serMut[l].faceColor;
+                                    }
+                                }
+                                legMut[l] = le;
+                            }
+                            finalized[i].legendEntries = keel::ArrayRef<LegendEntryView>(legMut.data(), nl);
+                        }
+                    }
+                }
+            }
         }
         out.axes = keel::ArrayRef<AxesSceneView>(finalized.data(), nAxes);
     }

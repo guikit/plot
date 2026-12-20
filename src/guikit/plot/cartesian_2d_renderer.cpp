@@ -49,8 +49,8 @@ void Cartesian2DRenderer::DrawBackdropAndGrids(
     const bool dark = IsDarkFigureSurface(fig_bg);
     const Color plot_bg = dark ? Color(22u, 27u, 36u, 255u) : Color::DefaultLightInk();
     const Color fg = ResolveFigureInk(fig_bg);
-    const Color grid_major_col = ResolveFigureSubtleStroke(plot_bg, 34u);
-    const Color grid_minor_col = ResolveFigureSubtleStroke(plot_bg, 16u);
+    const Color grid_major_col = ResolveFigureSubtleStroke(plot_bg, ResolveGridMajorAlphaByte(ax.gridAlpha, dark));
+    const Color grid_minor_col = ResolveFigureSubtleStroke(plot_bg, ResolveGridMinorAlphaByte(ax.gridAlpha, dark));
 
     canvas.DrawRect(pr, plot_bg);
 
@@ -61,28 +61,38 @@ void Cartesian2DRenderer::DrawBackdropAndGrids(
         ? TickEngine::ComputeLog10(st.yLo, st.yHi, pr.h, ax.yTicks, ax.yTickLabels)
         : TickEngine::ComputeLinear(st.yLo, st.yHi, pr.h, false, ax.yTicks, ax.yTickLabels);
 
-    // Minor Grid
-    if (ax.gridMinor) {
+    // Minor Grid (per-axis)
+    const LineStyle minor_ls = (ax.minorGridLineStyle == LineStyle::None) ? LineStyle::Dotted : ax.minorGridLineStyle;
+    if (ax.xMinorGrid) {
         for (keel::usize i = 0u; i < xt.minorValues.size(); ++i) {
             const keel::f32 sx = keel::round(TickEngine::DataToScreenX(xt.minorValues[i], st.xLo, st.xHi, ax.xLog, ax.xReverse, pr));
             if (sx > pr.x + 0.5f && sx < pr.Right() - 0.5f) {
-                MarkerPainter::DrawStyledSegment(canvas, Vec2(sx, pr.y), Vec2(sx, pr.Bottom()), LineStyle::Dotted, grid_minor_col, 1.0f);
+                MarkerPainter::DrawStyledSegment(canvas, Vec2(sx, pr.y), Vec2(sx, pr.Bottom()), minor_ls, grid_minor_col, 1.0f);
             }
         }
+    }
+    if (ax.yMinorGrid) {
         for (keel::usize i = 0u; i < yt.minorValues.size(); ++i) {
             const keel::f32 sy = keel::round(TickEngine::DataToScreenY(yt.minorValues[i], st.yLo, st.yHi, ax.yLog, ax.yReverse, pr));
             if (sy > pr.y + 0.5f && sy < pr.Bottom() - 0.5f) {
-                MarkerPainter::DrawStyledSegment(canvas, Vec2(pr.x, sy), Vec2(pr.Right(), sy), LineStyle::Dotted, grid_minor_col, 1.0f);
+                MarkerPainter::DrawStyledSegment(canvas, Vec2(pr.x, sy), Vec2(pr.Right(), sy), minor_ls, grid_minor_col, 1.0f);
             }
         }
     }
 
-    // Major Grid
+    // Major Grid (respects gridLineStyle & gridAlpha)
+    auto drawMajorSeg = [&](Vec2 a, Vec2 b) {
+        if (ax.gridLineStyle == LineStyle::Solid) {
+            canvas.DrawLine(a, b, grid_major_col, 1.0f);
+        } else if (ax.gridLineStyle != LineStyle::None) {
+            MarkerPainter::DrawStyledSegment(canvas, a, b, ax.gridLineStyle, grid_major_col, 1.0f);
+        }
+    };
     if (ax.xGrid) {
         for (keel::usize i = 0u; i < xt.majorValues.size(); ++i) {
             const keel::f32 sx = keel::round(TickEngine::DataToScreenX(xt.majorValues[i], st.xLo, st.xHi, ax.xLog, ax.xReverse, pr));
             if (sx > pr.x + 0.5f && sx < pr.Right() - 0.5f) {
-                canvas.DrawLine(Vec2(sx, pr.y), Vec2(sx, pr.Bottom()), grid_major_col, 1.0f);
+                drawMajorSeg(Vec2(sx, pr.y), Vec2(sx, pr.Bottom()));
             }
         }
     }
@@ -90,7 +100,7 @@ void Cartesian2DRenderer::DrawBackdropAndGrids(
         for (keel::usize i = 0u; i < yt.majorValues.size(); ++i) {
             const keel::f32 sy = keel::round(TickEngine::DataToScreenY(yt.majorValues[i], st.yLo, st.yHi, ax.yLog, ax.yReverse, pr));
             if (sy > pr.y + 0.5f && sy < pr.Bottom() - 0.5f) {
-                canvas.DrawLine(Vec2(pr.x, sy), Vec2(pr.Right(), sy), grid_major_col, 1.0f);
+                drawMajorSeg(Vec2(pr.x, sy), Vec2(pr.Right(), sy));
             }
         }
     }
@@ -185,7 +195,7 @@ void Cartesian2DRenderer::DrawSignalSeries(
         const keel::f64 yHi = s.rightYAxis ? st.y2Hi : st.yHi;
         const bool yLog = s.rightYAxis ? ax.y2Log : ax.yLog;
         const bool y_rev = s.rightYAxis ? false : ax.yReverse;
-        const Color line_col = WithPlotAlpha(s.color);
+        const Color line_col = AdaptNeutralInkForSurface(WithPlotAlpha(s.color), fig_bg);
         const keel::f32 lw = keel::max(0.8f, s.lineWidth);
 
         auto mapPt = [&](keel::f64 x, keel::f64 y) -> Vec2 {
@@ -547,7 +557,8 @@ void Cartesian2DRenderer::DrawTextSeries(
     ICanvas& canvas,
     const AxesSceneView& ax,
     const AxesInteractiveState& st,
-    const ResolvedAxesBox& box
+    const ResolvedAxesBox& box,
+    Color figBg
 ) {
     const Rect pr = box.plotRect;
     if (pr.w <= 1.0f || pr.h <= 1.0f || ax.is3D) return;
@@ -565,7 +576,9 @@ void Cartesian2DRenderer::DrawTextSeries(
             TickEngine::DataToScreenX(s.x[0u], st.xLo, st.xHi, ax.xLog, ax.xReverse, pr),
             TickEngine::DataToScreenY(s.y[0u], yLo, yHi, yLog, y_rev, pr)
         );
-        DrawTextAtScreenPoint(canvas, s, pt, pr);
+        SeriesSceneView adapted = s;
+        adapted.color = AdaptNeutralInkForSurface(s.color, figBg);
+        DrawTextAtScreenPoint(canvas, adapted, pt, pr);
     }
 }
 
@@ -588,7 +601,7 @@ void Cartesian2DRenderer::DrawAxesBorderAndTitles(
     const keel::f32 title_x = pr.Center().x - title_span_w * 0.5f;
 
     if (!ax.visible) {
-        if (!ax.title.empty() && !ax.subtitle.empty()) {
+        if (ax.titleVisible && !ax.title.empty() && !ax.subtitle.empty()) {
             canvas.DrawTextBoxStyled(
                 ax.title,
                 Rect(title_x, pr.y - title_fs * 2.35f, title_span_w, title_fs * 1.25f),
@@ -599,7 +612,7 @@ void Cartesian2DRenderer::DrawAxesBorderAndTitles(
                 Rect(title_x, pr.y - title_fs * 1.15f, title_span_w, base_fs * 1.2f),
                 base_fs, fg, 0.5f, 0.5f
             );
-        } else if (!ax.title.empty()) {
+        } else if (ax.titleVisible && !ax.title.empty()) {
             canvas.DrawTextBoxStyled(
                 ax.title,
                 Rect(title_x, pr.y - title_fs * 1.45f, title_span_w, title_fs * 1.3f),
@@ -629,7 +642,7 @@ void Cartesian2DRenderer::DrawAxesBorderAndTitles(
     }
 
     // Title & Subtitle
-    if (!ax.title.empty() && !ax.subtitle.empty()) {
+    if (ax.titleVisible && !ax.title.empty() && !ax.subtitle.empty()) {
         canvas.DrawTextBoxStyled(
             ax.title,
             Rect(title_x, pr.y - title_fs * 2.35f, title_span_w, title_fs * 1.25f),
@@ -640,7 +653,7 @@ void Cartesian2DRenderer::DrawAxesBorderAndTitles(
             Rect(title_x, pr.y - title_fs * 1.15f, title_span_w, base_fs * 1.2f),
             base_fs, fg, 0.5f, 0.5f
         );
-    } else if (!ax.title.empty()) {
+    } else if (ax.titleVisible && !ax.title.empty()) {
         canvas.DrawTextBoxStyled(
             ax.title,
             Rect(title_x, pr.y - title_fs * 1.45f, title_span_w, title_fs * 1.3f),
@@ -649,7 +662,7 @@ void Cartesian2DRenderer::DrawAxesBorderAndTitles(
     }
 
     // XLabel
-    if (!ax.xLabel.empty()) {
+    if (ax.xLabelVisible && !ax.xLabel.empty()) {
         canvas.DrawTextBox(
             ax.xLabel,
             Rect(pr.x, pr.Bottom() + base_fs + 8.0f, pr.w, lbl_fs * 1.35f),
@@ -658,7 +671,7 @@ void Cartesian2DRenderer::DrawAxesBorderAndTitles(
     }
 
     // YLabel (rotated -90 deg), offset dynamically past measured Y tick labels
-    if (!ax.yLabel.empty()) {
+    if (ax.yLabelVisible && !ax.yLabel.empty()) {
         const ComputedAxisTicks yt = ax.yLog
             ? TickEngine::ComputeLog10(st.yLo, st.yHi, pr.h, ax.yTicks, ax.yTickLabels)
             : TickEngine::ComputeLinear(st.yLo, st.yHi, pr.h, false, ax.yTicks, ax.yTickLabels);
@@ -675,7 +688,7 @@ void Cartesian2DRenderer::DrawAxesBorderAndTitles(
     }
 
     // Right YLabel (`yyaxis right`)
-    if (ax.yyEnabled && !ax.yLabel2.empty()) {
+    if (ax.yyEnabled && ax.y2LabelVisible && !ax.yLabel2.empty()) {
         const ComputedAxisTicks y2t = ax.y2Log
             ? TickEngine::ComputeLog10(st.y2Lo, st.y2Hi, pr.h)
             : TickEngine::ComputeLinear(st.y2Lo, st.y2Hi, pr.h, false);

@@ -255,7 +255,8 @@ void Surface3DRenderer::DrawAxes3D(
     const Color wall_bg_xy = dark ? Color(24u, 28u, 36u, 255u) : Color(250u, 251u, 253u, 255u);
     const Color wall_bg_side = dark ? Color(28u, 33u, 42u, 255u) : Color(244u, 246u, 249u, 255u);
     const Color box_edge_col = dark ? Color(150u, 160u, 178u, 210u) : Color(60u, 66u, 76u, 200u);
-    const Color grid_col = ResolveFigureSubtleStroke(wall_bg_xy, 34u);
+    const Color grid_col = ResolveFigureSubtleStroke(wall_bg_xy, ResolveGridMajorAlphaByte(ax.gridAlpha, dark));
+    const Color grid_minor_col = ResolveFigureSubtleStroke(wall_bg_xy, ResolveGridMinorAlphaByte(ax.gridAlpha, dark));
     const Color txt_col = ResolveFigureInk(fig_bg);
     const keel::f32 fs = keel::clamp(ax.fontSize, 8.5f, 14.0f);
 
@@ -292,9 +293,11 @@ void Surface3DRenderer::DrawAxes3D(
     };
 
     // 1. Back 3 walls of 3D Plot Box
-    drawCubeQuad({-hx, -hy, back_z}, {hx, -hy, back_z}, {hx, hy, back_z}, {-hx, hy, back_z}, wall_bg_xy, box_edge_col);
-    drawCubeQuad({back_x, -hy, -hz}, {back_x, hy, -hz}, {back_x, hy, hz}, {back_x, -hy, hz}, wall_bg_side, box_edge_col);
-    drawCubeQuad({-hx, back_y, -hz}, {hx, back_y, -hz}, {hx, back_y, hz}, {-hx, back_y, hz}, wall_bg_side, box_edge_col);
+    if (ax.visible) {
+        drawCubeQuad({-hx, -hy, back_z}, {hx, -hy, back_z}, {hx, hy, back_z}, {-hx, hy, back_z}, wall_bg_xy, box_edge_col);
+        drawCubeQuad({back_x, -hy, -hz}, {back_x, hy, -hz}, {back_x, hy, hz}, {back_x, -hy, hz}, wall_bg_side, box_edge_col);
+        drawCubeQuad({-hx, back_y, -hz}, {hx, back_y, -hz}, {hx, back_y, hz}, {-hx, back_y, hz}, wall_bg_side, box_edge_col);
+    }
 
     // 2. Compute X, Y, Z Ticks & Draw 3D Grid Lines on Back Walls
     const ComputedAxisTicks xTicks = ax.xLog
@@ -307,28 +310,63 @@ void Surface3DRenderer::DrawAxes3D(
         ? TickEngine::ComputeLog10(state.zLo, state.zHi, pr.h * 0.6f, ax.zTicks, ax.zTickLabels)
         : TickEngine::ComputeLinear(state.zLo, state.zHi, pr.h * 0.6f, false, ax.zTicks, ax.zTickLabels);
 
-    if (ax.xGrid) {
+    auto drawGrid3D = [&](Vec3 a, Vec3 b) {
+        const Vec2 pa = cam.projectCube(a);
+        const Vec2 pb = cam.projectCube(b);
+        if (ax.gridLineStyle == LineStyle::Solid) {
+            canvas.DrawLine(pa, pb, grid_col, 0.8f);
+        } else if (ax.gridLineStyle != LineStyle::None) {
+            MarkerPainter::DrawStyledSegment(canvas, pa, pb, ax.gridLineStyle, grid_col, 0.8f);
+        }
+    };
+
+    if (ax.visible && ax.xMinorGrid) {
+        for (keel::usize i = 0u; i < xTicks.minorValues.size(); ++i) {
+            const keel::f64 cx = Camera3D::normCoord(xTicks.minorValues[i], state.xLo, state.xHi, ax.xLog, ax.xReverse, hx);
+            if (!keel::is_finite(cx)) continue;
+            MarkerPainter::DrawStyledSegment(canvas, cam.projectCube({cx, -hy, back_z}), cam.projectCube({cx, hy, back_z}), LineStyle::Dotted, grid_minor_col, 0.7f);
+            MarkerPainter::DrawStyledSegment(canvas, cam.projectCube({cx, back_y, -hz}), cam.projectCube({cx, back_y, hz}), LineStyle::Dotted, grid_minor_col, 0.7f);
+        }
+    }
+    if (ax.visible && ax.yMinorGrid) {
+        for (keel::usize i = 0u; i < yTicks.minorValues.size(); ++i) {
+            const keel::f64 cy = Camera3D::normCoord(yTicks.minorValues[i], state.yLo, state.yHi, ax.yLog, ax.yReverse, hy);
+            if (!keel::is_finite(cy)) continue;
+            MarkerPainter::DrawStyledSegment(canvas, cam.projectCube({-hx, cy, back_z}), cam.projectCube({hx, cy, back_z}), LineStyle::Dotted, grid_minor_col, 0.7f);
+            MarkerPainter::DrawStyledSegment(canvas, cam.projectCube({back_x, cy, -hz}), cam.projectCube({back_x, cy, hz}), LineStyle::Dotted, grid_minor_col, 0.7f);
+        }
+    }
+    if (ax.visible && ax.zMinorGrid) {
+        for (keel::usize i = 0u; i < zTicks.minorValues.size(); ++i) {
+            const keel::f64 cz = Camera3D::normCoord(zTicks.minorValues[i], state.zLo, state.zHi, ax.zLog, ax.zReverse, hz);
+            if (!keel::is_finite(cz)) continue;
+            MarkerPainter::DrawStyledSegment(canvas, cam.projectCube({back_x, -hy, cz}), cam.projectCube({back_x, hy, cz}), LineStyle::Dotted, grid_minor_col, 0.7f);
+            MarkerPainter::DrawStyledSegment(canvas, cam.projectCube({-hx, back_y, cz}), cam.projectCube({hx, back_y, cz}), LineStyle::Dotted, grid_minor_col, 0.7f);
+        }
+    }
+
+    if (ax.visible && ax.xGrid) {
         for (keel::usize i = 0u; i < xTicks.majorValues.size(); ++i) {
             const keel::f64 cx = Camera3D::normCoord(xTicks.majorValues[i], state.xLo, state.xHi, ax.xLog, ax.xReverse, hx);
             if (!keel::is_finite(cx)) continue;
-            canvas.DrawLine(cam.projectCube({cx, -hy, back_z}), cam.projectCube({cx, hy, back_z}), grid_col, 0.8f);
-            canvas.DrawLine(cam.projectCube({cx, back_y, -hz}), cam.projectCube({cx, back_y, hz}), grid_col, 0.8f);
+            drawGrid3D({cx, -hy, back_z}, {cx, hy, back_z});
+            drawGrid3D({cx, back_y, -hz}, {cx, back_y, hz});
         }
     }
-    if (ax.yGrid) {
+    if (ax.visible && ax.yGrid) {
         for (keel::usize i = 0u; i < yTicks.majorValues.size(); ++i) {
             const keel::f64 cy = Camera3D::normCoord(yTicks.majorValues[i], state.yLo, state.yHi, ax.yLog, ax.yReverse, hy);
             if (!keel::is_finite(cy)) continue;
-            canvas.DrawLine(cam.projectCube({-hx, cy, back_z}), cam.projectCube({hx, cy, back_z}), grid_col, 0.8f);
-            canvas.DrawLine(cam.projectCube({back_x, cy, -hz}), cam.projectCube({back_x, cy, hz}), grid_col, 0.8f);
+            drawGrid3D({-hx, cy, back_z}, {hx, cy, back_z});
+            drawGrid3D({back_x, cy, -hz}, {back_x, cy, hz});
         }
     }
-    if (ax.zGrid) {
+    if (ax.visible && ax.zGrid) {
         for (keel::usize i = 0u; i < zTicks.majorValues.size(); ++i) {
             const keel::f64 cz = Camera3D::normCoord(zTicks.majorValues[i], state.zLo, state.zHi, ax.zLog, ax.zReverse, hz);
             if (!keel::is_finite(cz)) continue;
-            canvas.DrawLine(cam.projectCube({back_x, -hy, cz}), cam.projectCube({back_x, hy, cz}), grid_col, 0.8f);
-            canvas.DrawLine(cam.projectCube({-hx, back_y, cz}), cam.projectCube({hx, back_y, cz}), grid_col, 0.8f);
+            drawGrid3D({back_x, -hy, cz}, {back_x, hy, cz});
+            drawGrid3D({-hx, back_y, cz}, {hx, back_y, cz});
         }
     }
 
@@ -819,11 +857,21 @@ void Surface3DRenderer::DrawAxes3D(
         const keel::f64 zv = (!s.z.empty()) ? s.z[0u] : 0.0;
         const Vec2 tp = cam.projectCube(cam.dataToCube(s.x[0u], s.y[0u], zv));
         const keel::f32 tfs = keel::clamp(s.fontSize, 8.0f, 22.0f);
-        canvas.DrawText(s.label, {tp.x, tp.y - tfs * 0.5f}, tfs, WithPlotAlpha(s.color));
+        canvas.DrawText(s.label, {tp.x, tp.y - tfs * 0.5f}, tfs, AdaptNeutralInkForSurface(WithPlotAlpha(s.color), fig_bg));
     }
     canvas.PopClip();
 
+    // Optional front wireframe cube edges when Box is enabled
+    if (ax.visible && ax.boxOn) {
+        const Color front_col = box_edge_col.WithAlpha(110u);
+        const keel::f64 front_z = -back_z;
+        canvas.DrawLine(cam.projectCube({-hx, front_y, front_z}), cam.projectCube({hx, front_y, front_z}), front_col, 0.8f);
+        canvas.DrawLine(cam.projectCube({front_x, -hy, front_z}), cam.projectCube({front_x, hy, front_z}), front_col, 0.8f);
+        canvas.DrawLine(cam.projectCube({front_x, front_y, -hz}), cam.projectCube({front_x, front_y, hz}), front_col, 0.8f);
+    }
+
     // 4. Outward Axis Spine Rulers, Ticks & Axis Titles (`xLabel`, `yLabel`, `zLabel`, `title`)
+    if (ax.visible) {
     const Vec2 box_c = cam.projectCube({0.0, 0.0, 0.0});
     auto drawAxisTicks3D = [&](Vec3 p_start, Vec3 p_end, Vec3 out_step, const ComputedAxisTicks& ticks,
                                keel::f64 lo, keel::f64 hi, bool is_log, bool is_rev, keel::f64 half_ext,
@@ -875,13 +923,13 @@ void Surface3DRenderer::DrawAxes3D(
     drawAxisTicks3D(
         {-hx, front_y, back_z}, {hx, front_y, back_z},
         {0.0, (front_y >= 0.0 ? tick_len : -tick_len), 0.0},
-        xTicks, state.xLo, state.xHi, ax.xLog, ax.xReverse, hx, 0, ax.xLabel
+        xTicks, state.xLo, state.xHi, ax.xLog, ax.xReverse, hx, 0, ax.xLabelVisible ? ax.xLabel : keel::StringRef{}
     );
     // Y ruler along `(front_x, y, back_z)` extending outward in `front_x`
     drawAxisTicks3D(
         {front_x, -hy, back_z}, {front_x, hy, back_z},
         {(front_x >= 0.0 ? tick_len : -tick_len), 0.0, 0.0},
-        yTicks, state.yLo, state.yHi, ax.yLog, ax.yReverse, hy, 1, ax.yLabel
+        yTicks, state.yLo, state.yHi, ax.yLog, ax.yReverse, hy, 1, ax.yLabelVisible ? ax.yLabel : keel::StringRef{}
     );
     // Z ruler along leftmost silhouette vertical edge `(left_x, left_y, z)`:
     // Pick between `(back_x, front_y)` and `(front_x, back_y)` whichever projects further left on screen!
@@ -894,8 +942,9 @@ void Surface3DRenderer::DrawAxes3D(
         {(zx == front_x ? (front_x >= 0.0 ? tick_len : -tick_len) : 0.0),
          (zy == front_y ? (front_y >= 0.0 ? tick_len : -tick_len) : 0.0),
          0.0},
-        zTicks, state.zLo, state.zHi, ax.zLog, ax.zReverse, hz, 2, ax.zLabel
+        zTicks, state.zLo, state.zHi, ax.zLog, ax.zReverse, hz, 2, ax.zLabelVisible ? ax.zLabel : keel::StringRef{}
     );
+    }
 
     for (keel::usize i = 0u; i < ax.series.size(); ++i) {
         const SeriesSceneView& s = ax.series[i];
@@ -904,14 +953,16 @@ void Surface3DRenderer::DrawAxes3D(
         if (!keel::is_finite(s.x[0u]) || !keel::is_finite(s.y[0u]) || !keel::is_finite(dz)) continue;
         const Vec3 cp = cam.dataToCube(s.x[0u], s.y[0u], dz);
         if (!keel::is_finite(cp.x) || !keel::is_finite(cp.y) || !keel::is_finite(cp.z)) continue;
-        Cartesian2DRenderer::DrawTextAtScreenPoint(canvas, s, cam.projectCube(cp), pr);
+        SeriesSceneView adapted = s;
+        adapted.color = AdaptNeutralInkForSurface(s.color, fig_bg);
+        Cartesian2DRenderer::DrawTextAtScreenPoint(canvas, adapted, cam.projectCube(cp), pr);
     }
 
     if (is_active_axes) {
         canvas.DrawRoundRect(pr, 2.0f, Color(0u, 0u, 0u, 0u), active_accent.WithAlpha(120u), 1.2f);
     }
 
-    if (!ax.title.empty()) {
+    if (ax.titleVisible && !ax.title.empty()) {
         canvas.DrawTextBoxStyled(
             ax.title,
             Rect(pr.x - 40.0f, pr.y - 24.0f, pr.w + 80.0f, 20.0f),

@@ -958,10 +958,18 @@ void PaintExportScene(
     keel::u32 heightPx,
     const FigureSceneView& rawScene,
     keel::ArrayRef<AxesInteractiveState> states,
-    keel::i32 focusedAxesId
+    keel::i32 focusedAxesId,
+    ExportBackgroundMode bgMode
 ) {
+    FigureSceneView effRaw = rawScene;
+    if (bgMode == ExportBackgroundMode::PaperWhite) {
+        effRaw.bgColor = Color(255u, 255u, 255u, 255u);
+        effRaw.canvasTheme = FigureCanvasTheme::PaperLight;
+    } else {
+        effRaw.bgColor = ResolveEffectiveFigureBg(effRaw, effRaw.bgColor.IsDarkSurface());
+    }
     keel::Arena arena(512u * 1024u);
-    const FigureSceneView scene = SceneFinalizer::FinalizeFigure(rawScene, arena, widthPx, true, states);
+    const FigureSceneView scene = SceneFinalizer::FinalizeFigure(effRaw, arena, widthPx, true, states);
     const Rect bounds(0.0f, 0.0f, keel::as<keel::f32>(widthPx), keel::as<keel::f32>(heightPx));
     Rect superRect{};
     keel::Array<ResolvedAxesBox> boxes;
@@ -976,13 +984,14 @@ keel::String FigureExporter::RenderSvg(
     keel::u32 widthPx,
     keel::u32 heightPx,
     keel::ArrayRef<AxesInteractiveState> states,
-    keel::i32 focusedAxesId
+    keel::i32 focusedAxesId,
+    ExportBackgroundMode bgMode
 ) {
     const keel::u32 w = keel::max<keel::u32>(32u, widthPx);
     const keel::u32 h = keel::max<keel::u32>(32u, heightPx);
     SvgCanvas svg(w, h);
     svg.Begin(w, h, 1.0f);
-    PaintExportScene(svg, w, h, rawScene, states, focusedAxesId);
+    PaintExportScene(svg, w, h, rawScene, states, focusedAxesId, bgMode);
     svg.End();
     return svg.Finish();
 }
@@ -993,10 +1002,11 @@ bool FigureExporter::SaveSvgToFile(
     keel::u32 widthPx,
     keel::u32 heightPx,
     keel::ArrayRef<AxesInteractiveState> states,
-    keel::i32 focusedAxesId
+    keel::i32 focusedAxesId,
+    ExportBackgroundMode bgMode
 ) {
     if (filePath.empty()) return false;
-    const keel::String svg = RenderSvg(rawScene, widthPx, heightPx, states, focusedAxesId);
+    const keel::String svg = RenderSvg(rawScene, widthPx, heightPx, states, focusedAxesId, bgMode);
     const keel::ByteRef bytes(reinterpret_cast<const keel::u8*>(svg.data()), svg.size());
     return !keel::fs_write_file(filePath, bytes).is_err();
 }
@@ -1007,7 +1017,8 @@ bool FigureExporter::RenderPngPixels(
     keel::u32 heightPx,
     keel::Array<keel::u32>& outAbgrPixels,
     keel::ArrayRef<AxesInteractiveState> states,
-    keel::i32 focusedAxesId
+    keel::i32 focusedAxesId,
+    ExportBackgroundMode bgMode
 ) {
     const keel::u32 w = keel::max<keel::u32>(32u, widthPx);
     const keel::u32 h = keel::max<keel::u32>(32u, heightPx);
@@ -1017,7 +1028,7 @@ bool FigureExporter::RenderPngPixels(
         if (ICpuSurfaceCanvas* cpu = vec->QueryCpuSurface()) {
             cpu->SetTarget(outAbgrPixels.data(), w, h, w);
             vec->Begin(w, h, 1.0f);
-            PaintExportScene(*vec, w, h, rawScene, states, focusedAxesId);
+            PaintExportScene(*vec, w, h, rawScene, states, focusedAxesId, bgMode);
             vec->End();
             return true;
         }
@@ -1025,7 +1036,7 @@ bool FigureExporter::RenderPngPixels(
 
     SoftwareExportCanvas sw(w, h);
     sw.Begin(w, h, 1.0f);
-    PaintExportScene(sw, w, h, rawScene, states, focusedAxesId);
+    PaintExportScene(sw, w, h, rawScene, states, focusedAxesId, bgMode);
     sw.End();
     outAbgrPixels = sw.TakePixels();
     return !outAbgrPixels.empty();
@@ -1037,11 +1048,12 @@ bool FigureExporter::SavePngToFile(
     keel::u32 widthPx,
     keel::u32 heightPx,
     keel::ArrayRef<AxesInteractiveState> states,
-    keel::i32 focusedAxesId
+    keel::i32 focusedAxesId,
+    ExportBackgroundMode bgMode
 ) {
     if (filePath.empty()) return false;
     keel::Array<keel::u32> pixels;
-    if (!RenderPngPixels(rawScene, widthPx, heightPx, pixels, states, focusedAxesId)) {
+    if (!RenderPngPixels(rawScene, widthPx, heightPx, pixels, states, focusedAxesId, bgMode)) {
         return false;
     }
     return SaveAbgrPixelsToPng(pixels.as_ref(), keel::max<keel::u32>(32u, widthPx), keel::max<keel::u32>(32u, heightPx), filePath);

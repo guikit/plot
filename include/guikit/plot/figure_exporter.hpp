@@ -16,7 +16,8 @@ public:
         keel::u32 widthPx = 1200u,
         keel::u32 heightPx = 800u,
         keel::ArrayRef<AxesInteractiveState> states = {},
-        keel::i32 focusedAxesId = -1
+        keel::i32 focusedAxesId = -1,
+        ExportBackgroundMode bgMode = ExportBackgroundMode::AsShown
     );
 
     /// Renders `rawScene` to SVG and writes it to `filePath`.
@@ -26,7 +27,8 @@ public:
         keel::u32 widthPx = 1200u,
         keel::u32 heightPx = 800u,
         keel::ArrayRef<AxesInteractiveState> states = {},
-        keel::i32 focusedAxesId = -1
+        keel::i32 focusedAxesId = -1,
+        ExportBackgroundMode bgMode = ExportBackgroundMode::AsShown
     );
 
     /// Rasterizes `rawScene` offscreen into `outAbgrPixels` (`widthPx * heightPx` ABGR8888) on any backend.
@@ -36,7 +38,8 @@ public:
         keel::u32 heightPx,
         keel::Array<keel::u32>& outAbgrPixels,
         keel::ArrayRef<AxesInteractiveState> states = {},
-        keel::i32 focusedAxesId = -1
+        keel::i32 focusedAxesId = -1,
+        ExportBackgroundMode bgMode = ExportBackgroundMode::AsShown
     );
 
     /// Rasterizes `rawScene` offscreen and writes a PNG image to `filePath` (works on OpenGL, CPU, and headless backends).
@@ -46,7 +49,8 @@ public:
         keel::u32 widthPx = 1400u,
         keel::u32 heightPx = 980u,
         keel::ArrayRef<AxesInteractiveState> states = {},
-        keel::i32 focusedAxesId = -1
+        keel::i32 focusedAxesId = -1,
+        ExportBackgroundMode bgMode = ExportBackgroundMode::AsShown
     );
 
     /// Encodes `ABGR8888` pixels (from `ICanvas::CaptureRegion`) as a PNG file.

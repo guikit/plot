@@ -94,6 +94,11 @@ void DrawDataTipCallout(
     h.add_int(fig.figNodeId);
     h.add_int(fig.sceneGeneration);
     h.add_int(focusedAxesId);
+    h.add_int(fig.superTitleVisible ? 1 : 0);
+    h.add_int(keel::to_underlying(fig.canvasTheme));
+    h.add_int(keel::to_underlying(fig.seriesPalette));
+    h.add_int(fig.hasCustomSeriesPalette ? 1 : 0);
+    h.add_int(fig.bgColor.r); h.add_int(fig.bgColor.g); h.add_int(fig.bgColor.b);
     h.add_int(keel::round_i64(bounds.w));
     h.add_int(keel::round_i64(bounds.h));
     h.add_int(keel::round_i64(keel::as<keel::f64>(scale) * 100.0));
@@ -107,13 +112,34 @@ void DrawDataTipCallout(
         h.add_int(ax.yGrid ? 1 : 0);
         h.add_int(ax.zGrid ? 1 : 0);
         h.add_int(ax.gridMinor ? 1 : 0);
+        h.add_int(ax.xMinorGrid ? 1 : 0);
+        h.add_int(ax.yMinorGrid ? 1 : 0);
+        h.add_int(ax.zMinorGrid ? 1 : 0);
+        h.add_int(keel::to_underlying(ax.gridLineStyle));
+        h.add_int(keel::round_i64(keel::as<keel::f64>(ax.gridAlpha) * 1000.0));
+        h.add_int(keel::to_underlying(ax.aspectPreset));
+        h.add_int(ax.tightLimits ? 1 : 0);
+        h.add_int(ax.titleVisible ? 1 : 0);
+        h.add_int(ax.xLabelVisible ? 1 : 0);
+        h.add_int(ax.yLabelVisible ? 1 : 0);
+        h.add_int(ax.y2LabelVisible ? 1 : 0);
+        h.add_int(ax.zLabelVisible ? 1 : 0);
+        h.add_int(ax.cellLabelVisible ? 1 : 0);
+        h.add_int(ax.colormapReversed ? 1 : 0);
         h.add_int(ax.legendVisible ? 1 : 0);
+        h.add_int(ax.legendBoxOn ? 1 : 0);
+        h.add_bytes(ax.legendLocation.data(), ax.legendLocation.size());
         h.add_int(ax.colorbarVisible ? 1 : 0);
+        h.add_bytes(ax.colorbarLocation.data(), ax.colorbarLocation.size());
+        h.add_int(ax.thetaClockwise ? 1 : 0);
+        h.add_bytes(ax.thetaZeroLoc.data(), ax.thetaZeroLoc.size());
         h.add_int(ax.xReverse ? 1 : 0);
         h.add_int(ax.yReverse ? 1 : 0);
         h.add_int(ax.zReverse ? 1 : 0);
         h.add_int(ax.xLog ? 1 : 0);
         h.add_int(ax.yLog ? 1 : 0);
+        h.add_int(ax.y2Log ? 1 : 0);
+        h.add_int(ax.zLog ? 1 : 0);
         h.add_int(ax.hasDataAspect ? 1 : 0);
         if (ax.hasDataAspect) {
             h.add_bytes(&ax.darX, sizeof(keel::f64));
@@ -146,6 +172,10 @@ void DrawDataTipCallout(
             h.add_int(keel::round_i64(keel::as<keel::f64>(sd.faceAlpha) * 1000.0));
             h.add_int(keel::to_underlying(sd.edgeMode));
             h.add_int(sd.edgeColor.r); h.add_int(sd.edgeColor.g); h.add_int(sd.edgeColor.b);
+            h.add_int(keel::to_underlying(sd.markerFaceMode));
+            h.add_int(sd.markerFaceColor.r); h.add_int(sd.markerFaceColor.g); h.add_int(sd.markerFaceColor.b);
+            h.add_int(keel::to_underlying(sd.markerEdgeMode));
+            h.add_int(sd.markerEdgeColor.r); h.add_int(sd.markerEdgeColor.g); h.add_int(sd.markerEdgeColor.b);
             h.add_int(sd.x.size());
             h.add_int(sd.y.size());
             h.add_int(sd.cdata.size());
@@ -443,18 +473,18 @@ bool FigureCanvas::ExportToFile(
     const keel::i32 exportFocusId = isFocusedSubplot ? reqFocusId : -1;
     const bool allowHostWholeFigureExport = !isFocusedSubplot || (fmt != ExportFormat::Png && fmt != ExportFormat::Svg);
     if (host != nullptr && allowHostWholeFigureExport &&
-        host->ExportFigureToFile(rawScene.figNodeId, fmt, filePath, widthPx, heightPx)) {
+        host->ExportFigureToFile(rawScene.figNodeId, fmt, filePath, widthPx, heightPx, m_exportBgMode)) {
         return true;
     }
     if (fmt == ExportFormat::Svg) {
-        const bool ok = FigureExporter::SaveSvgToFile(rawScene, filePath, widthPx, heightPx, m_axesStates.as_ref(), exportFocusId);
+        const bool ok = FigureExporter::SaveSvgToFile(rawScene, filePath, widthPx, heightPx, m_axesStates.as_ref(), exportFocusId, m_exportBgMode);
         m_statusBanner = ok
             ? keel::format("Exported SVG '{}'", filePath)
             : keel::format("SVG export failed: '{}'", filePath);
         return ok;
     }
     if (fmt == ExportFormat::Png) {
-        if (FigureExporter::SavePngToFile(rawScene, filePath, widthPx, heightPx, m_axesStates.as_ref(), exportFocusId)) {
+        if (FigureExporter::SavePngToFile(rawScene, filePath, widthPx, heightPx, m_axesStates.as_ref(), exportFocusId, m_exportBgMode)) {
             m_statusBanner = keel::format("Exported PNG '{}' ({}x{})", filePath, widthPx, heightPx);
             return true;
         }
@@ -551,6 +581,7 @@ FigureCanvasResponse FigureCanvas::Render(
         m_hoveredSubplotId = -1;
         m_dragMoved = false;
         m_activeAxesId = rawScene.currentAxesId;
+        m_hasLastIdeDark = false;
         m_baseCache.Invalidate();
     } else {
         for (keel::usize i = 0u; i < rawScene.axes.size(); ++i) {
@@ -566,7 +597,26 @@ FigureCanvasResponse FigureCanvas::Render(
 
     m_frameArena.reset();
     const keel::u32 approxW = keel::max<keel::u32>(200u, keel::as<keel::u32>(m_lastCanvasBounds.w > 10.0f ? m_lastCanvasBounds.w : 800.0f));
-    const FigureSceneView scene = SceneFinalizer::FinalizeFigure(rawScene, m_frameArena, approxW, true, m_axesStates.as_ref());
+    const bool curIdeDark = ui.GetTheme().palette.background.IsDarkSurface();
+    if (rawScene.ok && rawScene.canvasTheme == FigureCanvasTheme::FollowIde && opts.host != nullptr) {
+        const Color expectedBg = curIdeDark ? Color(20u, 24u, 32u, 255u) : Color(255u, 255u, 255u, 255u);
+        const bool hostBgMismatch = (rawScene.bgColor.r != expectedBg.r ||
+                                     rawScene.bgColor.g != expectedBg.g ||
+                                     rawScene.bgColor.b != expectedBg.b);
+        if ((!m_hasLastIdeDark || m_lastIdeDark != curIdeDark) && hostBgMismatch) {
+            FigureStylePatch syncPatch;
+            syncPatch.op = FigurePatchOp::SetCanvasTheme;
+            syncPatch.u8Param = keel::to_underlying(FigureCanvasTheme::FollowIde);
+            syncPatch.ideIsDark = curIdeDark;
+            opts.host->ApplyStylePatch(rawScene.figNodeId, kAllAxesScope, syncPatch);
+            m_baseCache.Invalidate();
+        }
+    }
+    m_hasLastIdeDark = true;
+    m_lastIdeDark = curIdeDark;
+    FigureSceneView effRaw = rawScene;
+    effRaw.bgColor = ResolveEffectiveFigureBg(rawScene, curIdeDark);
+    const FigureSceneView scene = SceneFinalizer::FinalizeFigure(effRaw, m_frameArena, approxW, true, m_axesStates.as_ref());
     m_frameScene = scene;
 
     SyncStatesFromScene(scene);
@@ -620,19 +670,36 @@ FigureCanvasResponse FigureCanvas::Render(
         m_activeAxesId = effectiveFocusedId;
     }
     const AxesSceneView* activeAx = FindAxes(scene, m_activeAxesId);
+    if (activeAx == nullptr && !scene.axes.empty()) {
+        activeAx = &scene.axes[0u];
+        m_activeAxesId = activeAx->nodeId;
+    }
     const AxesInteractiveState* activeSt = (activeAx != nullptr) ? FindAxesState(activeAx->nodeId) : nullptr;
     const bool hasFocusSubplotCb = opts.onFocusSubplot ? true : false;
+    const bool isMultiSubplotOverview = (scene.axes.size() > 1u) && !curSubplotFocused;
+    const keel::i32 patchTargetAxesId = isMultiSubplotOverview ? kAllAxesScope : m_activeAxesId;
+
+    bool anyAxes3D = false;
+    for (keel::usize i = 0u; i < scene.axes.size(); ++i) {
+        if (scene.axes[i].is3D || scene.axes[i].has3DContent) {
+            anyAxes3D = true;
+            break;
+        }
+    }
 
     if (opts.showToolbar) {
         FigureToolbarOptions tOpts;
         tOpts.hostConnected = opts.hostConnected;
         tOpts.hasActiveFigure = (scene.figNodeId >= 0 || !scene.axes.empty());
+        tOpts.scene = &scene;
         tOpts.activeAxes = activeAx;
+        tOpts.anyAxes3D = anyAxes3D;
         tOpts.activeTool = m_tool;
+        tOpts.exportBgMode = m_exportBgMode;
         tOpts.canBack = (activeSt != nullptr) && activeSt->CanUndo();
         tOpts.canForward = (activeSt != nullptr) && activeSt->CanRedo();
         tOpts.isSubplotFocused = curSubplotFocused;
-        tOpts.isMultiSubplotOverview = (scene.axes.size() > 1u) && !curSubplotFocused && hasFocusSubplotCb;
+        tOpts.isMultiSubplotOverview = isMultiSubplotOverview;
         tOpts.showNewFigureButton = opts.showNewFigureButton;
         tOpts.showClearButton = opts.showClearButton;
         tOpts.showPopoutButton = opts.showPopoutButton;
@@ -647,6 +714,7 @@ FigureCanvasResponse FigureCanvas::Render(
         tCb.onHistoryForward = [&]() { ApplyHistoryStep(scene, true, opts.host); };
         tCb.onShowAllSubplots = [&]() { if (opts.onShowAllSubplots) opts.onShowAllSubplots(); };
         tCb.onPopout = [&]() { if (opts.onPopout) opts.onPopout(); };
+        tCb.onSetExportBgMode = [&](ExportBackgroundMode mode) { m_exportBgMode = mode; };
         tCb.onNewFigure = [&]() {
             if (opts.onNewFigure) opts.onNewFigure();
             else if (opts.host != nullptr) opts.host->CreateFigure();
@@ -654,6 +722,63 @@ FigureCanvasResponse FigureCanvas::Render(
         tCb.onClearFigure = [&]() {
             if (opts.onClearFigure) opts.onClearFigure();
             else if (opts.host != nullptr) opts.host->ClearFigure(scene.figNodeId);
+        };
+        tCb.onApplyStylePatch = [&](const FigureStylePatch& rawPatch) {
+            FigureStylePatch patch = rawPatch.clone();
+            patch.ideIsDark = ui.GetTheme().palette.background.IsDarkSurface();
+
+            const bool clearsLimits =
+                (patch.op == FigurePatchOp::ResetCategory) ||
+                (patch.op == FigurePatchOp::FitAxes) ||
+                (patch.op == FigurePatchOp::SetAspectPreset) ||
+                (patch.op == FigurePatchOp::SetAxisLog) ||
+                (patch.op == FigurePatchOp::SetAxisReverse);
+            const bool clearsView =
+                (patch.op == FigurePatchOp::ResetCategory &&
+                 (keel::from_underlying<StyleResetCategory>(patch.u8Param) == StyleResetCategory::All ||
+                  keel::from_underlying<StyleResetCategory>(patch.u8Param) == StyleResetCategory::View)) ||
+                (patch.op == FigurePatchOp::SetView3D);
+
+            if (clearsLimits || clearsView) {
+                for (keel::usize i = 0u; i < m_axesStates.size(); ++i) {
+                    if (patchTargetAxesId >= 0 && m_axesStates[i].axesNodeId != patchTargetAxesId) continue;
+                    if (clearsLimits) m_axesStates[i].hasLocalLimits = false;
+                    if (clearsView) m_axesStates[i].hasLocalView = false;
+                    m_axesStates[i].history.clear();
+                    m_axesStates[i].historyPos = 0u;
+                }
+            }
+
+            if (opts.host != nullptr) {
+                opts.host->ApplyStylePatch(scene.figNodeId, patchTargetAxesId, patch);
+            } else if (activeAx != nullptr) {
+                if (AxesInteractiveState* st = FindOrCreateAxesState(*activeAx)) {
+                    if (patch.op == FigurePatchOp::SetGridMajor) {
+                        st->hasGridOverride = true;
+                        st->overrideMajorGrid = patch.boolParam;
+                    } else if (patch.op == FigurePatchOp::SetGridMinor) {
+                        st->hasGridOverride = true;
+                        st->overrideMinorGrid = patch.boolParam;
+                    } else if (patch.op == FigurePatchOp::SetLegendVisible) {
+                        st->hasLegendOverride = true;
+                        st->overrideLegendVisible = patch.boolParam;
+                    } else if (patch.op == FigurePatchOp::SetColorbarVisible) {
+                        st->hasColorbarOverride = true;
+                        st->overrideColorbarVisible = patch.boolParam;
+                    } else if (patch.op == FigurePatchOp::SetColormap) {
+                        st->colormapOverride = patch.strParam.clone();
+                    } else if (patch.op == FigurePatchOp::ResetCategory) {
+                        st->hasGridOverride = false;
+                        st->hasLegendOverride = false;
+                        st->hasColorbarOverride = false;
+                        st->colormapOverride.clear();
+                        st->hasLocalLimits = false;
+                        st->hasLocalView = false;
+                    }
+                }
+            }
+            m_baseCache.Invalidate();
+            ui.RequestRepaint(2);
         };
         tCb.onSetGrid = [&](bool maj, bool minOn) {
             if (opts.host != nullptr) {
@@ -710,7 +835,7 @@ FigureCanvasResponse FigureCanvas::Render(
             ui.RequestRepaint(2);
         };
         tCb.onExport = [&](ExportFormat fmt) {
-            TriggerExportDialog(ui, rawScene, fmt, opts.host, opts.defaultExportDir);
+            TriggerExportDialog(ui, effRaw, fmt, opts.host, opts.defaultExportDir);
         };
 
         FigureToolbar::Render(ui, tOpts, tCb);
@@ -721,6 +846,15 @@ FigureCanvasResponse FigureCanvas::Render(
     m_frameActiveAccent = activeAccent;
     m_frameTheme = ui.GetTheme();
 
+    const keel::f32 curScale = (ui.GetCanvas() != nullptr) ? ui.GetCanvas()->GetScale() : 1.0f;
+    keel::Fnv1aHasher dmgH;
+    dmgH.state = ComputeSceneCacheHash(scene, m_axesStates.as_ref(), m_lastCanvasBounds, effectiveFocusedId, curScale);
+    dmgH.add_int(m_hoveredSubplotId);
+    dmgH.add_int(m_pinnedTips.size());
+    dmgH.add_int(m_hasHoverTip ? 1 : 0);
+    dmgH.add_int(keel::to_underlying(m_dragMode));
+    const keel::u64 widgetDamageHash = dmgH.state;
+
     FigureCanvas* self = this;
     const Response cres = CanvasWidget(
         ui,
@@ -728,6 +862,7 @@ FigureCanvasResponse FigureCanvas::Render(
             .intrinsicSize = {320.0f, 240.0f},
             .focusable = true,
             .clip = true,
+            .contentHash = widgetDamageHash,
             .width = opts.width,
             .height = opts.height,
         },

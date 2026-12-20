@@ -134,10 +134,14 @@ void InMemoryFigureHost::SetAxesGrid(keel::i32 figId, keel::i32 axesId, bool maj
     if (doc == nullptr) return;
     AxesDocument* ax = doc->FindAxes(axesId);
     if (ax == nullptr) return;
+    ax->CaptureBaselineIfNeeded();
     ax->xGrid = majorOn;
     ax->yGrid = majorOn;
     ax->zGrid = majorOn;
     ax->gridMinor = minorOn;
+    ax->xMinorGrid = minorOn;
+    ax->yMinorGrid = minorOn;
+    ax->zMinorGrid = minorOn;
     doc->TouchGeneration();
     ++m_sceneGen;
 }
@@ -147,6 +151,7 @@ void InMemoryFigureHost::ToggleAxesLegend(keel::i32 figId, keel::i32 axesId) {
     if (doc == nullptr) return;
     AxesDocument* ax = doc->FindAxes(axesId);
     if (ax == nullptr) return;
+    ax->CaptureBaselineIfNeeded();
     ax->legendVisible = !ax->legendVisible;
     doc->TouchGeneration();
     ++m_sceneGen;
@@ -157,6 +162,7 @@ void InMemoryFigureHost::ToggleAxesColorbar(keel::i32 figId, keel::i32 axesId) {
     if (doc == nullptr) return;
     AxesDocument* ax = doc->FindAxes(axesId);
     if (ax == nullptr) return;
+    ax->CaptureBaselineIfNeeded();
     ax->colorbarVisible = !ax->colorbarVisible;
     doc->TouchGeneration();
     ++m_sceneGen;
@@ -182,14 +188,23 @@ void InMemoryFigureHost::SetFigureColormap(keel::i32 figId, keel::i32 axesId, ke
     if (doc == nullptr) return;
     if (axesId >= 0) {
         if (AxesDocument* ax = doc->FindAxes(axesId)) {
+            ax->CaptureBaselineIfNeeded();
             ax->colormapName = keel::String::from(cmapName);
         }
     } else {
         for (keel::usize i = 0u; i < doc->axes.size(); ++i) {
+            doc->axes[i].CaptureBaselineIfNeeded();
             doc->axes[i].colormapName = keel::String::from(cmapName);
         }
     }
     doc->TouchGeneration();
+    ++m_sceneGen;
+}
+
+void InMemoryFigureHost::ApplyStylePatch(keel::i32 figId, keel::i32 targetAxesId, const FigureStylePatch& patch) {
+    FigureDocument* doc = FindFigure(figId);
+    if (doc == nullptr) return;
+    doc->ApplyStylePatch(targetAxesId, patch);
     ++m_sceneGen;
 }
 

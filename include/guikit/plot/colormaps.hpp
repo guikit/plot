@@ -7,6 +7,29 @@
 
 namespace guikit::plot {
 
+/// Semantic grouping for built-in scientific colormaps inside toolbar selectors.
+enum class ColormapCategory : keel::u8 {
+    Perceptual = 0u,
+    Sequential = 1u,
+    DivergingCyclic = 2u,
+};
+
+/// Metadata describing a built-in scientific colormap entry.
+struct ColormapDescriptor {
+    keel::StringRef id{};
+    keel::StringRef label{};
+    ColormapCategory category = ColormapCategory::Perceptual;
+};
+
+/// Built-in categorical series color cycles (`ColorOrder` presets).
+enum class SeriesPalette : keel::u8 {
+    Classic = 0u,
+    Modern = 1u,
+    OkabeIto = 2u,
+    HighContrast = 3u,
+    Monochrome = 4u,
+};
+
 /// Returns a static 256-entry scientific colormap LUT by name (case-insensitive, zero allocation).
 /// Falls back to `"parula"` for unknown or empty names.
 [[nodiscard]] keel::ArrayRef<Color> ResolveNamedColormapLut(keel::StringRef name) noexcept;
@@ -16,6 +39,15 @@ namespace guikit::plot {
 
 /// Returns the list of built-in scientific colormap names in display order.
 [[nodiscard]] keel::ArrayRef<keel::StringRef> ListBuiltinColormapNames() noexcept;
+
+/// Returns categorized descriptors for all 20 built-in scientific colormaps.
+[[nodiscard]] keel::ArrayRef<ColormapDescriptor> ListBuiltinColormaps() noexcept;
+
+/// Returns the 7-color series cycle for `pal`, adapted for dark or light canvas surfaces when needed.
+[[nodiscard]] keel::ArrayRef<Color> SeriesPaletteColors(SeriesPalette pal, bool darkSurface = false) noexcept;
+
+/// Returns the human-readable UI label for a `SeriesPalette` preset.
+[[nodiscard]] keel::StringRef SeriesPaletteLabel(SeriesPalette pal) noexcept;
 
 /// Returns the default 7-color scientific series cycle color at `index` (MATLAB default order).
 [[nodiscard]] constexpr Color DefaultSeriesColor(keel::usize index) noexcept {

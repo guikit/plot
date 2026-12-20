@@ -35,6 +35,7 @@ public:
     void ToggleAxesColorbar(keel::i32 figId, keel::i32 axesId) override;
     void ToggleSeriesVisible(keel::i32 figId, keel::i32 axesId, keel::i32 seriesId) override;
     void SetFigureColormap(keel::i32 figId, keel::i32 axesId, keel::StringRef cmapName) override;
+    void ApplyStylePatch(keel::i32 figId, keel::i32 targetAxesId, const FigureStylePatch& patch) override;
     void SetActiveFigure(keel::i32 figId) override;
     void CreateFigure() override;
     void ClearFigure(keel::i32 figId) override;

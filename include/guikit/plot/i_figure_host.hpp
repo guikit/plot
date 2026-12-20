@@ -88,6 +88,12 @@ public:
         keel::unused(figId, axesId, cmapName);
     }
 
+    /// Unified declarative style/configuration patch (preferred path for `FigureToolbar`).
+    /// Pass `targetAxesId == kAllAxesScope` (`-1`) to apply to all compatible axes in `figId`.
+    virtual void ApplyStylePatch(keel::i32 figId, keel::i32 targetAxesId, const FigureStylePatch& patch) {
+        keel::unused(figId, targetAxesId, patch);
+    }
+
     virtual void SetActiveFigure(keel::i32 figId) {
         keel::unused(figId);
     }
@@ -110,9 +116,10 @@ public:
         ExportFormat fmt,
         keel::StringRef filePath,
         keel::u32 widthPx,
-        keel::u32 heightPx
+        keel::u32 heightPx,
+        ExportBackgroundMode bgMode = ExportBackgroundMode::AsShown
     ) {
-        keel::unused(figId, fmt, filePath, widthPx, heightPx);
+        keel::unused(figId, fmt, filePath, widthPx, heightPx, bgMode);
         return false;
     }
 

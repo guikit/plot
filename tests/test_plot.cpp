@@ -1723,6 +1723,353 @@ void TestFiguresExplorerAsyncInitialTargetFigure() {
     Check(drv.Exists("No open figures"), "FiguresExplorer shows No open figures once authoritative list is empty");
 }
 
+void TestStylePatchBaselineToolbarAndPaperWhiteExport() {
+    using namespace guikit::plot;
+    InMemoryFigureHost host;
+    auto& fig = host.AddFigure("PatchTest");
+    auto& ax1 = fig.AddSubplot(1, 2, 1, "Left Plot");
+    ax1.xLabel = keel::String::from("Time");
+    ax1.yLabel = keel::String::from("Amp");
+    keel::f64 xs[3] = {1.0, 2.0, 3.0};
+    keel::f64 y1[3] = {1.0, 4.0, 9.0};
+    keel::f64 y2[3] = {2.0, 3.0, 5.0};
+    auto& lnAuto = ax1.AddLine("Auto", keel::ArrayRef<keel::f64>(xs, 3u), keel::ArrayRef<keel::f64>(y1, 3u));
+    lnAuto.faceMode = ColorMode::Auto;
+    auto& lnFixed = ax1.AddLine("Fixed", keel::ArrayRef<keel::f64>(xs, 3u), keel::ArrayRef<keel::f64>(y2, 3u));
+    lnFixed.faceMode = ColorMode::Fixed;
+    lnFixed.color = guikit::Color(255u, 0u, 0u, 255u);
+    ax1.legendVisible = true;
+
+    auto& ax2 = fig.AddSubplot(1, 2, 2, "Right 3D");
+    ax2.is3D = true;
+    ax2.has3DContent = true;
+    ax2.colormapName = keel::String::from("parula");
+    ax2.AddLine("Line3D", keel::ArrayRef<keel::f64>(xs, 3u), keel::ArrayRef<keel::f64>(y1, 3u));
+
+    const keel::i32 fid = fig.figNodeId;
+    const keel::i32 ax1Id = ax1.nodeId;
+    const keel::i32 ax2Id = ax2.nodeId;
+
+    // Multi-subplot grid patch with kAllAxesScope
+    FigureStylePatch gp;
+    gp.op = FigurePatchOp::SetGridMajor;
+    gp.axisMask = kAxisMaskX | kAxisMaskY;
+    gp.boolParam = true;
+    host.ApplyStylePatch(fid, kAllAxesScope, gp);
+    gp.op = FigurePatchOp::SetGridMinor;
+    gp.axisMask = kAxisMaskX;
+    gp.boolParam = true;
+    host.ApplyStylePatch(fid, kAllAxesScope, gp);
+    gp.op = FigurePatchOp::SetGridStyle;
+    gp.u8Param = keel::to_underlying(LineStyle::Dashed);
+    host.ApplyStylePatch(fid, kAllAxesScope, gp);
+    gp.op = FigurePatchOp::SetGridAlpha;
+    gp.f64A = 0.32;
+    host.ApplyStylePatch(fid, kAllAxesScope, gp);
+
+    // Axes & Decoration patches (scoped to ax1)
+    FigureStylePatch ap;
+    ap.op = FigurePatchOp::SetAxisReverse;
+    ap.axisMask = kAxisMaskY;
+    ap.boolParam = true;
+    host.ApplyStylePatch(fid, ax1Id, ap);
+    ap.op = FigurePatchOp::SetAspectPreset;
+    ap.u8Param = keel::to_underlying(AxesAspectPreset::Square);
+    host.ApplyStylePatch(fid, ax1Id, ap);
+    ap.op = FigurePatchOp::SetLabelVisible;
+    ap.u8Param = keel::to_underlying(PlotLabelSlot::Title);
+    ap.boolParam = false;
+    host.ApplyStylePatch(fid, ax1Id, ap);
+    ap.op = FigurePatchOp::SetLegendLocation;
+    ap.strParam = keel::String::from("best");
+    host.ApplyStylePatch(fid, ax1Id, ap);
+
+    // Theme + SeriesPalette (recolors Auto, preserves Fixed red, updates legend swatch)
+    FigureStylePatch tp;
+    tp.op = FigurePatchOp::SetCanvasTheme;
+    tp.u8Param = keel::to_underlying(FigureCanvasTheme::DarkCanvas);
+    host.ApplyStylePatch(fid, kAllAxesScope, tp);
+    tp.op = FigurePatchOp::SetSeriesPalette;
+    tp.u8Param = keel::to_underlying(SeriesPalette::OkabeIto);
+    host.ApplyStylePatch(fid, kAllAxesScope, tp);
+
+    // Colormap + Invert on ax2
+    FigureStylePatch cp;
+    cp.op = FigurePatchOp::SetColormap;
+    cp.strParam = keel::String::from("coolwarm");
+    host.ApplyStylePatch(fid, ax2Id, cp);
+    cp.op = FigurePatchOp::SetColormapReversed;
+    cp.boolParam = true;
+    host.ApplyStylePatch(fid, ax2Id, cp);
+
+    {
+        keel::Arena arena(128u * 1024u);
+        FigureSceneView raw;
+        Check(host.TryGetFigureScene(fid, 0u, arena, raw), "TryGetFigureScene succeeds after style patches");
+        Check(raw.canvasTheme == FigureCanvasTheme::DarkCanvas, "CanvasTheme updated to DarkCanvas");
+        Check(raw.seriesPalette == SeriesPalette::OkabeIto, "SeriesPalette updated to OkabeIto");
+        Check(raw.axes[0u].xGrid && raw.axes[0u].yGrid && raw.axes[0u].xMinorGrid && !raw.axes[0u].yMinorGrid,
+              "Per-axis major/minor grid applied to subplot 1");
+        Check(raw.axes[1u].xGrid && raw.axes[1u].yGrid && raw.axes[1u].xMinorGrid,
+              "kAllAxesScope grid patch applied to subplot 2");
+        Check(raw.axes[0u].gridLineStyle == LineStyle::Dashed, "GridLineStyle set to Dashed");
+        Check(keel::abs(raw.axes[0u].gridAlpha - 0.32f) < 1e-4f, "GridAlpha set to 0.32");
+        Check(raw.axes[0u].yReverse && raw.axes[0u].aspectPreset == AxesAspectPreset::Square,
+              "Axes reverse & aspect preset applied only to subplot 1");
+        Check(!raw.axes[1u].yReverse && raw.axes[1u].aspectPreset == AxesAspectPreset::Auto,
+              "Single-axes patch did not affect subplot 2");
+        Check(!raw.axes[0u].titleVisible && raw.axes[0u].title == "Left Plot",
+              "SetLabelVisible hides title non-destructively");
+        Check(raw.axes[0u].legendLocation == "best", "Legend location set to best");
+        Check(raw.axes[1u].colormapName == "coolwarm" && raw.axes[1u].colormapReversed,
+              "Colormap coolwarm + reversed applied to subplot 2");
+
+        const FigureSceneView fin = SceneFinalizer::FinalizeFigure(raw, arena, 640u, false, {});
+        Check(fin.axes[0u].series[0u].color.r == 0u &&
+                  fin.axes[0u].series[0u].color.g == 114u &&
+                  fin.axes[0u].series[0u].color.b == 178u,
+              "Okabe-Ito palette recolors first series");
+        Check(fin.axes[0u].series[1u].color.r == 230u &&
+                  fin.axes[0u].series[1u].color.g == 159u &&
+                  fin.axes[0u].series[1u].color.b == 0u,
+              "Okabe-Ito palette recolors second explicit-color series");
+        Check(!fin.axes[0u].legendEntries.empty() &&
+                  fin.axes[0u].legendEntries[0u].color.r == 0u &&
+                  fin.axes[0u].legendEntries[0u].color.g == 114u &&
+                  fin.axes[0u].legendEntries[0u].color.b == 178u,
+              "Legend swatch updated to match Okabe-Ito series palette");
+        Check(ResolveGridMajorAlphaByte(0.15f) >= 80u && ResolveGridMinorAlphaByte(0.15f) >= 48u,
+              "Grid major/minor alpha values are crisp and clearly visible");
+
+        const keel::String darkSvg = FigureExporter::RenderSvg(raw, 480u, 320u, {}, -1, ExportBackgroundMode::AsShown);
+        const keel::String whiteSvg = FigureExporter::RenderSvg(raw, 480u, 320u, {}, -1, ExportBackgroundMode::PaperWhite);
+        Check(!darkSvg.as_ref().contains("fill=\"#ffffff\" width=\"480\""),
+              "AsShown SVG on DarkCanvas does not emit white canvas background");
+        Check(whiteSvg.as_ref().contains("#ffffff"),
+              "PaperWhite SVG export overrides DarkCanvas to white background");
+    }
+
+    // Reset Grid only -> Theme & Decoration stay patched
+    FigureStylePatch rst;
+    rst.op = FigurePatchOp::ResetCategory;
+    rst.u8Param = keel::to_underlying(StyleResetCategory::Grid);
+    host.ApplyStylePatch(fid, kAllAxesScope, rst);
+    {
+        keel::Arena arena(64u * 1024u);
+        FigureSceneView raw;
+        Check(host.TryGetFigureScene(fid, 0u, arena, raw), "Scene available after Grid reset");
+        Check(!raw.axes[0u].xGrid && !raw.axes[0u].xMinorGrid && raw.axes[0u].gridLineStyle == LineStyle::Solid,
+              "ResetCategory(Grid) restores baseline grid state");
+        Check(raw.canvasTheme == FigureCanvasTheme::DarkCanvas && !raw.axes[0u].titleVisible,
+              "ResetCategory(Grid) does not reset Theme or Decoration");
+    }
+
+    // Reset All -> restores everything to script baseline
+    rst.u8Param = keel::to_underlying(StyleResetCategory::All);
+    host.ApplyStylePatch(fid, kAllAxesScope, rst);
+    {
+        keel::Arena arena(64u * 1024u);
+        FigureSceneView raw;
+        Check(host.TryGetFigureScene(fid, 0u, arena, raw), "Scene available after All reset");
+        Check(raw.canvasTheme == FigureCanvasTheme::Default && raw.seriesPalette == SeriesPalette::Classic,
+              "ResetCategory(All) restores Theme & SeriesPalette");
+        Check(raw.axes[0u].titleVisible && !raw.axes[0u].yReverse && raw.axes[0u].aspectPreset == AxesAspectPreset::Auto,
+              "ResetCategory(All) restores Axes & Decoration");
+        Check(raw.axes[1u].colormapName == "parula" && !raw.axes[1u].colormapReversed,
+              "ResetCategory(All) restores Colormap & Invert");
+        const FigureSceneView finReset = SceneFinalizer::FinalizeFigure(raw, arena, 640u, false, {});
+        Check(finReset.axes[0u].series[1u].color.r == 255u &&
+                  finReset.axes[0u].series[1u].color.g == 0u &&
+                  finReset.axes[0u].series[1u].color.b == 0u,
+              "ResetCategory(All) restores explicit Fixed red script color");
+    }
+
+    // Headless FigureToolbar rendering across 2D, 3D, and Polar scenes
+    {
+        auto renderToolbarCase = [&](bool is3D, bool isPolar, keel::StringRef label) {
+            FigureDocument tDoc;
+            auto& tAx = tDoc.AddAxes("ToolbarCase");
+            tAx.is3D = is3D;
+            tAx.has3DContent = is3D;
+            tAx.polar = isPolar;
+            tAx.AddLine("S", keel::ArrayRef<keel::f64>(xs, 3u), keel::ArrayRef<keel::f64>(y1, 3u));
+            keel::Arena tArena(64u * 1024u);
+            const FigureSceneView tv = tDoc.BuildView(tArena);
+            FigureToolbarOptions opts{};
+            opts.scene = &tv;
+            opts.activeAxes = &tv.axes[0u];
+            opts.anyAxes3D = is3D;
+            opts.activeTool = PlotTool::Pan;
+            opts.isSubplotFocused = true;
+            opts.exportBgMode = ExportBackgroundMode::AsShown;
+            opts.showVectorPrintExport = true;
+            FigureToolbarCallbacks cbs{};
+            guikit::TestDriver drv({960.0f, 120.0f});
+            drv.Mount([&](guikit::Context& ui) {
+                FigureToolbar::Render(ui, opts, cbs);
+            });
+            drv.Settle(2u);
+            Check(drv.Exists("Grid") && drv.Exists("Theme") && drv.Exists("Colormap") && drv.Exists("Export"),
+                  label);
+            Check(!drv.Exists("All Subplots"),
+                  "FigureToolbar omits redundant All Subplots badge when subplot is focused");
+            Check(drv.Exists("View") == is3D,
+                  is3D ? "3D toolbar shows View button" : "2D/Polar toolbar hides View button");
+        };
+        renderToolbarCase(false, false, "2D Cartesian toolbar renders Grid/Theme/Colormap/Export");
+        renderToolbarCase(true, false, "3D Cartesian toolbar renders Grid/Theme/Colormap/Export");
+        renderToolbarCase(false, true, "Polar toolbar renders Grid/Theme/Colormap/Export");
+    }
+
+    // 7. Short "Fit" label never collapses to icon-only on normal toolbar widths
+    {
+        FigureDocument doc;
+        auto& ax = doc.AddAxes("FitCheck");
+        keel::f64 fitXs[2] = {0.0, 1.0};
+        keel::f64 fitYs[2] = {0.0, 1.0};
+        ax.AddLine("s", keel::ArrayRef<keel::f64>(fitXs, 2u), keel::ArrayRef<keel::f64>(fitYs, 2u));
+        keel::Arena arena(32u * 1024u);
+        const FigureSceneView view = doc.BuildView(arena);
+        FigureToolbarOptions opts{};
+        opts.scene = &view;
+        opts.activeAxes = &view.axes[0u];
+        opts.activeTool = PlotTool::Pan;
+        FigureToolbarCallbacks cbs{};
+        guikit::TestDriver drv({960.0f, 120.0f});
+        drv.Mount([&](guikit::Context& ui) {
+            FigureToolbar::Render(ui, opts, cbs);
+        });
+        drv.Settle(2u);
+        Check(drv.Exists("Fit"), "FigureToolbar renders Fit button label");
+        const guikit::Rect fitBounds = drv.GetBounds("Fit");
+        Check(fitBounds.w >= 10.0f && fitBounds.h >= 8.0f, "Fit button text renders with non-collapsed bounds");
+    }
+
+    // 8. FigureExporter resolves DarkCanvas background on AsShown and overrides on PaperWhite
+    {
+        FigureDocument doc;
+        doc.canvasTheme = FigureCanvasTheme::DarkCanvas;
+        auto& ax = doc.AddAxes("Dark Export");
+        keel::f64 dXs[3] = {0.0, 1.0, 2.0};
+        keel::f64 dYs[3] = {0.0, 2.0, 1.0};
+        ax.AddLine("S", keel::ArrayRef<keel::f64>(dXs, 3u), keel::ArrayRef<keel::f64>(dYs, 3u));
+        keel::Arena arena(64u * 1024u);
+        const FigureSceneView raw = doc.BuildView(arena);
+        const keel::String svgDark = FigureExporter::RenderSvg(raw, 480u, 320u, {}, -1, ExportBackgroundMode::AsShown);
+        const keel::String svgWhite = FigureExporter::RenderSvg(raw, 480u, 320u, {}, -1, ExportBackgroundMode::PaperWhite);
+        Check(svgDark.as_ref().contains("#141820"), "FigureExporter AsShown resolves DarkCanvas to #141820");
+        Check(svgWhite.as_ref().contains("#ffffff"), "FigureExporter PaperWhite overrides DarkCanvas to #ffffff");
+    }
+
+    // 9. FigureDocument FitCLim sets explicit tight range (climAuto=false); SetCLimAuto restores climAuto=true
+    {
+        FigureDocument doc;
+        auto& ax = doc.AddAxes("CLim Fit");
+        SeriesDocument img;
+        img.kind = ChartKind::ImageIndexed;
+        img.imageRows = 2u;
+        img.imageCols = 2u;
+        img.cMin = 0.0;
+        img.cMax = 255.0;
+        img.cdata.push_back(40.0);
+        img.cdata.push_back(90.0);
+        img.cdata.push_back(120.0);
+        img.cdata.push_back(180.0);
+        ax.series.push_back(keel::move(img));
+
+        FigureStylePatch fitP;
+        fitP.op = FigurePatchOp::FitCLim;
+        doc.ApplyStylePatch(ax.nodeId, fitP);
+        Check(!ax.climAuto && ax.hasExplicitCLim && keel::abs(ax.cLo - 40.0) < 1e-6 && keel::abs(ax.cHi - 180.0) < 1e-6,
+              "FigureDocument FitCLim tight-fits [40..180] and sets climAuto=false");
+
+        FigureStylePatch autoP;
+        autoP.op = FigurePatchOp::SetCLimAuto;
+        doc.ApplyStylePatch(ax.nodeId, autoP);
+        Check(ax.climAuto && !ax.hasExplicitCLim,
+              "FigureDocument SetCLimAuto restores climAuto=true");
+    }
+
+    // 10. Multi-subplot overview Grid popover treats mixed subplot X grids as indeterminate (click enables both)
+    {
+        FigureDocument doc;
+        auto& mpAx1 = doc.AddSubplot(1, 2, 1, "S1");
+        auto& mpAx2 = doc.AddSubplot(1, 2, 2, "S2");
+        mpAx1.xGrid = true;  mpAx1.yGrid = true;
+        mpAx2.xGrid = false; mpAx2.yGrid = true;
+        keel::Arena arena(64u * 1024u);
+        const FigureSceneView view = doc.BuildView(arena);
+
+        FigureToolbarOptions opts{};
+        opts.scene = &view;
+        opts.activeAxes = &view.axes[0u];
+        opts.isMultiSubplotOverview = true;
+        FigureStylePatch captured{};
+        bool gotPatch = false;
+        FigureToolbarCallbacks cbs{};
+        cbs.onApplyStylePatch = [&](const FigureStylePatch& p) {
+            captured = p.clone();
+            gotPatch = true;
+        };
+
+        guikit::TestDriver drv({960.0f, 480.0f});
+        drv.Mount([&](guikit::Context& ui) {
+            FigureToolbar::Render(ui, opts, cbs);
+        });
+        drv.Settle(2u);
+        Check(drv.Click("Grid"), "Opens Grid popover in multi-subplot overview");
+        drv.Settle(2u);
+        Check(drv.Exists("GRID") && drv.Exists("MAJ") && drv.Exists("All") && drv.Exists("X"),
+              "Grid popover opens in multi-subplot overview");
+        const guikit::Rect majHdr = drv.GetBounds("MAJ");
+        const guikit::Rect xLbl = drv.GetBounds("X");
+        // In single-axes mode X is checked (would emit false); in multi-subplot mixed mode X is indeterminate (emits true!)
+        drv.Click({majHdr.Center().x, xLbl.Center().y});
+        drv.Settle(1u);
+        Check(gotPatch && captured.op == FigurePatchOp::SetGridMajor &&
+                  captured.axisMask == kAxisMaskX && captured.boolParam,
+              "Clicking mixed multi-subplot X grid checkbox emits SetGridMajor(boolParam=true)");
+    }
+
+    // 11. Cross-switching between PopoverButton (Axes/Grid) and MenuButton (Fit) never leaves two menus open
+    {
+        FigureDocument doc;
+        auto& ax = doc.AddAxes("CrossMenu");
+        keel::f64 cmXs[2] = {0.0, 1.0};
+        keel::f64 cmYs[2] = {0.0, 1.0};
+        ax.AddLine("s", keel::ArrayRef<keel::f64>(cmXs, 2u), keel::ArrayRef<keel::f64>(cmYs, 2u));
+        keel::Arena arena(32u * 1024u);
+        const FigureSceneView view = doc.BuildView(arena);
+
+        FigureToolbarOptions opts{};
+        opts.scene = &view;
+        opts.activeAxes = &view.axes[0u];
+        opts.activeTool = PlotTool::Pan;
+        FigureToolbarCallbacks cbs{};
+
+        guikit::TestDriver drv({960.0f, 480.0f});
+        drv.Mount([&](guikit::Context& ui) {
+            FigureToolbar::Render(ui, opts, cbs);
+        });
+        drv.Settle(2u);
+
+        Check(drv.Click("Axes"), "Opens Axes popover");
+        drv.Settle(2u);
+        Check(drv.GetContext().HasOpenPopover() && !drv.GetContext().GetOpenPopupId().IsValid(),
+              "Only Axes popover is open");
+
+        Check(drv.Click("Fit"), "Clicks Fit menu button while Axes popover is open");
+        drv.Settle(2u);
+        Check(!drv.GetContext().HasOpenPopover() && drv.GetContext().GetOpenPopupId().IsValid(),
+              "Switching Axes -> Fit closes Axes popover and opens Fit menu");
+
+        Check(drv.Click("Grid"), "Clicks Grid popover button while Fit menu is open");
+        drv.Settle(2u);
+        Check(!drv.GetContext().GetOpenPopupId().IsValid() && drv.GetContext().HasOpenPopover(),
+              "Switching Fit -> Grid closes Fit menu and opens Grid popover");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1742,6 +2089,7 @@ int main() {
     TestSubplotHoverHighlightAndDoubleClickDrillDown();
     TestFiguresGalleryEmptyAndNoMatchStates();
     TestFiguresExplorerAsyncInitialTargetFigure();
+    TestStylePatchBaselineToolbarAndPaperWhiteExport();
 
     keel::println("test_plot: {} passed, {} failed", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

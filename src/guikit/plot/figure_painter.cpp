@@ -216,7 +216,7 @@ void FigurePainter::PaintBaseScene(
     canvas.PushClip(bounds);
     canvas.DrawRect(bounds, figBg);
 
-    if (!figData.superTitle.empty() && superTitleRect.h > 4.0f) {
+    if (figData.superTitleVisible && !figData.superTitle.empty() && superTitleRect.h > 4.0f) {
         canvas.DrawTextBoxStyled(
             figData.superTitle,
             superTitleRect,
@@ -256,7 +256,7 @@ void FigurePainter::PaintBaseScene(
             StatisticalRenderer::DrawStatisticalSeries(canvas, ax, *stPtr, box, figBg);
             Cartesian2DRenderer::DrawSignalSeries(canvas, ax, *stPtr, box, figBg);
             MatrixContourRenderer::DrawScatterAndQuiverSeries(canvas, ax, *stPtr, box);
-            Cartesian2DRenderer::DrawTextSeries(canvas, ax, *stPtr, box);
+            Cartesian2DRenderer::DrawTextSeries(canvas, ax, *stPtr, box, figBg);
             Cartesian2DRenderer::DrawAxesBorderAndTitles(canvas, ax, *stPtr, box, isActive, figBg, activeAccent);
         }
 

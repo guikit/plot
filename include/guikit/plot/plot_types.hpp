@@ -2,6 +2,7 @@
 
 #include "guikit/core/geometry.hpp"
 #include "guikit/graphics/color.hpp"
+#include "guikit/plot/colormaps.hpp"
 #include "keel/array.h"
 #include "keel/core.h"
 #include "keel/ref.h"
@@ -69,6 +70,126 @@ enum class ExportFormat : keel::u8 {
     Eps = 3u,
 };
 
+/// Background policy when exporting figures.
+enum class ExportBackgroundMode : keel::u8 {
+    AsShown = 0u,
+    PaperWhite = 1u,
+};
+
+/// Canvas surface theme override for a figure.
+enum class FigureCanvasTheme : keel::u8 {
+    Default = 0u,
+    PaperLight = 1u,
+    DarkCanvas = 2u,
+    FollowIde = 3u,
+};
+
+/// Aspect ratio preset for Cartesian / Heatmap axes.
+enum class AxesAspectPreset : keel::u8 {
+    Auto = 0u,
+    Equal = 1u,
+    Square = 2u,
+    Tight = 3u,
+    Image = 4u,
+};
+
+/// Grid contrast intensity presets mapped onto `gridAlpha`.
+enum class GridContrastPreset : keel::u8 {
+    Subtle = 0u,
+    Normal = 1u,
+    Strong = 2u,
+};
+
+/// Target category for non-destructive baseline reset (`Default` / `Reset`).
+enum class StyleResetCategory : keel::u8 {
+    All = 0u,
+    Fit = 1u,
+    View = 2u,
+    Axes = 3u,
+    Grid = 4u,
+    Decoration = 5u,
+    Theme = 6u,
+    Colormap = 7u,
+};
+
+/// Non-destructive decoration label visibility slots.
+enum class PlotLabelSlot : keel::u8 {
+    SuperTitle = 0u,
+    Title = 1u,
+    XLabel = 2u,
+    YLabel = 3u,
+    Y2Label = 4u,
+    ZLabel = 5u,
+};
+
+/// Axis bitmask flags for `FigureStylePatch::axisMask`.
+inline constexpr keel::u8 kAxisMaskX     = 1u << 0;
+inline constexpr keel::u8 kAxisMaskY     = 1u << 1;
+inline constexpr keel::u8 kAxisMaskY2    = 1u << 2;
+inline constexpr keel::u8 kAxisMaskZ     = 1u << 3;
+inline constexpr keel::u8 kAxisMaskR     = 1u << 4;
+inline constexpr keel::u8 kAxisMaskTheta = 1u << 5;
+inline constexpr keel::u8 kAxisMaskAll   = 0x3Fu;
+
+/// Sentinel target axes ID meaning "apply to all compatible axes in the figure".
+inline constexpr keel::i32 kAllAxesScope = -1;
+
+/// Declarative figure / axes configuration patch routed through `IFigureHost::ApplyStylePatch`.
+enum class FigurePatchOp : keel::u8 {
+    ResetCategory = 0u,
+    FitAxes = 1u,
+    SetView3D = 2u,
+    SetAxesVisible = 3u,
+    SetBoxOn = 4u,
+    SetAxisReverse = 5u,
+    SetAxisLog = 6u,
+    SetAspectPreset = 7u,
+    SetPolarClockwise = 8u,
+    SetPolarZeroLoc = 9u,
+    SetGridMajor = 10u,
+    SetGridMinor = 11u,
+    SetGridStyle = 12u,
+    SetGridAlpha = 13u,
+    SetLabelVisible = 14u,
+    SetLegendVisible = 15u,
+    SetLegendBox = 16u,
+    SetLegendLocation = 17u,
+    SetColorbarVisible = 18u,
+    SetColorbarLocation = 19u,
+    SetCellLabelsVisible = 20u,
+    SetCanvasTheme = 21u,
+    SetSeriesPalette = 22u,
+    SetColormap = 23u,
+    SetColormapReversed = 24u,
+    SetCLimAuto = 25u,
+    FitCLim = 26u,
+};
+
+/// Compact owning patch payload dispatched from `FigureToolbar` / `FigureCanvas` to `IFigureHost`.
+struct FigureStylePatch {
+    FigurePatchOp op = FigurePatchOp::ResetCategory;
+    keel::u8 axisMask = kAxisMaskAll;
+    keel::u8 u8Param = 0u;
+    bool boolParam = false;
+    bool ideIsDark = false;
+    keel::f64 f64A = 0.0;
+    keel::f64 f64B = 0.0;
+    keel::String strParam{};
+
+    [[nodiscard]] FigureStylePatch clone(keel::Allocator* alloc = nullptr) const {
+        FigureStylePatch out;
+        out.op = op;
+        out.axisMask = axisMask;
+        out.u8Param = u8Param;
+        out.boolParam = boolParam;
+        out.ideIsDark = ideIsDark;
+        out.f64A = f64A;
+        out.f64B = f64B;
+        out.strParam = strParam.clone(alloc);
+        return out;
+    }
+};
+
 /// Aspect ratio presets for thumbnail cards inside `FiguresGallery`.
 enum class PreviewAspect : keel::u8 {
     Widescreen16x9 = 0u,
@@ -98,6 +219,7 @@ struct BoxSummaryView {
 /// Non-owning view of a single plotted series inside an axes scene.
 struct SeriesSceneView {
     keel::i32 nodeId = -1;
+    keel::i32 seriesIndex = -1;
     ChartKind kind = ChartKind::Line;
     bool visible = true;
     bool handleVisible = true;
@@ -178,12 +300,28 @@ struct AxesSceneView {
     bool isHeatmap = false;
     bool polar = false;
     bool is3D = false;
+    bool has3DContent = false;
     bool visible = true;
     bool boxOn = true;
     bool xGrid = false;
     bool yGrid = false;
     bool zGrid = false;
     bool gridMinor = false;
+    bool xMinorGrid = false;
+    bool yMinorGrid = false;
+    bool zMinorGrid = false;
+    LineStyle gridLineStyle = LineStyle::Solid;
+    LineStyle minorGridLineStyle = LineStyle::Dotted;
+    keel::f32 gridAlpha = 0.15f;
+    AxesAspectPreset aspectPreset = AxesAspectPreset::Auto;
+    bool tightLimits = false;
+    bool titleVisible = true;
+    bool xLabelVisible = true;
+    bool yLabelVisible = true;
+    bool y2LabelVisible = true;
+    bool zLabelVisible = true;
+    bool colormapReversed = false;
+    bool climAuto = true;
     bool xLog = false;
     bool yLog = false;
     bool y2Log = false;
@@ -322,6 +460,10 @@ struct FigureSceneView {
     keel::StringRef superTitle{};
     keel::f32 superTitleFontSize = 14.0f;
     bool superTitleBold = true;
+    bool superTitleVisible = true;
+    FigureCanvasTheme canvasTheme = FigureCanvasTheme::Default;
+    SeriesPalette seriesPalette = SeriesPalette::Classic;
+    bool hasCustomSeriesPalette = false;
     keel::ArrayRef<AxesSceneView> axes{};
     keel::ArrayRef<AnnotationSceneView> annotations{};
 };
@@ -709,6 +851,46 @@ struct PlotBaseLayerCache {
     return IsDarkFigureSurface(surfaceBg)
         ? Color::DefaultLightInk().WithAlpha(alpha)
         : Color(38u, 38u, 38u, alpha);
+}
+
+/// Resolves effective canvas background color honoring `FigureCanvasTheme`.
+[[nodiscard]] constexpr Color ResolveEffectiveFigureBg(const FigureSceneView& fig, bool ideIsDark) noexcept {
+    switch (fig.canvasTheme) {
+        case FigureCanvasTheme::PaperLight: return Color(255u, 255u, 255u, 255u);
+        case FigureCanvasTheme::DarkCanvas: return Color(20u, 24u, 32u, 255u);
+        case FigureCanvasTheme::FollowIde:  return ideIsDark ? Color(20u, 24u, 32u, 255u) : Color(255u, 255u, 255u, 255u);
+        case FigureCanvasTheme::Default:    return fig.bgColor;
+    }
+    return fig.bgColor;
+}
+
+/// Adapts near-black achromatic ink colors when painting on a dark canvas surface,
+/// while preserving chromatic script colors (red, blue, green, etc.) unchanged.
+[[nodiscard]] constexpr Color AdaptNeutralInkForSurface(Color c, Color surfaceBg) noexcept {
+    if (!IsDarkFigureSurface(surfaceBg)) {
+        return c;
+    }
+    const keel::u8 mx = (c.r > c.g) ? ((c.r > c.b) ? c.r : c.b) : ((c.g > c.b) ? c.g : c.b);
+    const keel::u8 mn = (c.r < c.g) ? ((c.r < c.b) ? c.r : c.b) : ((c.g < c.b) ? c.g : c.b);
+    if ((mx - mn) <= 12u && mx <= 55u) {
+        return Color(226u, 232u, 240u, c.a);
+    }
+    return c;
+}
+
+/// Maps `gridAlpha` (`0..1`) to an 8-bit stroke alpha for major and minor gridlines.
+[[nodiscard]] constexpr keel::u8 ResolveGridMajorAlphaByte(keel::f32 gridAlpha, bool darkSurface = false) noexcept {
+    const keel::f32 clamped = (gridAlpha < 0.04f) ? 0.04f : ((gridAlpha > 0.65f) ? 0.65f : gridAlpha);
+    const keel::f32 mult = darkSurface ? 2.50f : 2.30f;
+    const keel::f32 scaled = (clamped * mult > 0.86f) ? 0.86f : (clamped * mult);
+    const keel::i32 raw = keel::as<keel::i32>(scaled * 255.0f + 0.5f);
+    return keel::as<keel::u8>(raw < 28 ? 28 : (raw > 220 ? 220 : raw));
+}
+
+[[nodiscard]] constexpr keel::u8 ResolveGridMinorAlphaByte(keel::f32 gridAlpha, bool darkSurface = false) noexcept {
+    const keel::u8 maj = ResolveGridMajorAlphaByte(gridAlpha, darkSurface);
+    const keel::i32 raw = keel::as<keel::i32>(keel::as<keel::f32>(maj) * 0.62f + 0.5f);
+    return keel::as<keel::u8>(raw < 20 ? 20 : (raw > 175 ? 175 : raw));
 }
 
 /// Linearly samples a colormap LUT in `[cLo, cHi]` with clamping.

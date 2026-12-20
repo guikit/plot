@@ -36,7 +36,8 @@ public:
         ICanvas& canvas,
         const AxesSceneView& ax,
         const AxesInteractiveState& st,
-        const ResolvedAxesBox& box
+        const ResolvedAxesBox& box,
+        Color figBg = Color(255u, 255u, 255u, 255u)
     );
 
     static void DrawAxesBorderAndTitles(

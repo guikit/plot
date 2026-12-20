@@ -123,7 +123,10 @@ private:
     keel::i32 m_lastFigNodeId = -1;
     keel::u64 m_lastSceneGen = 0u;
     keel::i32 m_activeAxesId = -1;
+    bool m_hasLastIdeDark = false;
+    bool m_lastIdeDark = false;
     PlotTool m_tool = PlotTool::Pan;
+    ExportBackgroundMode m_exportBgMode = ExportBackgroundMode::AsShown;
 
     keel::Array<AxesInteractiveState> m_axesStates{};
     keel::Array<ResolvedAxesBox> m_layoutBoxes{};

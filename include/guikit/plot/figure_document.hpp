@@ -24,6 +24,7 @@ struct BoxSummaryDocument {
 /// Owning storage for a single series inside `AxesDocument`.
 struct SeriesDocument {
     keel::i32 nodeId = -1;
+    keel::i32 seriesIndex = -1;
     ChartKind kind = ChartKind::Line;
     bool visible = true;
     bool handleVisible = true;
@@ -89,12 +90,28 @@ public:
     bool isHeatmap = false;
     bool polar = false;
     bool is3D = false;
+    bool has3DContent = false;
     bool visible = true;
     bool boxOn = true;
     bool xGrid = false;
     bool yGrid = false;
     bool zGrid = false;
     bool gridMinor = false;
+    bool xMinorGrid = false;
+    bool yMinorGrid = false;
+    bool zMinorGrid = false;
+    LineStyle gridLineStyle = LineStyle::Solid;
+    LineStyle minorGridLineStyle = LineStyle::Dotted;
+    keel::f32 gridAlpha = 0.15f;
+    AxesAspectPreset aspectPreset = AxesAspectPreset::Auto;
+    bool tightLimits = false;
+    bool titleVisible = true;
+    bool xLabelVisible = true;
+    bool yLabelVisible = true;
+    bool y2LabelVisible = true;
+    bool zLabelVisible = true;
+    bool colormapReversed = false;
+    bool climAuto = true;
     bool xLog = false;
     bool yLog = false;
     bool y2Log = false;
@@ -163,6 +180,69 @@ public:
     keel::String colorbarLocation{keel::String::from("eastoutside")};
     keel::String colorbarLabel{};
     keel::String legendLocation{keel::String::from("northeast")};
+    keel::String thetaZeroLoc{keel::String::from("right")};
+
+    /// Lossless snapshot of script-authored axes properties used by `ResetCategory`.
+    struct AxesBaseline {
+        bool valid = false;
+        bool visible = true;
+        bool boxOn = true;
+        bool xGrid = false;
+        bool yGrid = false;
+        bool zGrid = false;
+        bool xMinorGrid = false;
+        bool yMinorGrid = false;
+        bool zMinorGrid = false;
+        LineStyle gridLineStyle = LineStyle::Solid;
+        LineStyle minorGridLineStyle = LineStyle::Dotted;
+        keel::f32 gridAlpha = 0.15f;
+        bool xLog = false;
+        bool yLog = false;
+        bool y2Log = false;
+        bool zLog = false;
+        bool xReverse = false;
+        bool yReverse = false;
+        bool zReverse = false;
+        bool thetaClockwise = false;
+        keel::String thetaZeroLoc{};
+        bool hasDataAspect = false;
+        bool hasPba = false;
+        keel::f64 darX = 1.0, darY = 1.0, darZ = 1.0;
+        keel::f64 pbaX = 1.0, pbaY = 1.0, pbaZ = 1.0;
+        AxesAspectPreset aspectPreset = AxesAspectPreset::Auto;
+        bool tightLimits = false;
+        bool hasExplicitXLim = false;
+        bool hasExplicitYLim = false;
+        bool hasExplicitY2Lim = false;
+        bool hasExplicitZLim = false;
+        bool hasExplicitRLim = false;
+        bool hasExplicitCLim = false;
+        keel::f64 xLo = 0.0, xHi = 1.0;
+        keel::f64 yLo = 0.0, yHi = 1.0;
+        keel::f64 y2Lo = 0.0, y2Hi = 1.0;
+        keel::f64 zLo = 0.0, zHi = 1.0;
+        keel::f64 rLo = 0.0, rHi = 1.0;
+        keel::f64 cLo = 0.0, cHi = 1.0;
+        bool climAuto = true;
+        keel::f64 viewAz = -37.5;
+        keel::f64 viewEl = 30.0;
+        bool titleVisible = true;
+        bool xLabelVisible = true;
+        bool yLabelVisible = true;
+        bool y2LabelVisible = true;
+        bool zLabelVisible = true;
+        bool cellLabelVisible = true;
+        bool legendVisible = false;
+        bool legendBoxOn = true;
+        keel::String legendLocation{};
+        bool colorbarVisible = false;
+        keel::String colorbarLocation{};
+        keel::String colormapName{};
+        bool colormapReversed = false;
+    };
+
+    AxesBaseline baseline{};
+    void CaptureBaselineIfNeeded();
 
     keel::Array<keel::f64> xTicks{};
     keel::Array<keel::f64> yTicks{};
@@ -198,10 +278,26 @@ public:
     keel::String superTitle{};
     keel::f32 superTitleFontSize = 14.0f;
     bool superTitleBold = true;
+    bool superTitleVisible = true;
+    FigureCanvasTheme canvasTheme = FigureCanvasTheme::Default;
+    SeriesPalette seriesPalette = SeriesPalette::Classic;
+    bool hasCustomSeriesPalette = false;
     keel::Array<AxesDocument> axes{};
+
+    struct FigureBaseline {
+        bool valid = false;
+        Color bgColor{255u, 255u, 255u, 255u};
+        bool superTitleVisible = true;
+        FigureCanvasTheme canvasTheme = FigureCanvasTheme::Default;
+        SeriesPalette seriesPalette = SeriesPalette::Classic;
+        bool hasCustomSeriesPalette = false;
+    };
+    FigureBaseline baseline{};
 
     void Clear() noexcept;
     void TouchGeneration() noexcept { ++generation; }
+    void CaptureBaselineIfNeeded();
+    void ApplyStylePatch(keel::i32 targetAxesId, const FigureStylePatch& patch);
 
     AxesDocument& AddAxes(keel::StringRef title = {});
     AxesDocument& AddSubplot(keel::i32 rows, keel::i32 cols, keel::i32 index1Based, keel::StringRef title = {});

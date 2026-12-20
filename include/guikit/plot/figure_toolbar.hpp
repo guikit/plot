@@ -22,6 +22,8 @@ struct FigureToolbarCallbacks {
     keel::Function<void()> onToggleLegend{};
     keel::Function<void()> onToggleColorbar{};
     keel::Function<void(keel::StringRef cmapName)> onSelectColormap{};
+    keel::Function<void(const FigureStylePatch& patch)> onApplyStylePatch{};
+    keel::Function<void(ExportBackgroundMode mode)> onSetExportBgMode{};
     keel::Function<void()> onClearFigure{};
     keel::Function<void(ExportFormat fmt)> onExport{};
     keel::Function<void()> onPopout{};
@@ -31,8 +33,11 @@ struct FigureToolbarCallbacks {
 struct FigureToolbarOptions {
     bool hostConnected = true;
     bool hasActiveFigure = true;
+    const FigureSceneView* scene = nullptr;
     const AxesSceneView* activeAxes = nullptr;
+    bool anyAxes3D = false;
     PlotTool activeTool = PlotTool::Pan;
+    ExportBackgroundMode exportBgMode = ExportBackgroundMode::AsShown;
     bool canBack = false;
     bool canForward = false;
     bool isSubplotFocused = false;

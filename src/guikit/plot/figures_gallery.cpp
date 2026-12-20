@@ -388,8 +388,10 @@ void FiguresGallery::Render(
                                         entry->syncedRawSceneGen != rawScene.sceneGeneration ||
                                         entry->finalizedWidthBucket != widthBucket) {
                                         entry->previewArena.reset();
+                                        FigureSceneView effRaw = rawScene;
+                                        effRaw.bgColor = ResolveEffectiveFigureBg(rawScene, ui.GetTheme().palette.background.IsDarkSurface());
                                         entry->previewScene = SceneFinalizer::FinalizeFigure(
-                                            rawScene,
+                                            effRaw,
                                             entry->previewArena,
                                             approxW,
                                             true
@@ -462,6 +464,18 @@ void FiguresGallery::Render(
                             };
 
                             auto renderPreviewCanvas = [&]() -> Id {
+                                keel::Fnv1aHasher ph;
+                                ph.add_int(entry->figNodeId);
+                                ph.add_int(entry->hasData ? 1 : 0);
+                                ph.add_int(entry->previewScene.sceneGeneration);
+                                ph.add_int(entry->previewScene.bgColor.r);
+                                ph.add_int(entry->previewScene.bgColor.g);
+                                ph.add_int(entry->previewScene.bgColor.b);
+                                ph.add_int(keel::to_underlying(entry->previewScene.canvasTheme));
+                                ph.add_int(keel::to_underlying(entry->previewScene.seriesPalette));
+                                ph.add_int(entry->previewScene.hasCustomSeriesPalette ? 1 : 0);
+                                ph.add_int(keel::round_i64(canvasW));
+                                ph.add_int(keel::round_i64(canvasH));
                                 const Response previewRes = CanvasWidget(
                                     ui,
                                     {
@@ -469,6 +483,7 @@ void FiguresGallery::Render(
                                         .focusable = opts.selectable,
                                         .clip = true,
                                         .cursor = CursorType::Default,
+                                        .contentHash = ph.state,
                                         .size = UiSize::Sm,
                                         .width = SizeMode::Stretch,
                                         .height = canvasH
@@ -490,6 +505,12 @@ void FiguresGallery::Render(
                                         keel::Fnv1aHasher h;
                                         h.add_int(entry->figNodeId);
                                         h.add_int(pscene.sceneGeneration);
+                                        h.add_int(pscene.bgColor.r);
+                                        h.add_int(pscene.bgColor.g);
+                                        h.add_int(pscene.bgColor.b);
+                                        h.add_int(keel::to_underlying(pscene.canvasTheme));
+                                        h.add_int(keel::to_underlying(pscene.seriesPalette));
+                                        h.add_int(pscene.hasCustomSeriesPalette ? 1 : 0);
                                         h.add_int(keel::round_i64(bounds.w));
                                         h.add_int(keel::round_i64(bounds.h));
                                         h.add_int(keel::round_i64(keel::as<keel::f64>(canvas.GetScale()) * 100.0));

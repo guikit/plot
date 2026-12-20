@@ -30,7 +30,7 @@ void AxesLayout::ComputeFigureLayout(
     }
 
     Rect work = canvasBounds;
-    if (!singleFocus && !fig.superTitle.empty()) {
+    if (!singleFocus && fig.superTitleVisible && !fig.superTitle.empty()) {
         const keel::f32 stH = keel::max(26.0f, fig.superTitleFontSize * 1.9f);
         outSuperTitleRect = Rect(work.x, work.y + 2.0f, work.w, stH);
         work.y += stH * 0.55f;
@@ -60,12 +60,12 @@ void AxesLayout::ComputeFigureLayout(
         const keel::f32 pxTop = work.y + work.h - keel::as<keel::f32>(normBottom + normHeight) * work.h;
 
         Rect plotR(pxLeft, pxTop, pxW, pxH);
-        const keel::f32 minLeftPad = !ax.visible ? 8.0f : (ax.yLabel.empty() ? 46.0f : 62.0f);
-        const keel::f32 minRightPad = !ax.visible ? 8.0f : (ax.yyEnabled ? (ax.yLabel2.empty() ? 46.0f : 62.0f) : 20.0f);
-        const keel::f32 minTopPad = (!ax.title.empty() || !ax.subtitle.empty())
+        const keel::f32 minLeftPad = !ax.visible ? 8.0f : ((!ax.yLabelVisible || ax.yLabel.empty()) ? 46.0f : 62.0f);
+        const keel::f32 minRightPad = !ax.visible ? 8.0f : (ax.yyEnabled ? ((!ax.y2LabelVisible || ax.yLabel2.empty()) ? 46.0f : 62.0f) : 20.0f);
+        const keel::f32 minTopPad = ((ax.titleVisible && !ax.title.empty()) || !ax.subtitle.empty())
             ? (!ax.visible ? 30.0f : 34.0f)
             : (!ax.visible ? 8.0f : 16.0f);
-        const keel::f32 minBotPad = !ax.visible ? 8.0f : (ax.xLabel.empty() ? 32.0f : 48.0f);
+        const keel::f32 minBotPad = !ax.visible ? 8.0f : ((!ax.xLabelVisible || ax.xLabel.empty()) ? 32.0f : 48.0f);
 
         if (nAxes == 1u || singleFocus) {
             const keel::f32 targetL = keel::max(plotR.x, work.x + minLeftPad);
@@ -201,15 +201,77 @@ void AxesLayout::ComputeFigureLayout(
 
             keel::f32 lx = box.plotRect.Right() - legW - pad;
             keel::f32 ly = box.plotRect.y + pad;
-            if (loc.contains("west")) {
-                lx = box.plotRect.x + pad;
-            } else if (!loc.contains("east")) {
-                lx = box.plotRect.x + (box.plotRect.w - legW) * 0.5f;
-            }
-            if (loc.contains("south")) {
-                ly = box.plotRect.Bottom() - legH - pad;
-            } else if (!loc.contains("north")) {
+
+            if (loc == "eastoutside" && box.plotRect.w > legW + 84.0f) {
+                box.plotRect.w = keel::round(box.plotRect.w - legW - 14.0f);
+                lx = box.plotRect.Right() + (ax.yyEnabled ? 46.0f : 12.0f);
                 ly = box.plotRect.y + (box.plotRect.h - legH) * 0.5f;
+            } else if (loc == "westoutside" && box.plotRect.w > legW + 84.0f) {
+                lx = box.plotRect.x;
+                box.plotRect.x = keel::round(box.plotRect.x + legW + 14.0f);
+                box.plotRect.w = keel::round(box.plotRect.w - legW - 14.0f);
+                ly = box.plotRect.y + (box.plotRect.h - legH) * 0.5f;
+            } else if (loc == "southoutside" && box.plotRect.h > legH + 64.0f) {
+                box.plotRect.h = keel::round(box.plotRect.h - legH - 18.0f);
+                lx = box.plotRect.x + (box.plotRect.w - legW) * 0.5f;
+                ly = box.plotRect.Bottom() + 18.0f;
+            } else if (loc == "northoutside" && box.plotRect.h > legH + 64.0f) {
+                lx = box.plotRect.x + (box.plotRect.w - legW) * 0.5f;
+                ly = box.plotRect.y;
+                box.plotRect.y = keel::round(box.plotRect.y + legH + 10.0f);
+                box.plotRect.h = keel::round(box.plotRect.h - legH - 10.0f);
+            } else if (loc == "best" && !ax.polar && !ax.is3D) {
+                const Rect cands[4] = {
+                    Rect(box.plotRect.Right() - legW - pad, box.plotRect.y + pad, legW, legH),
+                    Rect(box.plotRect.x + pad, box.plotRect.y + pad, legW, legH),
+                    Rect(box.plotRect.Right() - legW - pad, box.plotRect.Bottom() - legH - pad, legW, legH),
+                    Rect(box.plotRect.x + pad, box.plotRect.Bottom() - legH - pad, legW, legH),
+                };
+                keel::f64 effXLo = xLo, effXHi = xHi, effYLo = yLo, effYHi = yHi;
+                if (!(effXHi > effXLo)) { effXLo = 0.0; effXHi = 1.0; }
+                if (!(effYHi > effYLo)) { effYLo = 0.0; effYHi = 1.0; }
+                keel::usize bestIdx = 0u;
+                keel::usize bestScore = keel::kInvalidIndex;
+                for (keel::usize ci = 0u; ci < 4u; ++ci) {
+                    const Rect cr = cands[ci];
+                    keel::usize score = 0u;
+                    for (keel::usize si = 0u; si < ax.series.size(); ++si) {
+                        const SeriesSceneView& s = ax.series[si];
+                        if (!s.visible || s.kind == ChartKind::ImageIndexed || s.kind == ChartKind::ImageRgb) continue;
+                        const keel::usize n = keel::min(s.x.size(), s.y.size());
+                        if (n == 0u) continue;
+                        const keel::usize stride = keel::max<keel::usize>(1u, n / 128u);
+                        for (keel::usize pi = 0u; pi < n; pi += stride) {
+                            const keel::f64 dx = s.x[pi];
+                            const keel::f64 dy = s.y[pi];
+                            if (!keel::is_finite(dx) || !keel::is_finite(dy)) continue;
+                            keel::f64 tx = (dx - effXLo) / (effXHi - effXLo);
+                            keel::f64 ty = (dy - effYLo) / (effYHi - effYLo);
+                            if (ax.xReverse) tx = 1.0 - tx;
+                            if (ax.yReverse) ty = 1.0 - ty;
+                            const keel::f32 sx = box.plotRect.x + keel::as<keel::f32>(tx) * box.plotRect.w;
+                            const keel::f32 sy = box.plotRect.Bottom() - keel::as<keel::f32>(ty) * box.plotRect.h;
+                            if (cr.Contains(Vec2(sx, sy))) ++score;
+                        }
+                    }
+                    if (score < bestScore) {
+                        bestScore = score;
+                        bestIdx = ci;
+                    }
+                }
+                lx = cands[bestIdx].x;
+                ly = cands[bestIdx].y;
+            } else {
+                if (loc.contains("west")) {
+                    lx = box.plotRect.x + pad;
+                } else if (!loc.contains("east")) {
+                    lx = box.plotRect.x + (box.plotRect.w - legW) * 0.5f;
+                }
+                if (loc.contains("south")) {
+                    ly = box.plotRect.Bottom() - legH - pad;
+                } else if (!loc.contains("north")) {
+                    ly = box.plotRect.y + (box.plotRect.h - legH) * 0.5f;
+                }
             }
             box.hasLegend = true;
             box.legendRect = Rect(keel::round(lx), keel::round(ly), keel::round(legW), keel::round(legH));
@@ -281,7 +343,7 @@ void AxesLayout::ComputeFigureLayout(
         const keel::f32 cardPad = 6.0f;
         const keel::f32 minCardX = canvasBounds.x + 2.0f;
         const keel::f32 maxCardX = canvasBounds.Right() - 2.0f;
-        const keel::f32 minCardY = (!singleFocus && !fig.superTitle.empty())
+        const keel::f32 minCardY = (!singleFocus && fig.superTitleVisible && !fig.superTitle.empty())
             ? keel::max(canvasBounds.y + 2.0f, outSuperTitleRect.y + outSuperTitleRect.h * 0.72f)
             : (canvasBounds.y + 2.0f);
         const keel::f32 maxCardY = canvasBounds.Bottom() - 2.0f;
