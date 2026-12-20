@@ -1,6 +1,7 @@
 #include "guikit/plot/figures_explorer.hpp"
 
 #include "guikit/actions/button.hpp"
+#include "guikit/display/empty_state.hpp"
 #include "guikit/display/text.hpp"
 #include "guikit/fields/address_bar.hpp"
 #include "guikit/layout/column.hpp"
@@ -655,6 +656,7 @@ void FiguresExplorer::Render(
             gopts.allowCloseFigure = opts.allowCloseFigure;
             gopts.activeBadgeText = opts.activeBadgeText;
             gopts.emptyTitle = opts.emptyTitle;
+            gopts.noMatchText = opts.noMatchText;
             gopts.emptyHint = opts.emptyHint;
             gopts.windowMetricsText = opts.windowMetricsText;
             gopts.onOpenFigure = [&](keel::i32 fid) { OpenFigure(fid, -1); };
@@ -664,21 +666,12 @@ void FiguresExplorer::Render(
             };
             m_gallery.Render(ui, host, gopts);
         } else if (!connected) {
-            if (auto center = Box(ui, {
-                .direction = FlexDirection::Column,
-                .gap = 8.0f,
-                .align = Alignment::Center,
-                .justify = Justify::Center,
-                .width = SizeMode::Stretch,
-                .height = SizeMode::Stretch
-            })) {
-                Text(ui, host.DisconnectedTitle(), {.role = TextRole::LabelMedium, .variant = UiVariant::Muted});
-                if (!opts.disconnectedActionLabel.empty() && opts.onDisconnectedAction) {
-                    if (Button(ui, {.text = opts.disconnectedActionLabel, .variant = UiVariant::Primary})) {
-                        opts.onDisconnectedAction();
-                    }
-                }
-            }
+            EmptyStateOptions discOpts;
+            discOpts.title = host.DisconnectedTitle();
+            discOpts.actionLabel = opts.disconnectedActionLabel;
+            discOpts.onAction = opts.onDisconnectedAction;
+            discOpts.size = UiSize::Sm;
+            keel::discard(EmptyState(ui, discOpts));
             if (auto sb = StatusBar(ui, {.size = UiSize::Sm})) {
                 sb.Segment({
                     .text = host.DisconnectedTitle(),
@@ -691,17 +684,11 @@ void FiguresExplorer::Render(
                 }
             }
         } else if (!hasScene) {
-            if (auto center = Box(ui, {
-                .align = Alignment::Center,
-                .justify = Justify::Center,
-                .width = SizeMode::Stretch,
-                .height = SizeMode::Stretch
-            })) {
-                Text(ui, summaries.empty() ? opts.emptyTitle : keel::StringRef("Loading figure..."), {
-                    .role = TextRole::LabelMedium,
-                    .variant = UiVariant::Muted
-                });
-            }
+            keel::discard(EmptyState(
+                ui,
+                summaries.empty() ? opts.emptyTitle : keel::StringRef("Loading figure..."),
+                {.size = UiSize::Sm}
+            ));
             if (auto sb = StatusBar(ui, {.size = UiSize::Sm})) {
                 sb.Segment({.text = "Ready", .dotColor = ui.GetTheme().GetSemanticAccent(UiVariant::Success), .priority = 10});
                 sb.Spacer();

@@ -1,6 +1,7 @@
 #include "guikit/backend/null_canvas.hpp"
 #include "guikit/context.hpp"
 #include "guikit/plot.hpp"
+#include "guikit/testing/test_driver.hpp"
 #include "keel/arena.h"
 #include "keel/array.h"
 #include "keel/format.h"
@@ -1594,6 +1595,46 @@ void TestSubplotHoverHighlightAndDoubleClickDrillDown() {
     }
 }
 
+void TestFiguresGalleryEmptyAndNoMatchStates() {
+    using namespace guikit::plot;
+    InMemoryFigureHost host;
+    FiguresGallery gallery(2u);
+    FiguresGalleryOptions opts;
+    opts.compactLayout = false;
+
+    guikit::TestDriver drv({640.0f, 400.0f});
+    drv.Mount([&](guikit::Context& ui) {
+        gallery.Render(ui, host, opts);
+    });
+    drv.Settle(2u);
+    Check(drv.Exists("No open figures"), "FiguresGallery shows unified 'No open figures' when empty");
+
+    auto& f1 = host.AddFigure("Alpha");
+    auto& f1a = f1.AddAxes();
+    keel::f64 xs[2] = {0.0, 1.0};
+    keel::f64 ys[2] = {0.0, 1.0};
+    f1a.AddLine("line", keel::ArrayRef<keel::f64>(xs, 2u), keel::ArrayRef<keel::f64>(ys, 2u));
+    drv.Settle(2u);
+    Check(!drv.Exists("No open figures"), "FiguresGallery hides empty placeholder once a figure exists");
+
+    const guikit::Rect filterR = drv.GetBounds("Filter figures...");
+    Check(filterR.w > 1.0f, "FiguresGallery exposes 'Filter figures...' input in full layout");
+    drv.Click(filterR.Center());
+    drv.Settle(1u);
+    drv.TypeText("zzz_nomatch");
+    drv.Settle(2u);
+    Check(drv.Exists("No matching figures"), "FiguresGallery shows unified 'No matching figures' when filter matches none");
+
+    drv.PressKey(guikit::Key::Escape);
+    drv.Settle(2u);
+    Check(!drv.Exists("No matching figures"), "First Escape clears FiguresGallery filter query");
+    Check(drv.GetContext().WantsTextInput(), "First Escape keeps focus in FiguresGallery filter input");
+
+    drv.PressKey(guikit::Key::Escape);
+    drv.Settle(2u);
+    Check(!drv.GetContext().WantsTextInput(), "Second Escape blurs empty FiguresGallery filter input");
+}
+
 } // namespace
 
 int main() {
@@ -1611,6 +1652,7 @@ int main() {
     TestFigureCanvasManipulationCursors();
     TestSubplotTopMarginAndAspectTitleSpan();
     TestSubplotHoverHighlightAndDoubleClickDrillDown();
+    TestFiguresGalleryEmptyAndNoMatchStates();
 
     keel::println("test_plot: {} passed, {} failed", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

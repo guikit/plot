@@ -2,6 +2,7 @@
 
 #include "guikit/actions/button.hpp"
 #include "guikit/display/canvas_widget.hpp"
+#include "guikit/display/empty_state.hpp"
 #include "guikit/display/text.hpp"
 #include "guikit/fields/input_field.hpp"
 #include "guikit/fields/select.hpp"
@@ -175,13 +176,20 @@ void FiguresGallery::Render(
 
     auto emitControls = [&]() {
         if (!opts.compactLayout) {
-            InputField(ui, m_filter, {
-                .placeholder = "Filter figures...",
-                .prefix = Icon::Search(),
-                .clearable = true,
-                .size = UiSize::Xs,
-                .width = 200.0f
-            });
+            InputFieldOptions filterOpts;
+            filterOpts.placeholder = "Filter figures...";
+            filterOpts.prefix = Icon::Search();
+            filterOpts.clearable = true;
+            filterOpts.blurOnCancel = m_filter.empty();
+            filterOpts.size = UiSize::Xs;
+            filterOpts.width = 200.0f;
+            const Response filterRes = InputField(ui, m_filter, filterOpts);
+            if (filterRes.focused && !m_filter.empty() && ui.ConsumeKey(Key::Escape)) {
+                m_filter.clear();
+                ui.SetTextEditBuffer(filterRes.id, "");
+                ui.SetTextEditCursor(filterRes.id, 0u, 0u);
+                ui.RequestRepaint(2);
+            }
         }
 
         static constexpr keel::StringRef kColLabels[4] = {"1x", "2x", "3x", "4x"};
@@ -224,12 +232,19 @@ void FiguresGallery::Render(
     // ── Filtered figure list ───────────────────────────────────────────────
     keel::Array<keel::usize> visIndices;
     visIndices.reserve(allFigs.size());
+    keel::StringRef filterQ = m_filter.as_ref();
+    while (!filterQ.empty() && (filterQ.front() == ' ' || filterQ.front() == '\t' || filterQ.front() == '\r' || filterQ.front() == '\n')) {
+        filterQ = filterQ.substr(1u);
+    }
+    while (!filterQ.empty() && (filterQ.back() == ' ' || filterQ.back() == '\t' || filterQ.back() == '\r' || filterQ.back() == '\n')) {
+        filterQ = filterQ.substr(0u, filterQ.size() - 1u);
+    }
     for (keel::usize i = 0u; i < allFigs.size(); ++i) {
         if (!allFigs[i].visible) continue;
-        if (!m_filter.empty()) {
+        if (!filterQ.empty()) {
             const keel::StringRef dt = allFigs[i].displayTitle.as_ref();
             const keel::StringRef nm = allFigs[i].name.as_ref();
-            if (!ContainsIgnoreCase(dt, m_filter.as_ref()) && !ContainsIgnoreCase(nm, m_filter.as_ref())) {
+            if (!ContainsIgnoreCase(dt, filterQ) && !ContainsIgnoreCase(nm, filterQ)) {
                 continue;
             }
         }
@@ -302,44 +317,19 @@ void FiguresGallery::Render(
             }
 
             if (!connected) {
-                if (auto empty = Box(ui, {
-                    .direction = FlexDirection::Column,
-                    .gap = 6.0f,
-                    .padding = Padding::All(opts.compactLayout ? 10.0f : 24.0f),
-                    .align = Alignment::Center,
-                    .justify = Justify::Center,
-                    .width = SizeMode::Stretch,
-                    .height = opts.compactLayout ? AxisSize(140.0f) : AxisSize(SizeMode::Stretch)
-                })) {
-                    Text(ui, {host.DisconnectedTitle(), TextWrap::Word()}, {
-                        .role = TextRole::LabelMedium,
-                        .variant = UiVariant::Muted,
-                        .align = Alignment::Center
-                    });
-                }
+                keel::discard(EmptyState(ui, host.DisconnectedTitle(), {
+                    .size = UiSize::Sm,
+                    .padding = Padding::All(opts.compactLayout ? 12.0f : 24.0f)
+                }));
             } else if (visIndices.empty()) {
-                if (auto empty = Box(ui, {
-                    .direction = FlexDirection::Column,
-                    .gap = 6.0f,
-                    .padding = Padding::All(opts.compactLayout ? 10.0f : 24.0f),
-                    .align = Alignment::Center,
-                    .justify = Justify::Center,
-                    .width = SizeMode::Stretch,
-                    .height = opts.compactLayout ? AxisSize(140.0f) : AxisSize(SizeMode::Stretch)
-                })) {
-                    Text(ui, {allFigs.empty() ? opts.emptyTitle : keel::StringRef("No figures match the active filter."), TextWrap::Word()}, {
-                        .role = TextRole::LabelMedium,
-                        .variant = UiVariant::Muted,
-                        .align = Alignment::Center
-                    });
-                    if (allFigs.empty() && !opts.emptyHint.empty()) {
-                        Text(ui, {opts.emptyHint, TextWrap::Word()}, {
-                            .role = TextRole::BodySmall,
-                            .variant = UiVariant::Muted,
-                            .align = Alignment::Center
-                        });
-                    }
+                EmptyStateOptions esOpts;
+                esOpts.title = allFigs.empty() ? opts.emptyTitle : opts.noMatchText;
+                if (allFigs.empty() && !opts.emptyHint.empty()) {
+                    esOpts.description = opts.emptyHint;
                 }
+                esOpts.size = UiSize::Sm;
+                esOpts.padding = Padding::All(opts.compactLayout ? 12.0f : 24.0f);
+                keel::discard(EmptyState(ui, esOpts));
             } else {
                 const Id gridFocusOwnerId = ui.MakeChildId(keel::SourceLocation::current());
                 auto gridFocusScope = ui.ScopedFocusOwner(gridFocusOwnerId);

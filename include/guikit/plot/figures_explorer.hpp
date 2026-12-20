@@ -30,7 +30,8 @@ struct FiguresExplorerOptions {
     bool allowCloseFigure = false;
     keel::StringRef rootLabel{"Figures"};
     keel::StringRef activeBadgeText{"active"};
-    keel::StringRef emptyTitle{"No open figures."};
+    keel::StringRef emptyTitle{"No open figures"};
+    keel::StringRef noMatchText{"No matching figures"};
     keel::StringRef emptyHint{};
     keel::StringRef disconnectedActionLabel{};
     keel::StringRef windowMetricsText{};

@@ -22,7 +22,8 @@ struct FiguresGalleryOptions {
     bool showCreateButton = false;
     bool allowCloseFigure = false;
     keel::StringRef activeBadgeText{"active"};
-    keel::StringRef emptyTitle{"No open figures."};
+    keel::StringRef emptyTitle{"No open figures"};
+    keel::StringRef noMatchText{"No matching figures"};
     keel::StringRef emptyHint{};
     keel::StringRef windowMetricsText{};
     keel::Function<void(keel::i32 figId)> onOpenFigure{};
