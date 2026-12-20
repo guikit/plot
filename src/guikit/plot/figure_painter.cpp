@@ -243,7 +243,8 @@ void FigurePainter::PaintBaseScene(
                 break;
             }
         }
-        const bool isActive = (ax.nodeId == activeAxesId && figData.axes.size() > 1u);
+        keel::discard(activeAxesId);
+        const bool isActive = false;
 
         if (ax.polar) {
             PolarRenderer::DrawPolarAxes(canvas, ax, *stPtr, box, isActive, figBg, activeAccent);

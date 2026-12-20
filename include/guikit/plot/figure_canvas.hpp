@@ -44,6 +44,7 @@ struct FigureCanvasOptions {
 struct FigureCanvasResponse {
     bool hasHoverReadout = false;
     keel::i32 hoverAxesId = -1;
+    keel::i32 hoverSubplotId = -1;
     keel::f64 hoverDataX = 0.0;
     keel::f64 hoverDataY = 0.0;
     bool hoverIsPolar = false;
@@ -79,6 +80,7 @@ public:
 
     [[nodiscard]] keel::i32 ActiveAxesId() const noexcept { return m_activeAxesId; }
     void SetActiveAxesId(keel::i32 axesId) noexcept { m_activeAxesId = axesId; }
+    [[nodiscard]] keel::i32 HoveredSubplotId() const noexcept { return m_hoveredSubplotId; }
 
     [[nodiscard]] Id CanvasWidgetId() const noexcept { return m_canvasId; }
     [[nodiscard]] keel::ArrayRef<AxesInteractiveState> InteractiveStates() const noexcept { return m_axesStates; }
@@ -97,7 +99,8 @@ public:
         keel::StringRef filePath,
         IFigureHost* host = nullptr,
         keel::u32 widthPx = 1400u,
-        keel::u32 heightPx = 980u
+        keel::u32 heightPx = 980u,
+        keel::i32 focusedAxesId = -2
     );
 
 private:
@@ -133,6 +136,7 @@ private:
     keel::u32 m_lastNotifiedViewportH = 0u;
     DragMode m_dragMode = DragMode::None;
     keel::i32 m_dragAxesId = -1;
+    bool m_dragMoved = false;
     Vec2 m_dragStartMouse{};
     Vec2 m_dragCurMouse{};
     AxesViewSnapshot m_dragStartSnap{};
@@ -141,6 +145,7 @@ private:
 
     bool m_hasHoverReadout = false;
     keel::i32 m_hoverAxesId = -1;
+    keel::i32 m_hoveredSubplotId = -1;
     keel::f64 m_hoverDataX = 0.0;
     keel::f64 m_hoverDataY = 0.0;
     bool m_hasHoverTip = false;

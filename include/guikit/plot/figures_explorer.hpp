@@ -112,6 +112,7 @@ private:
     keel::i32 m_pendingSubplotOrdinal = -1;
     keel::String m_pendingSubplotQuery{};
     keel::String m_lastFigTitle{};
+    keel::String m_lastFocusedSubplotLabel{};
     keel::i32 m_lastFigNumber = -1;
     keel::usize m_lastAxesCount = 0u;
 

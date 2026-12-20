@@ -74,6 +74,7 @@ namespace {
 void FiguresExplorer::OpenOverview() noexcept {
     m_overviewActive = true;
     m_focusedAxesId = -1;
+    m_lastFocusedSubplotLabel.clear();
     m_pendingSubplotOrdinal = -1;
     m_pendingSubplotQuery.clear();
     m_navPendingRecord = true;
@@ -83,6 +84,9 @@ void FiguresExplorer::OpenFigure(keel::i32 figId, keel::i32 focusedAxesId) noexc
     m_overviewActive = false;
     m_targetFigId = figId;
     m_focusedAxesId = focusedAxesId;
+    if (focusedAxesId < 0) {
+        m_lastFocusedSubplotLabel.clear();
+    }
     m_pendingSubplotOrdinal = -1;
     m_pendingSubplotQuery.clear();
     m_navPendingRecord = true;
@@ -101,6 +105,7 @@ void FiguresExplorer::FocusSubplot(keel::i32 axesId) noexcept {
 
 void FiguresExplorer::ClearFocusedSubplot() noexcept {
     m_focusedAxesId = -1;
+    m_lastFocusedSubplotLabel.clear();
     m_pendingSubplotOrdinal = -1;
     m_pendingSubplotQuery.clear();
     m_navPendingRecord = true;
@@ -148,6 +153,9 @@ void FiguresExplorer::ApplyNavEntry(const NavEntry& entry, bool recordHistory) n
     m_overviewActive = entry.overview;
     m_targetFigId = entry.figId;
     m_focusedAxesId = entry.axesId;
+    if (entry.overview || entry.axesId < 0) {
+        m_lastFocusedSubplotLabel.clear();
+    }
     m_pendingSubplotOrdinal = -1;
     m_pendingSubplotQuery.clear();
     if (recordHistory) {
@@ -174,6 +182,7 @@ void FiguresExplorer::Clear() noexcept {
     m_pendingSubplotOrdinal = -1;
     m_pendingSubplotQuery.clear();
     m_lastFigTitle.clear();
+    m_lastFocusedSubplotLabel.clear();
     m_lastFigNumber = -1;
     m_lastAxesCount = 0u;
     m_navStack.clear();
@@ -325,13 +334,18 @@ keel::String FiguresExplorer::BuildWindowTitle(keel::StringRef appPrefix) const 
     if (m_overviewActive) {
         return keel::String::from(appPrefix);
     }
+    keel::String figTitle{};
     if (!m_lastFigTitle.empty()) {
-        return keel::format("{} — {}", appPrefix, m_lastFigTitle);
+        figTitle = m_lastFigTitle.clone();
+    } else if (m_lastFigNumber > 0) {
+        figTitle = keel::format("Figure {}", m_lastFigNumber);
+    } else {
+        return keel::String::from(appPrefix);
     }
-    if (m_lastFigNumber > 0) {
-        return keel::format("{} — Figure {}", appPrefix, m_lastFigNumber);
+    if (IsSubplotFocused() && !m_lastFocusedSubplotLabel.empty()) {
+        return keel::format("{} — {} — {}", appPrefix, figTitle, m_lastFocusedSubplotLabel);
     }
-    return keel::String::from(appPrefix);
+    return keel::format("{} — {}", appPrefix, figTitle);
 }
 
 void FiguresExplorer::Render(
@@ -418,6 +432,24 @@ void FiguresExplorer::Render(
         }
     }
 
+    keel::usize focusedVisualIdx = 0u;
+    keel::String subSegLabel{};
+    const bool curSubplotFocused = !m_overviewActive && m_focusedAxesId >= 0 && hasScene && figScene.axes.size() > 1u;
+    if (curSubplotFocused) {
+        for (keel::usize k = 0u; k < visualOrder.size(); ++k) {
+            if (figScene.axes[visualOrder[k]].nodeId == m_focusedAxesId) {
+                focusedVisualIdx = k;
+                subSegLabel = FormatSubplotSegmentLabel(k, figScene.axes[visualOrder[k]]);
+                break;
+            }
+        }
+    }
+    if (curSubplotFocused && !subSegLabel.empty()) {
+        m_lastFocusedSubplotLabel = subSegLabel.clone();
+    } else {
+        m_lastFocusedSubplotLabel.clear();
+    }
+
     if (auto root = Column(ui, {
         .gap = 0.0f,
         .width = opts.width,
@@ -485,21 +517,11 @@ void FiguresExplorer::Render(
                 .openChildrenOnClick = false
             });
         }
-        keel::usize focusedVisualIdx = 0u;
-        keel::String subSegLabel{};
-        const bool curSubplotFocused = !m_overviewActive && m_focusedAxesId >= 0 && hasScene && figScene.axes.size() > 1u;
-        if (curSubplotFocused) {
-            for (keel::usize k = 0u; k < visualOrder.size(); ++k) {
-                if (figScene.axes[visualOrder[k]].nodeId == m_focusedAxesId) {
-                    focusedVisualIdx = k;
-                    subSegLabel = FormatSubplotSegmentLabel(k, figScene.axes[visualOrder[k]]);
-                    segs.push_back(AddressBarSegment{
-                        .text = subSegLabel.as_ref(),
-                        .openChildrenOnClick = false
-                    });
-                    break;
-                }
-            }
+        if (curSubplotFocused && !subSegLabel.empty()) {
+            segs.push_back(AddressBarSegment{
+                .text = subSegLabel.as_ref(),
+                .openChildrenOnClick = false
+            });
         }
 
         keel::Array<AddressBarHistoryItem> histItems;
@@ -587,6 +609,15 @@ void FiguresExplorer::Render(
                                 .text = summaries[i].displayTitle.empty() ? keel::format("Figure {}", summaries[i].number) : summaries[i].displayTitle.clone(),
                                 .value = keel::format("{}", summaries[i].number)
                             });
+                        }
+                        if (!m_overviewActive && hasScene && figScene.axes.size() > 1u && curFigNumber > 0) {
+                            for (keel::usize k = 0u; k < visualOrder.size(); ++k) {
+                                const AxesSceneView& ax = figScene.axes[visualOrder[k]];
+                                outComp.push_back(AddressBarEntry{
+                                    .text = keel::format("Figure {} / {}", curFigNumber, FormatSubplotSegmentLabel(k, ax)),
+                                    .value = keel::format("{}/{}", curFigNumber, k + 1u)
+                                });
+                            }
                         }
                     }
                 },
@@ -731,10 +762,26 @@ void FiguresExplorer::Render(
                     });
                 } else if (visualOrder.size() > 1u) {
                     sb.Separator();
-                    sb.Segment({
-                        .text = ui.Format("{} subplots", visualOrder.size()),
-                        .priority = 5
-                    });
+                    bool showedHoveredSubplot = false;
+                    if (cres.hoverSubplotId >= 0) {
+                        for (keel::usize hk = 0u; hk < visualOrder.size(); ++hk) {
+                            const AxesSceneView& hax = figScene.axes[visualOrder[hk]];
+                            if (hax.nodeId == cres.hoverSubplotId) {
+                                sb.Segment({
+                                    .text = ui.Format("{} ({}/{})", FormatSubplotSegmentLabel(hk, hax), hk + 1u, visualOrder.size()),
+                                    .priority = 8
+                                });
+                                showedHoveredSubplot = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!showedHoveredSubplot) {
+                        sb.Segment({
+                            .text = ui.Format("{} subplots", visualOrder.size()),
+                            .priority = 5
+                        });
+                    }
                 }
 
                 if (!m_statusBanner.empty()) {

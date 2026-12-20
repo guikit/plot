@@ -215,7 +215,146 @@ void AxesLayout::ComputeFigureLayout(
             box.legendRect = Rect(keel::round(lx), keel::round(ly), keel::round(legW), keel::round(legH));
         }
 
+        const keel::f32 baseFs = keel::clamp(ax.fontSize * 1.05f, 9.5f, 15.0f);
+        const keel::f32 lblFs = baseFs * 1.1f;
+        const keel::f32 titleFs = baseFs * 1.2f;
+        keel::f32 cardL = box.plotRect.x;
+        keel::f32 cardT = box.plotRect.y;
+        keel::f32 cardR = box.plotRect.Right();
+        keel::f32 cardB = box.plotRect.Bottom();
+
+        const keel::f32 topExtra = (!ax.title.empty() && !ax.subtitle.empty())
+            ? (titleFs * 2.45f)
+            : (!ax.title.empty() ? (titleFs * 1.55f) : 0.0f);
+        cardT = keel::min(cardT, box.plotRect.y - topExtra);
+
+        if (!ax.title.empty() || !ax.subtitle.empty()) {
+            const keel::f32 titleW = ax.title.empty() ? 0.0f : TextUtil::MeasureWidth(ax.title, titleFs, canvas);
+            const keel::f32 subW = ax.subtitle.empty() ? 0.0f : TextUtil::MeasureWidth(ax.subtitle, baseFs, canvas);
+            const keel::f32 tw = keel::max(titleW, subW);
+            const keel::f32 maxSpanW = keel::max(box.outerRect.w + 16.0f, box.plotRect.w + 16.0f);
+            const keel::f32 spanW = keel::min(maxSpanW, keel::max(box.plotRect.w, tw + 12.0f));
+            const keel::f32 cx = box.plotRect.Center().x;
+            cardL = keel::min(cardL, cx - spanW * 0.5f);
+            cardR = keel::max(cardR, cx + spanW * 0.5f);
+        }
+
+        if (ax.polar) {
+            cardL = keel::min(cardL, box.plotRect.x - 20.0f);
+            cardR = keel::max(cardR, box.plotRect.Right() + 20.0f);
+            cardT = keel::min(cardT, box.plotRect.y - 20.0f);
+            cardB = keel::max(cardB, box.plotRect.Bottom() + 20.0f);
+        } else if (ax.is3D) {
+            cardL = keel::min(cardL, box.plotRect.x - 32.0f);
+            cardR = keel::max(cardR, box.plotRect.Right() + 28.0f);
+            cardT = keel::min(cardT, box.plotRect.y - keel::max(topExtra, 12.0f));
+            cardB = keel::max(cardB, box.plotRect.Bottom() + 26.0f);
+        } else if (ax.visible) {
+            const keel::f32 leftNeed = ax.yLabel.empty() ? 34.0f : 52.0f;
+            const keel::f32 rightNeed = ax.yyEnabled ? (ax.yLabel2.empty() ? 34.0f : 52.0f) : 4.0f;
+            const keel::f32 botNeed = ax.xLabel.empty()
+                ? (baseFs + 10.0f)
+                : (baseFs + 10.0f + lblFs * 1.45f);
+            cardL = keel::min(cardL, box.plotRect.x - leftNeed);
+            cardR = keel::max(cardR, box.plotRect.Right() + rightNeed);
+            cardB = keel::max(cardB, box.plotRect.Bottom() + botNeed);
+        }
+
+        if (box.hasColorbar) {
+            keel::f32 cbL = box.colorbarRect.x;
+            keel::f32 cbT = box.colorbarRect.y;
+            keel::f32 cbR = box.colorbarRect.Right();
+            keel::f32 cbB = box.colorbarRect.Bottom();
+            if (box.colorbarHorizontal) {
+                cbB += 20.0f;
+            } else if (ax.colorbarLocation == "westoutside") {
+                cbL -= 26.0f;
+            } else {
+                cbR += ax.colorbarLabel.empty() ? 28.0f : 44.0f;
+            }
+            cardL = keel::min(cardL, cbL);
+            cardT = keel::min(cardT, cbT);
+            cardR = keel::max(cardR, cbR);
+            cardB = keel::max(cardB, cbB);
+        }
+
+        const keel::f32 cardPad = 6.0f;
+        const keel::f32 minCardX = canvasBounds.x + 2.0f;
+        const keel::f32 maxCardX = canvasBounds.Right() - 2.0f;
+        const keel::f32 minCardY = (!singleFocus && !fig.superTitle.empty())
+            ? keel::max(canvasBounds.y + 2.0f, outSuperTitleRect.y + outSuperTitleRect.h * 0.72f)
+            : (canvasBounds.y + 2.0f);
+        const keel::f32 maxCardY = canvasBounds.Bottom() - 2.0f;
+        cardL = keel::round(keel::clamp(cardL - cardPad, minCardX, maxCardX));
+        cardT = keel::round(keel::clamp(cardT - cardPad, minCardY, maxCardY));
+        cardR = keel::round(keel::clamp(cardR + cardPad, cardL, maxCardX));
+        cardB = keel::round(keel::clamp(cardB + cardPad, cardT, maxCardY));
+        box.cardRect = Rect(cardL, cardT, keel::max(4.0f, cardR - cardL), keel::max(4.0f, cardB - cardT));
+
         outBoxes.push_back(box);
+    }
+
+    // De-collide neighboring subplot cardRects so hover frames never overlap.
+    if (nAxes > 1u && !singleFocus) {
+        for (keel::usize i = 0u; i < outBoxes.size(); ++i) {
+            for (keel::usize j = i + 1u; j < outBoxes.size(); ++j) {
+                ResolvedAxesBox& a = outBoxes[i];
+                ResolvedAxesBox& b = outBoxes[j];
+                if (a.cardRect.w < 4.0f || a.cardRect.h < 4.0f ||
+                    b.cardRect.w < 4.0f || b.cardRect.h < 4.0f) {
+                    continue;
+                }
+                if (a.plotRect.Intersects(b.plotRect)) {
+                    continue;
+                }
+                const keel::f32 gapX = keel::max(b.plotRect.x - a.plotRect.Right(), a.plotRect.x - b.plotRect.Right());
+                const keel::f32 gapY = keel::max(b.plotRect.y - a.plotRect.Bottom(), a.plotRect.y - b.plotRect.Bottom());
+
+                if (gapX >= gapY && gapX >= 2.0f) {
+                    const bool yOverlap = (a.cardRect.y < b.cardRect.Bottom()) && (b.cardRect.y < a.cardRect.Bottom());
+                    if (yOverlap) {
+                        const bool aIsLeft = a.plotRect.Center().x <= b.plotRect.Center().x;
+                        ResolvedAxesBox& leftBox = aIsLeft ? a : b;
+                        ResolvedAxesBox& rightBox = aIsLeft ? b : a;
+                        if (leftBox.cardRect.Right() > rightBox.cardRect.x - 2.0f) {
+                            const keel::f32 lo = leftBox.plotRect.Right() + 1.0f;
+                            const keel::f32 hi = rightBox.plotRect.x - 1.0f;
+                            const keel::f32 rawMid = 0.5f * (leftBox.cardRect.Right() + rightBox.cardRect.x);
+                            const keel::f32 midX = keel::round((lo <= hi) ? keel::clamp(rawMid, lo, hi) : (0.5f * (lo + hi)));
+                            const keel::f32 newLeftR = keel::max(leftBox.cardRect.x + 4.0f, midX - 1.0f);
+                            leftBox.cardRect.w = newLeftR - leftBox.cardRect.x;
+                            const keel::f32 rightR = rightBox.cardRect.Right();
+                            const keel::f32 newRightL = keel::min(rightBox.plotRect.x, midX + 1.0f);
+                            if (newRightL > rightBox.cardRect.x && rightR - newRightL >= 4.0f) {
+                                rightBox.cardRect.x = newRightL;
+                                rightBox.cardRect.w = rightR - newRightL;
+                            }
+                        }
+                    }
+                } else if (gapY > gapX && gapY >= 2.0f) {
+                    const bool xOverlap = (a.cardRect.x < b.cardRect.Right()) && (b.cardRect.x < a.cardRect.Right());
+                    if (xOverlap) {
+                        const bool aIsTop = a.plotRect.Center().y <= b.plotRect.Center().y;
+                        ResolvedAxesBox& topBox = aIsTop ? a : b;
+                        ResolvedAxesBox& botBox = aIsTop ? b : a;
+                        if (topBox.cardRect.Bottom() > botBox.cardRect.y - 2.0f) {
+                            const keel::f32 lo = topBox.plotRect.Bottom() + 1.0f;
+                            const keel::f32 hi = botBox.plotRect.y - 1.0f;
+                            const keel::f32 rawMid = 0.5f * (topBox.cardRect.Bottom() + botBox.cardRect.y);
+                            const keel::f32 midY = keel::round((lo <= hi) ? keel::clamp(rawMid, lo, hi) : (0.5f * (lo + hi)));
+                            const keel::f32 newTopB = keel::max(topBox.cardRect.y + 4.0f, midY - 1.0f);
+                            topBox.cardRect.h = newTopB - topBox.cardRect.y;
+                            const keel::f32 botB = botBox.cardRect.Bottom();
+                            const keel::f32 newBotT = keel::min(botBox.plotRect.y, midY + 1.0f);
+                            if (newBotT > botBox.cardRect.y && botB - newBotT >= 4.0f) {
+                                botBox.cardRect.y = newBotT;
+                                botBox.cardRect.h = botB - newBotT;
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -226,7 +365,7 @@ void AxesLayout::CollectVisualSubplotOrder(
     outOrder.clear();
     outOrder.reserve(axes.size());
     for (keel::usize i = 0u; i < axes.size(); ++i) {
-        if (axes[i].visible) {
+        if (axes[i].visible || !axes[i].series.empty() || !axes[i].title.empty() || !axes[i].subtitle.empty()) {
             outOrder.push_back(i);
         }
     }

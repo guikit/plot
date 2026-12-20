@@ -36,6 +36,7 @@ struct FigureToolbarOptions {
     bool canBack = false;
     bool canForward = false;
     bool isSubplotFocused = false;
+    bool isMultiSubplotOverview = false;
     bool showNewFigureButton = false;
     bool showClearButton = false;
     bool showPopoutButton = false;

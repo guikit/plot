@@ -87,14 +87,12 @@ void DrawDataTipCallout(
     const FigureSceneView& fig,
     keel::ArrayRef<AxesInteractiveState> states,
     Rect bounds,
-    keel::i32 activeAxesId,
     keel::i32 focusedAxesId,
     keel::f32 scale
 ) noexcept {
     keel::Fnv1aHasher h;
     h.add_int(fig.figNodeId);
     h.add_int(fig.sceneGeneration);
-    h.add_int(activeAxesId);
     h.add_int(focusedAxesId);
     h.add_int(keel::round_i64(bounds.w));
     h.add_int(keel::round_i64(bounds.h));
@@ -111,6 +109,20 @@ void DrawDataTipCallout(
         h.add_int(ax.gridMinor ? 1 : 0);
         h.add_int(ax.legendVisible ? 1 : 0);
         h.add_int(ax.colorbarVisible ? 1 : 0);
+        h.add_int(ax.xReverse ? 1 : 0);
+        h.add_int(ax.yReverse ? 1 : 0);
+        h.add_int(ax.zReverse ? 1 : 0);
+        h.add_int(ax.xLog ? 1 : 0);
+        h.add_int(ax.yLog ? 1 : 0);
+        h.add_int(ax.hasDataAspect ? 1 : 0);
+        if (ax.hasDataAspect) {
+            h.add_bytes(&ax.darX, sizeof(keel::f64));
+            h.add_bytes(&ax.darY, sizeof(keel::f64));
+        }
+        h.add_bytes(ax.title.data(), ax.title.size());
+        h.add_bytes(ax.subtitle.data(), ax.subtitle.size());
+        h.add_bytes(ax.xLabel.data(), ax.xLabel.size());
+        h.add_bytes(ax.yLabel.data(), ax.yLabel.size());
         h.add_bytes(ax.colormapName.data(), ax.colormapName.size());
         h.add_int(ax.colormapLut.size());
         if (!ax.colormapLut.empty()) {
@@ -179,8 +191,10 @@ void FigureCanvas::Reset() noexcept {
     m_lastNotifiedViewportW = 0u;
     m_lastNotifiedViewportH = 0u;
     m_hasHoverReadout = false;
+    m_hoveredSubplotId = -1;
     m_hasHoverTip = false;
     m_dragMode = DragMode::None;
+    m_dragMoved = false;
     m_wheelLodPending = false;
     m_baseCache.Invalidate();
 }
@@ -222,6 +236,8 @@ void FigureCanvas::SyncStatesFromScene(const FigureSceneView& scene) {
         m_lastNotifiedViewportW = 0u;
         m_lastNotifiedViewportH = 0u;
         m_hasHoverTip = false;
+        m_hoveredSubplotId = -1;
+        m_dragMoved = false;
         m_activeAxesId = scene.currentAxesId;
         m_baseCache.Invalidate();
     } else if (scene.sceneGeneration != m_lastSceneGen) {
@@ -416,25 +432,34 @@ bool FigureCanvas::ExportToFile(
     keel::StringRef filePath,
     IFigureHost* host,
     keel::u32 widthPx,
-    keel::u32 heightPx
+    keel::u32 heightPx,
+    keel::i32 focusedAxesId
 ) {
     if (filePath.empty()) return false;
-    if (host != nullptr && host->ExportFigureToFile(rawScene.figNodeId, fmt, filePath, widthPx, heightPx)) {
+    const keel::i32 reqFocusId = (focusedAxesId == -2) ? m_frameFocusedId : focusedAxesId;
+    const bool isFocusedSubplot = (reqFocusId >= 0) &&
+                                  (rawScene.axes.size() > 1u) &&
+                                  (FindAxes(rawScene, reqFocusId) != nullptr);
+    const keel::i32 exportFocusId = isFocusedSubplot ? reqFocusId : -1;
+    const bool allowHostWholeFigureExport = !isFocusedSubplot || (fmt != ExportFormat::Png && fmt != ExportFormat::Svg);
+    if (host != nullptr && allowHostWholeFigureExport &&
+        host->ExportFigureToFile(rawScene.figNodeId, fmt, filePath, widthPx, heightPx)) {
         return true;
     }
     if (fmt == ExportFormat::Svg) {
-        const bool ok = FigureExporter::SaveSvgToFile(rawScene, filePath, widthPx, heightPx, m_axesStates.as_ref(), m_frameFocusedId);
+        const bool ok = FigureExporter::SaveSvgToFile(rawScene, filePath, widthPx, heightPx, m_axesStates.as_ref(), exportFocusId);
         m_statusBanner = ok
             ? keel::format("Exported SVG '{}'", filePath)
             : keel::format("SVG export failed: '{}'", filePath);
         return ok;
     }
     if (fmt == ExportFormat::Png) {
-        if (FigureExporter::SavePngToFile(rawScene, filePath, widthPx, heightPx, m_axesStates.as_ref(), m_frameFocusedId)) {
+        if (FigureExporter::SavePngToFile(rawScene, filePath, widthPx, heightPx, m_axesStates.as_ref(), exportFocusId)) {
             m_statusBanner = keel::format("Exported PNG '{}' ({}x{})", filePath, widthPx, heightPx);
             return true;
         }
-        if (m_baseCache.valid && !m_baseCache.pixels.empty() && m_baseCache.width > 0u && m_baseCache.height > 0u) {
+        if (m_frameFocusedId == exportFocusId &&
+            m_baseCache.valid && !m_baseCache.pixels.empty() && m_baseCache.width > 0u && m_baseCache.height > 0u) {
             const bool ok = FigureExporter::SaveAbgrPixelsToPng(
                 m_baseCache.pixels.as_ref(), m_baseCache.width, m_baseCache.height, filePath
             );
@@ -478,7 +503,20 @@ void FigureCanvas::TriggerExportDialog(
             filter = {"PostScript (*.eps)", "*.eps"};
             break;
     }
-    const keel::String defName = keel::format("figure_{}.{}", rawScene.figNumber > 0 ? rawScene.figNumber : 1, ext);
+    const keel::i32 figNum = rawScene.figNumber > 0 ? rawScene.figNumber : 1;
+    keel::String defName = keel::format("figure_{}.{}", figNum, ext);
+    if ((fmt == ExportFormat::Png || fmt == ExportFormat::Svg) &&
+        m_frameFocusedId >= 0 && rawScene.axes.size() > 1u &&
+        FindAxes(rawScene, m_frameFocusedId) != nullptr) {
+        keel::Array<keel::usize> order;
+        AxesLayout::CollectVisualSubplotOrder(rawScene.axes, order);
+        for (keel::usize k = 0u; k < order.size(); ++k) {
+            if (rawScene.axes[order[k]].nodeId == m_frameFocusedId) {
+                defName = keel::format("figure_{}_subplot_{}.{}", figNum, k + 1u, ext);
+                break;
+            }
+        }
+    }
     const FileDialogFilter filters[2] = {filter, {"All Files (*.*)", "*.*"}};
 
     FileDialogOptions dopts;
@@ -510,6 +548,8 @@ FigureCanvasResponse FigureCanvas::Render(
         m_lastNotifiedViewportW = 0u;
         m_lastNotifiedViewportH = 0u;
         m_hasHoverTip = false;
+        m_hoveredSubplotId = -1;
+        m_dragMoved = false;
         m_activeAxesId = rawScene.currentAxesId;
         m_baseCache.Invalidate();
     } else {
@@ -574,10 +614,14 @@ FigureCanvasResponse FigureCanvas::Render(
         }
     }
 
-    const AxesSceneView* activeAx = FindAxes(scene, m_activeAxesId);
-    const AxesInteractiveState* activeSt = (activeAx != nullptr) ? FindAxesState(activeAx->nodeId) : nullptr;
     const bool curSubplotFocused = (opts.focusedAxesId >= 0) && (scene.axes.size() > 1u) && (FindAxes(scene, opts.focusedAxesId) != nullptr);
     const keel::i32 effectiveFocusedId = curSubplotFocused ? opts.focusedAxesId : -1;
+    if (curSubplotFocused) {
+        m_activeAxesId = effectiveFocusedId;
+    }
+    const AxesSceneView* activeAx = FindAxes(scene, m_activeAxesId);
+    const AxesInteractiveState* activeSt = (activeAx != nullptr) ? FindAxesState(activeAx->nodeId) : nullptr;
+    const bool hasFocusSubplotCb = opts.onFocusSubplot ? true : false;
 
     if (opts.showToolbar) {
         FigureToolbarOptions tOpts;
@@ -588,6 +632,7 @@ FigureCanvasResponse FigureCanvas::Render(
         tOpts.canBack = (activeSt != nullptr) && activeSt->CanUndo();
         tOpts.canForward = (activeSt != nullptr) && activeSt->CanRedo();
         tOpts.isSubplotFocused = curSubplotFocused;
+        tOpts.isMultiSubplotOverview = (scene.axes.size() > 1u) && !curSubplotFocused && hasFocusSubplotCb;
         tOpts.showNewFigureButton = opts.showNewFigureButton;
         tOpts.showClearButton = opts.showClearButton;
         tOpts.showPopoutButton = opts.showPopoutButton;
@@ -699,7 +744,7 @@ FigureCanvasResponse FigureCanvas::Render(
             );
 
             const keel::u64 curHash = ComputeSceneCacheHash(
-                fscene, self->m_axesStates.as_ref(), bounds, self->m_activeAxesId, focusedId, canvas.GetScale()
+                fscene, self->m_axesStates.as_ref(), bounds, focusedId, canvas.GetScale()
             );
             const bool canUseCache = canvas.UsesCpuFramebuffer();
             bool restored = false;
@@ -726,6 +771,19 @@ FigureCanvasResponse FigureCanvas::Render(
                         self->m_baseCache.rect = bounds;
                         self->m_baseCache.stateHash = curHash;
                         self->m_baseCache.valid = true;
+                    }
+                }
+            }
+
+            // Post-cache subplot hover highlight card overlay (zero base-cache invalidation)
+            if (focusedId < 0 && fscene.axes.size() > 1u && self->m_hoveredSubplotId >= 0) {
+                for (keel::usize b = 0u; b < self->m_layoutBoxes.size(); ++b) {
+                    const ResolvedAxesBox& hbox = self->m_layoutBoxes[b];
+                    if (hbox.axesNodeId == self->m_hoveredSubplotId &&
+                        hbox.cardRect.w >= 4.0f && hbox.cardRect.h >= 4.0f) {
+                        const Color hoverAccent = self->m_frameTheme.EnsureReadableAccent(accent, fscene.bgColor, 2.6f);
+                        canvas.DrawRoundRect(hbox.cardRect, 5.0f, hoverAccent.WithAlpha(16u), hoverAccent.WithAlpha(175u), 1.25f);
+                        break;
                     }
                 }
             }
@@ -817,26 +875,97 @@ FigureCanvasResponse FigureCanvas::Render(
     bool overYLeftRuler = false;
     bool overYRightRuler = false;
 
-    if (cres.hovered || m_dragMode != DragMode::None) {
-        for (keel::usize i = 0u; i < scene.axes.size() && i < m_layoutBoxes.size(); ++i) {
+    const bool canDrillDownSubplots = (scene.axes.size() > 1u) && (effectiveFocusedId < 0) && hasFocusSubplotCb;
+    const bool mouseOverOpenPopup = ui.IsPointInOpenPopup(mouse);
+
+    if ((cres.hovered && !mouseOverOpenPopup) || m_dragMode != DragMode::None) {
+        // First pass: strict plotRect hit (topmost / reverse paint order)
+        for (keel::usize k = scene.axes.size(); k > 0u; --k) {
+            const keel::usize i = k - 1u;
+            if (i >= m_layoutBoxes.size()) continue;
             if (effectiveFocusedId >= 0 && scene.axes[i].nodeId != effectiveFocusedId) continue;
             const Rect pr = m_layoutBoxes[i].plotRect;
             if (pr.w < 4.0f || pr.h < 4.0f) continue;
-            const Rect xBand(pr.x, pr.Bottom(), pr.w, 34.0f);
-            const Rect ylBand(pr.x - 56.0f, pr.y, 56.0f, pr.h);
-            const Rect yrBand(pr.Right(), pr.y, 56.0f, pr.h);
             if (pr.Contains(mouse)) { hitIdx = i; break; }
-            if (xBand.Contains(mouse)) { hitIdx = i; overXRuler = true; break; }
-            if (ylBand.Contains(mouse)) { hitIdx = i; overYLeftRuler = true; break; }
-            if (scene.axes[i].yyEnabled && yrBand.Contains(mouse)) { hitIdx = i; overYRightRuler = true; break; }
+        }
+        // Second pass: ruler bands only for visible 2D Cartesian axes (clamped to cardRect in multi-subplot overview)
+        if (hitIdx == keel::kInvalidIndex) {
+            const bool clampToCard = (scene.axes.size() > 1u && effectiveFocusedId < 0);
+            for (keel::usize k = scene.axes.size(); k > 0u; --k) {
+                const keel::usize i = k - 1u;
+                if (i >= m_layoutBoxes.size()) continue;
+                const AxesSceneView& ax = scene.axes[i];
+                if (effectiveFocusedId >= 0 && ax.nodeId != effectiveFocusedId) continue;
+                if (!ax.visible || ax.polar || ax.is3D) continue;
+                const Rect pr = m_layoutBoxes[i].plotRect;
+                if (pr.w < 4.0f || pr.h < 4.0f) continue;
+                if (clampToCard && !m_layoutBoxes[i].cardRect.Contains(mouse)) continue;
+                const Rect xBand(pr.x, pr.Bottom(), pr.w, 34.0f);
+                const Rect ylBand(pr.x - 56.0f, pr.y, 56.0f, pr.h);
+                const Rect yrBand(pr.Right(), pr.y, 56.0f, pr.h);
+                if (xBand.Contains(mouse)) { hitIdx = i; overXRuler = true; break; }
+                if (ylBand.Contains(mouse)) { hitIdx = i; overYLeftRuler = true; break; }
+                if (ax.yyEnabled && yrBand.Contains(mouse)) { hitIdx = i; overYRightRuler = true; break; }
+            }
         }
     }
 
-    if (cres.hovered && ui.IsMouseClicked(MouseButton::Right) && hitIdx != keel::kInvalidIndex) {
-        m_activeAxesId = scene.axes[hitIdx].nodeId;
+    keel::usize cardHitIdx = keel::kInvalidIndex;
+    if (cres.hovered && !mouseOverOpenPopup) {
+        for (keel::usize k = scene.axes.size(); k > 0u; --k) {
+            const keel::usize i = k - 1u;
+            if (i >= m_layoutBoxes.size()) continue;
+            if (effectiveFocusedId >= 0 && scene.axes[i].nodeId != effectiveFocusedId) continue;
+            const Rect pr = m_layoutBoxes[i].plotRect;
+            if (pr.w >= 4.0f && pr.h >= 4.0f && pr.Contains(mouse)) {
+                cardHitIdx = i;
+                break;
+            }
+        }
+        if (cardHitIdx == keel::kInvalidIndex) {
+            for (keel::usize k = scene.axes.size(); k > 0u; --k) {
+                const keel::usize i = k - 1u;
+                if (i >= m_layoutBoxes.size()) continue;
+                if (effectiveFocusedId >= 0 && scene.axes[i].nodeId != effectiveFocusedId) continue;
+                const Rect cr = m_layoutBoxes[i].cardRect;
+                if (cr.w >= 4.0f && cr.h >= 4.0f && cr.Contains(mouse)) {
+                    cardHitIdx = i;
+                    break;
+                }
+            }
+        }
     }
 
-    if (hitIdx != keel::kInvalidIndex) {
+    const keel::i32 nextHoveredSubplot = (canDrillDownSubplots && m_dragMode == DragMode::None && cardHitIdx != keel::kInvalidIndex)
+        ? scene.axes[cardHitIdx].nodeId
+        : -1;
+    if (nextHoveredSubplot != m_hoveredSubplotId) {
+        m_hoveredSubplotId = nextHoveredSubplot;
+        ui.RequestRepaint(2);
+    }
+
+    if (cres.hovered && !mouseOverOpenPopup && ui.IsMouseClicked(MouseButton::Right) && cardHitIdx != keel::kInvalidIndex) {
+        m_activeAxesId = scene.axes[cardHitIdx].nodeId;
+    }
+
+    const bool overLegend = (cardHitIdx != keel::kInvalidIndex) &&
+                            m_layoutBoxes[cardHitIdx].hasLegend &&
+                            m_layoutBoxes[cardHitIdx].legendRect.Contains(mouse);
+    bool subplotDrilledDown = false;
+    if (canDrillDownSubplots && cardHitIdx != keel::kInvalidIndex && !overLegend && ui.IsMouseDoubleClicked()) {
+        ui.ConsumeMouseClick();
+        m_dragMode = DragMode::None;
+        m_dragMoved = false;
+        m_activeAxesId = scene.axes[cardHitIdx].nodeId;
+        m_hoveredSubplotId = -1;
+        opts.onFocusSubplot(m_activeAxesId);
+        ui.RequestRepaint(2);
+        subplotDrilledDown = true;
+    } else if (cres.hovered && !mouseOverOpenPopup && cardHitIdx != keel::kInvalidIndex && hitIdx == keel::kInvalidIndex && ui.IsMouseClicked(MouseButton::Left)) {
+        m_activeAxesId = scene.axes[cardHitIdx].nodeId;
+    }
+
+    if (!subplotDrilledDown && hitIdx != keel::kInvalidIndex) {
         const AxesSceneView& ax = scene.axes[hitIdx];
         const ResolvedAxesBox& box = m_layoutBoxes[hitIdx];
         AxesInteractiveState* st = FindOrCreateAxesState(ax);
@@ -921,7 +1050,8 @@ FigureCanvasResponse FigureCanvas::Render(
         }
 
         // Click / Double-click / Drag start
-        if (ui.IsMouseDoubleClicked() && box.plotRect.Contains(mouse)) {
+        if (!canDrillDownSubplots && ui.IsMouseDoubleClicked() && box.plotRect.Contains(mouse) &&
+            !(box.hasLegend && box.legendRect.Contains(mouse))) {
             ui.ConsumeMouseClick();
             m_activeAxesId = ax.nodeId;
             RestoreAxesAutoView(scene, ax.nodeId, opts.host);
@@ -1005,18 +1135,21 @@ FigureCanvasResponse FigureCanvas::Render(
                 } else if (m_tool == PlotTool::Orbit3D || (ax.is3D && m_tool != PlotTool::BoxZoom && !shift)) {
                     m_dragMode = DragMode::Orbit3D;
                     m_dragAxesId = ax.nodeId;
+                    m_dragMoved = false;
                     m_dragStartMouse = mouse;
                     m_dragCurMouse = mouse;
                     m_dragStartSnap = st->CurrentSnapshot();
                 } else if (m_tool == PlotTool::BoxZoom || shift) {
                     m_dragMode = DragMode::BoxZoom;
                     m_dragAxesId = ax.nodeId;
+                    m_dragMoved = false;
                     m_dragStartMouse = mouse;
                     m_dragCurMouse = mouse;
                     m_dragStartSnap = st->CurrentSnapshot();
                 } else {
                     m_dragMode = DragMode::Pan;
                     m_dragAxesId = ax.nodeId;
+                    m_dragMoved = false;
                     m_dragStartMouse = mouse;
                     m_dragCurMouse = mouse;
                     m_dragStartSnap = st->CurrentSnapshot();
@@ -1026,6 +1159,7 @@ FigureCanvasResponse FigureCanvas::Render(
             m_activeAxesId = ax.nodeId;
             m_dragMode = DragMode::Pan;
             m_dragAxesId = ax.nodeId;
+            m_dragMoved = false;
             m_dragStartMouse = mouse;
             m_dragCurMouse = mouse;
             m_dragStartSnap = st->CurrentSnapshot();
@@ -1049,7 +1183,10 @@ FigureCanvasResponse FigureCanvas::Render(
         if (held && dax != nullptr && st != nullptr && pr.w > 8.0f && pr.h > 8.0f) {
             const keel::f32 dx = mouse.x - m_dragStartMouse.x;
             const keel::f32 dy = mouse.y - m_dragStartMouse.y;
-            if (m_dragMode == DragMode::Pan) {
+            if (!m_dragMoved && (keel::abs(dx) > 1.5f || keel::abs(dy) > 1.5f)) {
+                m_dragMoved = true;
+            }
+            if (m_dragMode == DragMode::Pan && m_dragMoved) {
                 st->xLo = m_dragStartSnap.xLo;
                 st->xHi = m_dragStartSnap.xHi;
                 st->yLo = m_dragStartSnap.yLo;
@@ -1064,7 +1201,7 @@ FigureCanvasResponse FigureCanvas::Render(
                 st->hasLocalLimits = true;
                 PropagateLinkedAxes(scene, *dax, *st);
                 m_baseCache.Invalidate();
-            } else if (m_dragMode == DragMode::Orbit3D) {
+            } else if (m_dragMode == DragMode::Orbit3D && m_dragMoved) {
                 st->viewAz = m_dragStartSnap.viewAz - keel::as<keel::f64>(dx) * 0.45;
                 st->viewEl = keel::clamp(m_dragStartSnap.viewEl + keel::as<keel::f64>(dy) * 0.45, -89.9, 89.9);
                 st->hasLocalView = true;
@@ -1074,14 +1211,18 @@ FigureCanvasResponse FigureCanvas::Render(
         } else if (!held) {
             if (dax != nullptr && st != nullptr && pr.w > 8.0f && pr.h > 8.0f) {
                 if (m_dragMode == DragMode::Pan) {
-                    if (keel::abs(m_dragCurMouse.x - m_dragStartMouse.x) > 1.5f ||
-                        keel::abs(m_dragCurMouse.y - m_dragStartMouse.y) > 1.5f) {
+                    if (m_dragMoved) {
                         CommitLimits(scene, *st, *dax, opts.host);
                         out.limitsCommitted = true;
                     }
                 } else if (m_dragMode == DragMode::Orbit3D) {
-                    CommitView3D(scene, *st, opts.host);
-                    out.view3DCommitted = true;
+                    if (m_dragMoved) {
+                        CommitView3D(scene, *st, opts.host);
+                        out.view3DCommitted = true;
+                    } else {
+                        st->viewAz = m_dragStartSnap.viewAz;
+                        st->viewEl = m_dragStartSnap.viewEl;
+                    }
                 } else if (m_dragMode == DragMode::BoxZoom) {
                     const keel::f32 x0 = keel::clamp(keel::min(m_dragStartMouse.x, m_dragCurMouse.x), pr.x, pr.Right());
                     const keel::f32 x1 = keel::clamp(keel::max(m_dragStartMouse.x, m_dragCurMouse.x), pr.x, pr.Right());
@@ -1102,12 +1243,13 @@ FigureCanvasResponse FigureCanvas::Render(
                 }
             }
             m_dragMode = DragMode::None;
+            m_dragMoved = false;
             ui.RequestRepaint(2);
         }
     }
 
     // Manipulation cursors (Default at rest; Grabbing during active pan/orbit; Crosshair for BoxZoom / DataCursor)
-    if (m_dragMode == DragMode::Pan || m_dragMode == DragMode::Orbit3D) {
+    if ((m_dragMode == DragMode::Pan || m_dragMode == DragMode::Orbit3D) && m_dragMoved) {
         ui.SetCursor(CursorType::Grabbing);
     } else if (m_dragMode == DragMode::BoxZoom) {
         ui.SetCursor(CursorType::Crosshair);
@@ -1206,6 +1348,7 @@ FigureCanvasResponse FigureCanvas::Render(
 
     out.hasHoverReadout = m_hasHoverReadout;
     out.hoverAxesId = m_hoverAxesId;
+    out.hoverSubplotId = m_hoveredSubplotId;
     out.hoverDataX = m_hoverDataX;
     out.hoverDataY = m_hoverDataY;
     out.activeAxesId = m_activeAxesId;

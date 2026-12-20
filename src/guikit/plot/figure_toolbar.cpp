@@ -87,7 +87,9 @@ void FigureToolbar::Render(
 
         if (Button(ui, {
             .text = "Home",
-            .tooltip = "Restore Auto Limits & Default View (Double-click plot)",
+            .tooltip = opts.isMultiSubplotOverview
+                ? "Restore Auto Limits & Default View (Home / R)"
+                : "Restore Auto Limits & Default View (Double-click plot or Home / R)",
             .disabled = !hasAxes,
             .size = UiSize::Xs,
             .style = ButtonStyle::Ghost

@@ -1147,6 +1147,451 @@ void TestSubplotTopMarginAndAspectTitleSpan() {
     Check(boxes.size() == 2u, "Subplot top margin test produced 2 layout boxes");
     Check(boxes[0u].plotRect.y >= 18.0f, "Top-row subplot preserves at least 18px top margin for title");
     Check(boxes[0u].outerRect.w >= boxes[0u].plotRect.w, "Subplot outerRect spans full cell width for title centering");
+
+    // Verify FigureCanvas pixel cache hits on identical scene and invalidates on title/yReverse/dataAspect change at constant generation
+    struct SpyCacheCanvas final : public NullCanvas, public ICpuSurfaceCanvas {
+        keel::u32 restoreCount = 0u;
+        keel::u32 captureCount = 0u;
+        ICpuSurfaceCanvas* QueryCpuSurface() noexcept override { return this; }
+        const ICpuSurfaceCanvas* QueryCpuSurface() const noexcept override { return this; }
+        SurfacePixelFormat GetPixelFormat() const noexcept override { return SurfacePixelFormat::ABGR8888_Premul; }
+        void SetTarget(keel::u32*, keel::u32, keel::u32, keel::u32) override {}
+        bool CaptureRegion(Rect, keel::Array<keel::u32>& outPixels, keel::u32& outW, keel::u32& outH) override {
+            ++captureCount;
+            outW = 16u;
+            outH = 16u;
+            outPixels.resize(16u * 16u, 0xFFFFFFFFu);
+            return true;
+        }
+        bool RestoreRegion(Rect, PixelRef) override {
+            ++restoreCount;
+            return true;
+        }
+    };
+
+    FigureDocument cdoc;
+    auto& cax = cdoc.AddAxes("Title A");
+    keel::f64 cx[2] = {0.0, 1.0};
+    keel::f64 cy[2] = {0.0, 1.0};
+    cax.AddLine("ln", keel::ArrayRef<keel::f64>(cx, 2u), keel::ArrayRef<keel::f64>(cy, 2u));
+
+    FigureCanvas fc;
+    FigureCanvasOptions fopts;
+    fopts.showToolbar = false;
+    SpyCacheCanvas spy;
+    Context ui;
+    auto renderOnce = [&]() {
+        ui.InvalidateAll();
+        ui.BeginFrame({400.0f, 300.0f});
+        keel::discard(fc.Render(ui, cdoc.BuildView(arena), fopts));
+        ui.EndFrame(spy);
+    };
+
+    renderOnce();
+    Check(spy.captureCount == 1u && spy.restoreCount == 0u, "FigureCanvas captures initial base cache");
+    renderOnce();
+    Check(spy.captureCount == 1u && spy.restoreCount == 1u, "FigureCanvas reuses base cache on identical scene");
+
+    cax.title = keel::String::from("Title B");
+    renderOnce();
+    Check(spy.captureCount == 2u && spy.restoreCount == 1u, "FigureCanvas invalidates base cache when title changes");
+
+    cax.yReverse = true;
+    renderOnce();
+    Check(spy.captureCount == 3u && spy.restoreCount == 1u, "FigureCanvas invalidates base cache when yReverse changes");
+
+    cax.hasDataAspect = true;
+    cax.darX = 1.0;
+    cax.darY = 2.0;
+    renderOnce();
+    Check(spy.captureCount == 4u && spy.restoreCount == 1u, "FigureCanvas invalidates base cache when DataAspectRatio changes");
+}
+
+void TestSubplotHoverHighlightAndDoubleClickDrillDown() {
+    using namespace guikit;
+    using namespace guikit::plot;
+
+    // 1. Mixed imshow (visible=false) + plot (visible=true) visual order & non-overlapping cardRects
+    {
+        keel::Arena arena(64u * 1024u);
+        FigureDocument doc;
+        auto& ax1 = doc.AddSubplot(2, 2, 1, "1. Source Image");
+        ax1.visible = false;
+        ax1.posLeft = 0.08; ax1.posBottom = 0.55; ax1.posWidth = 0.38; ax1.posHeight = 0.35;
+        auto& ax2 = doc.AddSubplot(2, 2, 2, "2. Filtered Image");
+        ax2.visible = false;
+        ax2.posLeft = 0.54; ax2.posBottom = 0.55; ax2.posWidth = 0.38; ax2.posHeight = 0.35;
+        auto& ax3 = doc.AddSubplot(2, 2, 3, "3. Histogram");
+        ax3.visible = true;
+        ax3.posLeft = 0.08; ax3.posBottom = 0.10; ax3.posWidth = 0.84; ax3.posHeight = 0.32;
+        keel::f64 x[2] = {0.0, 1.0};
+        keel::f64 y[2] = {0.0, 2.0};
+        ax3.AddLine("h", keel::ArrayRef<keel::f64>(x, 2u), keel::ArrayRef<keel::f64>(y, 2u));
+
+        const FigureSceneView view = doc.BuildView(arena);
+        keel::Array<keel::usize> order;
+        AxesLayout::CollectVisualSubplotOrder(view.axes, order);
+        Check(order.size() == 3u, "CollectVisualSubplotOrder includes hidden imshow subplots with visible plot");
+        if (order.size() == 3u) {
+            Check(view.axes[order[0u]].nodeId == ax1.nodeId, "Visual order[0] is top-left imshow subplot");
+            Check(view.axes[order[1u]].nodeId == ax2.nodeId, "Visual order[1] is top-right imshow subplot");
+            Check(view.axes[order[2u]].nodeId == ax3.nodeId, "Visual order[2] is bottom plot subplot");
+        }
+
+        NullCanvas nullCanvas;
+        Rect superRect{};
+        keel::Array<ResolvedAxesBox> boxes;
+        AxesLayout::ComputeFigureLayout(view, {}, Rect(0.0f, 0.0f, 900.0f, 640.0f), &nullCanvas, superRect, boxes);
+        Check(boxes.size() == 3u, "Mixed subplot layout produces 3 boxes");
+        for (keel::usize i = 0u; i < boxes.size(); ++i) {
+            Check(boxes[i].cardRect.Contains(boxes[i].plotRect.Center()), "cardRect encloses plotRect center");
+            Check(boxes[i].cardRect.y < boxes[i].plotRect.y, "cardRect extends above plotRect for title");
+        }
+        Check(!boxes[0u].cardRect.Intersects(boxes[1u].cardRect), "Top-left and top-right cardRects do not overlap");
+        Check(!boxes[0u].cardRect.Intersects(boxes[2u].cardRect), "Top-left and bottom cardRects do not overlap");
+        Check(!boxes[1u].cardRect.Intersects(boxes[2u].cardRect), "Top-right and bottom cardRects do not overlap");
+    }
+
+    // 2. 60+ FPS overlay hover highlight without base-cache invalidation (plotRect + title inside cardRect)
+    {
+        struct SpyCacheCanvas final : public NullCanvas, public ICpuSurfaceCanvas {
+            keel::u32 restoreCount = 0u;
+            keel::u32 captureCount = 0u;
+            ICpuSurfaceCanvas* QueryCpuSurface() noexcept override { return this; }
+            const ICpuSurfaceCanvas* QueryCpuSurface() const noexcept override { return this; }
+            SurfacePixelFormat GetPixelFormat() const noexcept override { return SurfacePixelFormat::ABGR8888_Premul; }
+            void SetTarget(keel::u32*, keel::u32, keel::u32, keel::u32) override {}
+            bool CaptureRegion(Rect, keel::Array<keel::u32>& outPixels, keel::u32& outW, keel::u32& outH) override {
+                ++captureCount;
+                outW = 16u;
+                outH = 16u;
+                outPixels.resize(16u * 16u, 0xFFFFFFFFu);
+                return true;
+            }
+            bool RestoreRegion(Rect, PixelRef) override {
+                ++restoreCount;
+                return true;
+            }
+        };
+
+        keel::Arena arena(64u * 1024u);
+        FigureDocument doc;
+        auto& ax1 = doc.AddSubplot(1, 2, 1, "Left Ray");
+        auto& ax2 = doc.AddSubplot(1, 2, 2, "Right Ray");
+        keel::f64 x[2] = {0.0, 10.0};
+        keel::f64 y[2] = {0.0, 5.0};
+        ax1.AddLine("s1", keel::ArrayRef<keel::f64>(x, 2u), keel::ArrayRef<keel::f64>(y, 2u));
+        ax2.AddLine("s2", keel::ArrayRef<keel::f64>(x, 2u), keel::ArrayRef<keel::f64>(y, 2u));
+        const FigureSceneView scene = doc.BuildView(arena);
+
+        FigureCanvas fc;
+        FigureCanvasOptions opts;
+        opts.showToolbar = false;
+        opts.onFocusSubplot = [&](keel::i32) {};
+        SpyCacheCanvas spy;
+        Context ui;
+
+        auto renderAt = [&](Vec2 pos, bool invalidate = true) {
+            if (invalidate) ui.InvalidateAll();
+            ui.BeginFrame({900.0f, 520.0f});
+            ui.OnMouseMove(pos);
+            keel::discard(fc.Render(ui, scene, opts));
+            ui.EndFrame(spy);
+        };
+
+        renderAt({5.0f, 5.0f});
+        Check(spy.captureCount == 1u && spy.restoreCount == 0u, "Multi-subplot hover test captures initial cache once");
+        Check(fc.LayoutBoxes().size() == 2u, "Multi-subplot hover test has 2 layout boxes");
+
+        const ResolvedAxesBox b1 = fc.LayoutBoxes()[0u];
+        const ResolvedAxesBox b2 = fc.LayoutBoxes()[1u];
+
+        renderAt(b1.plotRect.Center());
+        Check(fc.HoveredSubplotId() == ax1.nodeId, "Hovering subplot 1 plotRect highlights subplot 1");
+        Check(ui.GetCursor() == CursorType::Default, "Hovering subplot 1 keeps Default cursor");
+        Check(spy.captureCount == 1u && spy.restoreCount == 1u, "Hovering subplot 1 reuses base cache");
+
+        const Vec2 b2TitlePt(b2.plotRect.Center().x, 0.5f * (b2.cardRect.y + b2.plotRect.y));
+        renderAt(b2TitlePt);
+        Check(fc.HoveredSubplotId() == ax2.nodeId, "Hovering subplot 2 title inside cardRect highlights subplot 2");
+        Check(ui.GetCursor() == CursorType::Default, "Hovering subplot 2 title keeps Default cursor");
+        Check(spy.captureCount == 1u && spy.restoreCount == 2u, "Switching subplot hover reuses base cache");
+
+        renderAt({950.0f, 550.0f});
+        Check(fc.HoveredSubplotId() == -1, "Leaving canvas clears hovered subplot id");
+        Check(spy.captureCount == 1u && spy.restoreCount == 3u, "Clearing subplot hover reuses base cache");
+    }
+
+    // 3. FiguresExplorer double-click drill-down (on title inside cardRect) vs leaf double-click zoom reset
+    {
+        InMemoryFigureHost host;
+        auto& f = host.AddFigure("Drill Test");
+        auto& ax1 = f.AddSubplot(1, 2, 1, "Direct Ray");
+        auto& ax2 = f.AddSubplot(1, 2, 2, "Backwall Leg");
+        keel::f64 x[2] = {0.0, 10.0};
+        keel::f64 y[2] = {0.0, 10.0};
+        ax1.AddLine("d", keel::ArrayRef<keel::f64>(x, 2u), keel::ArrayRef<keel::f64>(y, 2u));
+        ax2.AddLine("b", keel::ArrayRef<keel::f64>(x, 2u), keel::ArrayRef<keel::f64>(y, 2u));
+
+        FiguresExplorer explorer;
+        Context ui;
+        NullCanvas canvas;
+        const Vec2 vp{960.0f, 600.0f};
+        explorer.OpenFigure(f.figNodeId, -1);
+
+        auto pump = [&](keel::u32 n) {
+            for (keel::u32 i = 0u; i < n; ++i) {
+                ui.BeginFrame(vp);
+                explorer.Render(ui, host);
+                ui.EndFrame(canvas);
+            }
+        };
+        auto dblClick = [&](Vec2 pos) {
+            ui.AdvanceTime(0.6);
+            ui.BeginFrame(vp);
+            ui.OnMouseMove(pos);
+            ui.OnMouseDown(MouseButton::Left);
+            explorer.Render(ui, host);
+            ui.EndFrame(canvas);
+
+            ui.BeginFrame(vp);
+            ui.OnMouseUp(MouseButton::Left);
+            explorer.Render(ui, host);
+            ui.EndFrame(canvas);
+
+            ui.AdvanceTime(0.08);
+            ui.BeginFrame(vp);
+            ui.OnMouseDown(MouseButton::Left);
+            explorer.Render(ui, host);
+            ui.EndFrame(canvas);
+
+            ui.BeginFrame(vp);
+            ui.OnMouseUp(MouseButton::Left);
+            explorer.Render(ui, host);
+            ui.EndFrame(canvas);
+        };
+
+        pump(2u);
+        Check(explorer.NavLevel() == FigureNavLevel::SingleFigure, "Explorer starts at SingleFigure overview");
+        Check(explorer.Canvas().LayoutBoxes().size() == 2u, "Explorer lays out 2 subplots");
+        const ResolvedAxesBox b2 = explorer.Canvas().LayoutBoxes()[1u];
+        const Vec2 titlePt(b2.plotRect.Center().x, 0.5f * (b2.cardRect.y + b2.plotRect.y));
+
+        dblClick(titlePt);
+        pump(2u);
+        Check(explorer.NavLevel() == FigureNavLevel::SingleSubplot, "Double-clicking subplot 2 title drills into SingleSubplot");
+        Check(explorer.IsSubplotFocused(), "Explorer reports IsSubplotFocused after double-click");
+        Check(explorer.FocusedAxesId() == ax2.nodeId, "Explorer focuses subplot 2 axes id");
+        Check(explorer.Canvas().HoveredSubplotId() == -1, "Hover highlight clears after drill-down");
+        Check(explorer.CanGoBack(), "Explorer records history for drill-down");
+
+        // Zoom in while focused, then double-click leaf plotRect -> resets zoom without exiting focus
+        keel::Arena arena(64u * 1024u);
+        FigureSceneView fview{};
+        Check(host.TryGetFigureScene(f.figNodeId, f.generation, arena, fview), "TryGetFigureScene succeeds for leaf zoom reset");
+        explorer.Canvas().ApplyStepZoom(fview, 0.5, &host);
+        pump(1u);
+        bool hasLocalBefore = false;
+        for (keel::usize i = 0u; i < explorer.Canvas().InteractiveStates().size(); ++i) {
+            if (explorer.Canvas().InteractiveStates()[i].axesNodeId == ax2.nodeId) {
+                hasLocalBefore = explorer.Canvas().InteractiveStates()[i].hasLocalLimits;
+            }
+        }
+        Check(hasLocalBefore, "Leaf subplot zoomed in sets hasLocalLimits");
+
+        const Vec2 leafCenter = explorer.Canvas().LayoutBoxes()[1u].plotRect.Center();
+        dblClick(leafCenter);
+        pump(2u);
+        Check(explorer.IsSubplotFocused(), "Double-clicking focused leaf subplot keeps focus");
+        bool hasLocalAfter = true;
+        for (keel::usize i = 0u; i < explorer.Canvas().InteractiveStates().size(); ++i) {
+            if (explorer.Canvas().InteractiveStates()[i].axesNodeId == ax2.nodeId) {
+                hasLocalAfter = explorer.Canvas().InteractiveStates()[i].hasLocalLimits;
+            }
+        }
+        Check(!hasLocalAfter, "Double-clicking focused leaf subplot restores auto limits");
+
+        explorer.GoBack();
+        pump(1u);
+        Check(explorer.NavLevel() == FigureNavLevel::SingleFigure, "GoBack from focused subplot returns to SingleFigure");
+    }
+
+    // 4. Stationary 3D click-release does not pollute Undo/Redo history
+    {
+        keel::Arena arena(64u * 1024u);
+        FigureDocument doc3d;
+        auto& ax = doc3d.AddAxes("3D");
+        ax.is3D = true;
+        ax.viewAz = -37.5;
+        ax.viewEl = 30.0;
+        ax.hasExplicitZLim = true; ax.zLo = 0.0; ax.zHi = 2.0;
+        keel::f64 x[2] = {0.0, 1.0};
+        keel::f64 y[2] = {0.0, 1.0};
+        keel::f64 z[4] = {0.0, 1.0, 0.5, 1.5};
+        ax.AddSurface(keel::ArrayRef<keel::f64>(x, 2u), keel::ArrayRef<keel::f64>(y, 2u), keel::ArrayRef<keel::f64>(z, 4u), 2u, 2u);
+        const FigureSceneView scene3d = doc3d.BuildView(arena);
+
+        FigureCanvas fc;
+        FigureCanvasOptions opts;
+        opts.showToolbar = false;
+        Context ui;
+        NullCanvas nullCanvas;
+
+        ui.BeginFrame({480.0f, 360.0f});
+        keel::discard(fc.Render(ui, scene3d, opts));
+        ui.EndFrame(nullCanvas);
+        const Vec2 center = fc.LayoutBoxes()[0u].plotRect.Center();
+
+        ui.BeginFrame({480.0f, 360.0f});
+        ui.OnMouseMove(center);
+        ui.OnMouseDown(MouseButton::Left);
+        keel::discard(fc.Render(ui, scene3d, opts));
+        ui.EndFrame(nullCanvas);
+        Check(ui.GetCursor() == CursorType::Default, "Stationary 3D press keeps Default cursor before drag threshold");
+
+        ui.BeginFrame({480.0f, 360.0f});
+        ui.OnMouseUp(MouseButton::Left);
+        keel::discard(fc.Render(ui, scene3d, opts));
+        ui.EndFrame(nullCanvas);
+        Check(!fc.InteractiveStates().empty() && !fc.InteractiveStates()[0u].CanUndo(),
+              "Stationary 3D click-release does not push Orbit3D history snapshot");
+    }
+
+    // 5. Tight 3x3 grid (unit_1.m geometry): hovering/double-clicking Row 2 Subplot 4 title hits Subplot 4 (not Row 1 ruler band)
+    {
+        InMemoryFigureHost host;
+        auto& f = host.AddFigure("Grid 3x3");
+        const keel::f64 lefts[3] = {0.1300, 0.4108, 0.6916};
+        const keel::f64 bottoms[3] = {0.7093, 0.4096, 0.1100};
+        const keel::f64 w = 0.2134;
+        const keel::f64 h = 0.2157;
+        keel::i32 axIds[9] = {};
+        for (keel::usize row = 0u; row < 3u; ++row) {
+            for (keel::usize col = 0u; col < 3u; ++col) {
+                const keel::usize idx = row * 3u + col;
+                auto& ax = f.AddSubplot(3, 3, keel::as<keel::i32>(idx + 1u), keel::format("Img {}", idx + 1u).as_ref());
+                ax.visible = (idx == 8u); // mix 8 imshow (hidden) + 1 Cartesian plot (visible)
+                ax.posLeft = lefts[col];
+                ax.posBottom = bottoms[row];
+                ax.posWidth = w;
+                ax.posHeight = h;
+                keel::f64 x[2] = {0.0, 1.0};
+                keel::f64 y[2] = {0.0, 1.0};
+                ax.AddLine("s", keel::ArrayRef<keel::f64>(x, 2u), keel::ArrayRef<keel::f64>(y, 2u));
+                axIds[idx] = ax.nodeId;
+            }
+        }
+
+        FiguresExplorer explorer;
+        Context ui;
+        NullCanvas canvas;
+        const Vec2 vp{900.0f, 560.0f};
+        explorer.OpenFigure(f.figNodeId, -1);
+
+        auto pump = [&](keel::u32 n) {
+            for (keel::u32 i = 0u; i < n; ++i) {
+                ui.BeginFrame(vp);
+                explorer.Render(ui, host);
+                ui.EndFrame(canvas);
+            }
+        };
+        auto dblClick = [&](Vec2 pos) {
+            ui.AdvanceTime(0.6);
+            ui.BeginFrame(vp);
+            ui.OnMouseMove(pos);
+            ui.OnMouseDown(MouseButton::Left);
+            explorer.Render(ui, host);
+            ui.EndFrame(canvas);
+
+            ui.BeginFrame(vp);
+            ui.OnMouseUp(MouseButton::Left);
+            explorer.Render(ui, host);
+            ui.EndFrame(canvas);
+
+            ui.AdvanceTime(0.08);
+            ui.BeginFrame(vp);
+            ui.OnMouseDown(MouseButton::Left);
+            explorer.Render(ui, host);
+            ui.EndFrame(canvas);
+
+            ui.BeginFrame(vp);
+            ui.OnMouseUp(MouseButton::Left);
+            explorer.Render(ui, host);
+            ui.EndFrame(canvas);
+        };
+
+        pump(2u);
+        Check(explorer.Canvas().LayoutBoxes().size() == 9u, "3x3 grid produces 9 layout boxes");
+        const ResolvedAxesBox b4 = explorer.Canvas().LayoutBoxes()[3u];
+        const Vec2 title4Pt(b4.plotRect.Center().x, 0.5f * (b4.cardRect.y + b4.plotRect.y));
+
+        ui.BeginFrame(vp);
+        ui.OnMouseMove(title4Pt);
+        explorer.Render(ui, host);
+        ui.EndFrame(canvas);
+        Check(explorer.Canvas().HoveredSubplotId() == axIds[3u],
+              "3x3 grid hovering Subplot 4 title highlights Subplot 4 (not Row 1 above)");
+
+        dblClick(title4Pt);
+        pump(2u);
+        Check(explorer.IsSubplotFocused() && explorer.FocusedAxesId() == axIds[3u],
+              "3x3 grid double-clicking Subplot 4 title drills into Subplot 4");
+    }
+
+    // 6. Non-mouse subplot focus syncs ActiveAxesId, updates 3-level window title, and supports explicit ExportToFile
+    {
+        InMemoryFigureHost host;
+        auto& f = host.AddFigure("Sync Test");
+        auto& ax1 = f.AddSubplot(1, 2, 1, "Direct Ray");
+        auto& ax2 = f.AddSubplot(1, 2, 2, "Backwall Leg");
+        keel::f64 x[2] = {0.0, 10.0};
+        keel::f64 y[2] = {0.0, 10.0};
+        ax1.AddLine("d", keel::ArrayRef<keel::f64>(x, 2u), keel::ArrayRef<keel::f64>(y, 2u));
+        ax2.AddLine("b", keel::ArrayRef<keel::f64>(x, 2u), keel::ArrayRef<keel::f64>(y, 2u));
+        f.currentAxesId = ax2.nodeId; // initially active is Subplot 2
+
+        FiguresExplorer explorer;
+        Context ui;
+        NullCanvas canvas;
+        const Vec2 vp{900.0f, 560.0f};
+        explorer.OpenFigure(f.figNodeId, -1);
+        ui.BeginFrame(vp);
+        explorer.Render(ui, host);
+        ui.EndFrame(canvas);
+        Check(explorer.ActiveAxesId() == ax2.nodeId, "Initial ActiveAxesId matches scene currentAxesId (ax2)");
+
+        // Navigate via AddressBar expression "1/1" (non-mouse focus switch to Subplot 1)
+        Check(explorer.NavigateAddress(host, "1/1"), "NavigateAddress('1/1') succeeds");
+        ui.BeginFrame(vp);
+        explorer.Render(ui, host);
+        ui.EndFrame(canvas);
+        Check(explorer.FocusedAxesId() == ax1.nodeId, "NavigateAddress('1/1') focuses Subplot 1");
+        Check(explorer.ActiveAxesId() == ax1.nodeId, "Non-mouse subplot focus syncs ActiveAxesId to focused subplot");
+        const keel::String winTitle = explorer.BuildWindowTitle("NumKit Figures");
+        Check(winTitle.as_ref().contains("Subplot 1: Direct Ray"),
+              "BuildWindowTitle includes 3rd-level subplot segment when focused");
+
+        // Explicit focusedAxesId export (even without depending on m_frameFocusedId)
+        keel::Arena arena(64u * 1024u);
+        FigureSceneView view{};
+        Check(host.TryGetFigureScene(f.figNodeId, f.generation, arena, view), "TryGetFigureScene succeeds for explicit SVG export");
+        auto tmpDir = keel::fs_create_temp_dir("gk_plot_subexp_");
+        Check(tmpDir.is_ok(), "Temp dir created for focused subplot SVG export");
+        if (tmpDir.is_ok()) {
+            const keel::String svgPath = keel::path_join(tmpDir.value().as_ref(), "sub1.svg");
+            FigureCanvas freshCanvas; // never rendered -> m_frameFocusedId == -1
+            const bool exported = freshCanvas.ExportToFile(view, ExportFormat::Svg, svgPath.as_ref(), nullptr, 640u, 480u, ax1.nodeId);
+            Check(exported, "ExportToFile with explicit focusedAxesId exports SVG before any UI frame");
+            const auto svgRes = keel::fs_read_text(svgPath.as_ref());
+            Check(svgRes.is_ok(), "Exported subplot SVG is readable");
+            if (svgRes.is_ok()) {
+                const keel::StringRef svgTxt = svgRes.value().as_ref();
+                Check(svgTxt.contains("Direct Ray") && !svgTxt.contains("Backwall Leg"),
+                      "Explicit focused SVG export contains only the focused subplot");
+            }
+            keel::discard(keel::fs_remove_all(tmpDir.value().as_ref()));
+        }
+    }
 }
 
 } // namespace
@@ -1165,6 +1610,7 @@ int main() {
     Test3DPolarTextAutoLegendAndCacheInvalidation();
     TestFigureCanvasManipulationCursors();
     TestSubplotTopMarginAndAspectTitleSpan();
+    TestSubplotHoverHighlightAndDoubleClickDrillDown();
 
     keel::println("test_plot: {} passed, {} failed", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

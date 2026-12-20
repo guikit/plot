@@ -20,7 +20,7 @@ public:
         keel::i32 focusedAxesId = -1
     );
 
-    /// Sorts visible axes indices in canonical top-to-bottom, left-to-right visual order.
+    /// Sorts subplot axes indices in canonical top-to-bottom, left-to-right visual order.
     static void CollectVisualSubplotOrder(
         keel::ArrayRef<AxesSceneView> axes,
         keel::Array<keel::usize>& outOrder

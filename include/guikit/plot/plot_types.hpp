@@ -483,6 +483,7 @@ struct AsyncHitTestQuery {
 struct ResolvedAxesBox {
     keel::i32 axesNodeId = -1;
     Rect outerRect{};
+    Rect cardRect{};
     Rect plotRect{};
     Rect colorbarRect{};
     Rect legendRect{};
