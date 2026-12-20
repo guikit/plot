@@ -331,7 +331,7 @@ void FiguresGallery::Render(
                 esOpts.padding = Padding::All(opts.compactLayout ? 12.0f : 24.0f);
                 keel::discard(EmptyState(ui, esOpts));
             } else {
-                const Id gridFocusOwnerId = ui.MakeChildId(keel::SourceLocation::current());
+                const Id gridFocusOwnerId = ui.MakeChildId(keel::CallSite::current());
                 auto gridFocusScope = ui.ScopedFocusOwner(gridFocusOwnerId);
 
                 struct CardFocusSlot {
