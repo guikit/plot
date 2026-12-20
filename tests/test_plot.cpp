@@ -484,6 +484,25 @@ void TestGalleryAccordionSelectionAndDoubleClick() {
     Check(gallery.IsFigureExpanded(f1.figNodeId) && gallery.IsFigureExpanded(f2.figNodeId),
           "Gallery cards default to expanded in 1x accordion");
 
+    Check(gallery.AspectRatio() == PreviewAspect::Widescreen16x9,
+          "Gallery defaults to Widescreen16x9 aspect ratio");
+    ui.AdvanceTime(1.0);
+    pump(2u);
+    const guikit::Rect wideRect = gallery.PreviewRect(f1.figNodeId);
+    gallery.SetAspectRatio(PreviewAspect::Standard4x3);
+    ui.AdvanceTime(1.0);
+    pump(3u);
+    const guikit::Rect stdRect = gallery.PreviewRect(f1.figNodeId);
+    gallery.SetAspectRatio(PreviewAspect::Square1x1);
+    ui.AdvanceTime(1.0);
+    pump(3u);
+    const guikit::Rect sqRect = gallery.PreviewRect(f1.figNodeId);
+    Check(wideRect.h > 40.0f && stdRect.h > wideRect.h + 15.0f && sqRect.h > stdRect.h + 25.0f,
+          "Gallery aspect presets scale preview height monotonically (16:9 -> 4:3 -> 1:1)");
+    gallery.SetAspectRatio(PreviewAspect::Widescreen16x9);
+    ui.AdvanceTime(1.0);
+    pump(3u);
+
     // 0. Default hover-only contract (`opts.selectable == false`): no sticky selection and no focus theft
     {
         const guikit::Vec2 hdr1Def = gallery.HeaderRect(f1.figNodeId).Center();

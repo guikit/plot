@@ -32,7 +32,6 @@ namespace {
 [[nodiscard]] keel::f32 AspectRatioValue(PreviewAspect aspect) noexcept {
     switch (aspect) {
         case PreviewAspect::Standard4x3: return 4.0f / 3.0f;
-        case PreviewAspect::Wide16x10: return 16.0f / 10.0f;
         case PreviewAspect::Square1x1: return 1.0f;
         case PreviewAspect::Widescreen16x9:
         default: return 16.0f / 9.0f;
@@ -195,13 +194,13 @@ void FiguresGallery::Render(
             SetColumns(keel::as<keel::u32>(colIdx + 1u));
         }
 
-        static constexpr keel::StringRef kAspectLabels[4] = {"16:9", "4:3", "16:10", "1:1"};
-        keel::usize aspIdx = keel::clamp<keel::usize>(keel::to_underlying(m_aspect), 0u, 3u);
+        static constexpr keel::StringRef kAspectLabels[3] = {"16:9", "4:3", "1:1"};
+        keel::usize aspIdx = keel::clamp<keel::usize>(keel::to_underlying(m_aspect), 0u, 2u);
         SelectOptions aspOpts;
         aspOpts.tooltip = "Aspect ratio for figure previews";
         aspOpts.size = UiSize::Sm;
         aspOpts.width = SizeMode::Fit;
-        if (Select(ui, aspIdx, keel::ArrayRef<keel::StringRef>(kAspectLabels, 4u), aspOpts).changed) {
+        if (Select(ui, aspIdx, keel::ArrayRef<keel::StringRef>(kAspectLabels, 3u), aspOpts).changed) {
             m_aspect = keel::from_underlying<PreviewAspect>(keel::as<keel::u8>(aspIdx));
         }
 

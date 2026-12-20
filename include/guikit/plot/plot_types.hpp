@@ -73,8 +73,7 @@ enum class ExportFormat : keel::u8 {
 enum class PreviewAspect : keel::u8 {
     Widescreen16x9 = 0u,
     Standard4x3 = 1u,
-    Wide16x10 = 2u,
-    Square1x1 = 3u,
+    Square1x1 = 2u,
 };
 
 /// Hierarchical navigation level inside `FiguresExplorer`.
