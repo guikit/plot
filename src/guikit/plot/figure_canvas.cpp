@@ -10,6 +10,8 @@
 #include "guikit/plot/polar_renderer.hpp"
 #include "guikit/plot/scene_finalizer.hpp"
 #include "guikit/plot/tick_engine.hpp"
+#include "guikit/style/style_painter.hpp"
+#include "guikit/surfaces/box.hpp"
 #include "keel/algo.h"
 #include "keel/arena.h"
 #include "keel/format.h"
@@ -825,6 +827,14 @@ FigureCanvasResponse FigureCanvas::Render(
         }
     }
 
+    const UiTheme& curTheme = ui.GetTheme();
+    const ChromeMetrics chrome = curTheme.Painter().GetChromeMetrics(curTheme);
+    const bool useSunkenWell = (opts.border.width > 0.0f) ||
+                               (!opts.border.color.IsNone() && chrome.recessedRegions);
+    const keel::f32 effWellBorderW = (opts.border.width > 0.0f)
+        ? opts.border.width
+        : (useSunkenWell ? 1.0f : 0.0f);
+
     if (opts.showToolbar) {
         FigureToolbarOptions tOpts;
         tOpts.hostConnected = opts.hostConnected;
@@ -842,7 +852,10 @@ FigureCanvasResponse FigureCanvas::Render(
         tOpts.showClearButton = opts.showClearButton;
         tOpts.showPopoutButton = opts.showPopoutButton;
         tOpts.showVectorPrintExport = opts.showVectorPrintExport || (opts.host != nullptr && opts.host->SupportsVectorPrintExport());
-        tOpts.border = Border{.width = 1.0f, .radius = 0.0f};
+        tOpts.border = Border{
+            .width = (useSunkenWell && chrome.recessedRegions) ? 0.0f : 1.0f,
+            .radius = 0.0f
+        };
 
         FigureToolbarCallbacks tCb;
         tCb.onSelectTool = [&](PlotTool t) { m_tool = t; m_hasHoverTip = false; };
@@ -994,112 +1007,132 @@ FigureCanvasResponse FigureCanvas::Render(
     const keel::u64 widgetDamageHash = dmgH.state;
 
     FigureCanvas* self = this;
-    const Response cres = CanvasWidget(
-        ui,
-        {
-            .intrinsicSize = {320.0f, 240.0f},
-            .focusable = true,
-            .clip = true,
-            .contentHash = widgetDamageHash,
-            .width = opts.width,
-            .height = opts.height,
-        },
-        [self](ICanvas& canvas, Rect bounds, const Response& /*state*/, const UiTheme& /*th*/) {
-            if (bounds.w < 4.0f || bounds.h < 4.0f) return;
-            self->m_lastCanvasBounds = bounds;
+    const bool fitW = (opts.width.ResolveMode(SizeMode::Stretch) == SizeMode::Fit);
+    const bool fitH = (opts.height.ResolveMode(SizeMode::Stretch) == SizeMode::Fit);
+    Border wellBorder = opts.border;
+    wellBorder.width = effWellBorderW;
+    if (!opts.border.radius.has_value()) {
+        wellBorder.radius = 0.0f;
+    }
 
-            const FigureSceneView& fscene = self->m_frameScene;
-            const keel::i32 focusedId = self->m_frameFocusedId;
-            const Color accent = self->m_frameActiveAccent;
+    Response cres{};
+    if (auto well = Box(ui, {
+        .gap = 0.0f,
+        .padding = Padding::All(0.0f),
+        .width = opts.width,
+        .height = opts.height,
+        .background = StateColor::None(),
+        .border = useSunkenWell ? wellBorder : Border{.width = 0.0f, .radius = 0.0f},
+        .surface = useSunkenWell ? SurfaceRole::Sunken : SurfaceRole::None,
+        .clipChildren = useSunkenWell
+    })) {
+        cres = CanvasWidget(
+            ui,
+            {
+                .intrinsicSize = {320.0f, 240.0f},
+                .focusable = true,
+                .clip = true,
+                .contentHash = widgetDamageHash,
+                .width = fitW ? AxisSize(SizeMode::Fit) : AxisSize(SizeMode::Stretch),
+                .height = fitH ? AxisSize(SizeMode::Fit) : AxisSize(SizeMode::Stretch),
+            },
+            [self](ICanvas& canvas, Rect bounds, const Response& /*state*/, const UiTheme& /*th*/) {
+                if (bounds.w < 4.0f || bounds.h < 4.0f) return;
+                self->m_lastCanvasBounds = bounds;
 
-            AxesLayout::ComputeFigureLayout(
-                fscene, self->m_axesStates.as_ref(), bounds, &canvas, self->m_superTitleRect, self->m_layoutBoxes, focusedId
-            );
+                const FigureSceneView& fscene = self->m_frameScene;
+                const keel::i32 focusedId = self->m_frameFocusedId;
+                const Color accent = self->m_frameActiveAccent;
 
-            const keel::u64 curHash = ComputeSceneCacheHash(
-                fscene, self->m_axesStates.as_ref(), bounds, focusedId, canvas.GetScale()
-            );
-            const bool canUseCache = canvas.UsesCpuFramebuffer();
-            bool restored = false;
-            if (canUseCache && self->m_baseCache.valid && self->m_baseCache.stateHash == curHash &&
-                keel::abs(self->m_baseCache.rect.x - bounds.x) < 0.5f &&
-                keel::abs(self->m_baseCache.rect.y - bounds.y) < 0.5f &&
-                keel::abs(self->m_baseCache.rect.w - bounds.w) < 0.5f &&
-                keel::abs(self->m_baseCache.rect.h - bounds.h) < 0.5f) {
-                restored = canvas.RestoreRegion(
-                    bounds, PixelRef(self->m_baseCache.pixels.as_ref(), self->m_baseCache.width, self->m_baseCache.height)
+                AxesLayout::ComputeFigureLayout(
+                    fscene, self->m_axesStates.as_ref(), bounds, &canvas, self->m_superTitleRect, self->m_layoutBoxes, focusedId
                 );
-            }
 
-            if (!restored) {
-                FigurePainter::PaintBaseScene(
-                    canvas, bounds, fscene, self->m_axesStates.as_ref(), self->m_layoutBoxes.as_ref(),
-                    self->m_superTitleRect, self->m_activeAxesId, accent, &self->m_surfaceCache
+                const keel::u64 curHash = ComputeSceneCacheHash(
+                    fscene, self->m_axesStates.as_ref(), bounds, focusedId, canvas.GetScale()
                 );
-                if (canUseCache) {
-                    keel::u32 cw = 0u, ch = 0u;
-                    if (canvas.CaptureRegion(bounds, self->m_baseCache.pixels, cw, ch)) {
-                        self->m_baseCache.width = cw;
-                        self->m_baseCache.height = ch;
-                        self->m_baseCache.rect = bounds;
-                        self->m_baseCache.stateHash = curHash;
-                        self->m_baseCache.valid = true;
+                const bool canUseCache = canvas.UsesCpuFramebuffer();
+                bool restored = false;
+                if (canUseCache && self->m_baseCache.valid && self->m_baseCache.stateHash == curHash &&
+                    keel::abs(self->m_baseCache.rect.x - bounds.x) < 0.5f &&
+                    keel::abs(self->m_baseCache.rect.y - bounds.y) < 0.5f &&
+                    keel::abs(self->m_baseCache.rect.w - bounds.w) < 0.5f &&
+                    keel::abs(self->m_baseCache.rect.h - bounds.h) < 0.5f) {
+                    restored = canvas.RestoreRegion(
+                        bounds, PixelRef(self->m_baseCache.pixels.as_ref(), self->m_baseCache.width, self->m_baseCache.height)
+                    );
+                }
+
+                if (!restored) {
+                    FigurePainter::PaintBaseScene(
+                        canvas, bounds, fscene, self->m_axesStates.as_ref(), self->m_layoutBoxes.as_ref(),
+                        self->m_superTitleRect, self->m_activeAxesId, accent, &self->m_surfaceCache
+                    );
+                    if (canUseCache) {
+                        keel::u32 cw = 0u, ch = 0u;
+                        if (canvas.CaptureRegion(bounds, self->m_baseCache.pixels, cw, ch)) {
+                            self->m_baseCache.width = cw;
+                            self->m_baseCache.height = ch;
+                            self->m_baseCache.rect = bounds;
+                            self->m_baseCache.stateHash = curHash;
+                            self->m_baseCache.valid = true;
+                        }
                     }
                 }
-            }
 
-            // Post-cache subplot hover highlight card overlay (zero base-cache invalidation)
-            if (focusedId < 0 && fscene.axes.size() > 1u && self->m_hoveredSubplotId >= 0) {
-                for (keel::usize b = 0u; b < self->m_layoutBoxes.size(); ++b) {
-                    const ResolvedAxesBox& hbox = self->m_layoutBoxes[b];
-                    if (hbox.axesNodeId == self->m_hoveredSubplotId &&
-                        hbox.cardRect.w >= 4.0f && hbox.cardRect.h >= 4.0f) {
-                        const Color hoverAccent = self->m_frameTheme.EnsureReadableAccent(accent, fscene.bgColor, 2.6f);
-                        canvas.DrawRoundRect(hbox.cardRect, 5.0f, hoverAccent.WithAlpha(16u), hoverAccent.WithAlpha(175u), 1.25f);
-                        break;
-                    }
-                }
-            }
-
-            // Box-zoom marquee overlay
-            if (self->m_dragMode == DragMode::BoxZoom) {
-                const keel::f32 x0 = keel::min(self->m_dragStartMouse.x, self->m_dragCurMouse.x);
-                const keel::f32 y0 = keel::min(self->m_dragStartMouse.y, self->m_dragCurMouse.y);
-                const keel::f32 w = keel::abs(self->m_dragCurMouse.x - self->m_dragStartMouse.x);
-                const keel::f32 h = keel::abs(self->m_dragCurMouse.y - self->m_dragStartMouse.y);
-                if (w > 2.0f && h > 2.0f) {
-                    canvas.DrawRoundRect(Rect(x0, y0, w, h), 0.0f, accent.WithAlpha(40u), accent, 1.5f);
-                }
-            }
-
-            // Pinned & hovered DataTips
-            for (keel::usize ti = 0u; ti < self->m_pinnedTips.size(); ++ti) {
-                const PlotDataTip& tip = self->m_pinnedTips[ti];
-                if (focusedId >= 0 && tip.axesNodeId != focusedId) continue;
-                const AxesSceneView* tax = self->FindAxes(fscene, tip.axesNodeId);
-                const AxesInteractiveState* tst = self->FindAxesState(tip.axesNodeId);
-                if (tax == nullptr || tst == nullptr) continue;
-                for (keel::usize b = 0u; b < self->m_layoutBoxes.size(); ++b) {
-                    if (self->m_layoutBoxes[b].axesNodeId == tip.axesNodeId) {
-                        DrawDataTipCallout(canvas, self->m_frameTheme, tip, *tax, *tst, self->m_layoutBoxes[b], bounds, true);
-                        break;
-                    }
-                }
-            }
-            if (self->m_hasHoverTip && self->m_tool == PlotTool::DataCursor) {
-                const AxesSceneView* tax = self->FindAxes(fscene, self->m_hoverTip.axesNodeId);
-                const AxesInteractiveState* tst = self->FindAxesState(self->m_hoverTip.axesNodeId);
-                if (tax != nullptr && tst != nullptr) {
+                // Post-cache subplot hover highlight card overlay (zero base-cache invalidation)
+                if (focusedId < 0 && fscene.axes.size() > 1u && self->m_hoveredSubplotId >= 0) {
                     for (keel::usize b = 0u; b < self->m_layoutBoxes.size(); ++b) {
-                        if (self->m_layoutBoxes[b].axesNodeId == self->m_hoverTip.axesNodeId) {
-                            DrawDataTipCallout(canvas, self->m_frameTheme, self->m_hoverTip, *tax, *tst, self->m_layoutBoxes[b], bounds, false);
+                        const ResolvedAxesBox& hbox = self->m_layoutBoxes[b];
+                        if (hbox.axesNodeId == self->m_hoveredSubplotId &&
+                            hbox.cardRect.w >= 4.0f && hbox.cardRect.h >= 4.0f) {
+                            const Color hoverAccent = self->m_frameTheme.EnsureReadableAccent(accent, fscene.bgColor, 2.6f);
+                            canvas.DrawRoundRect(hbox.cardRect, 5.0f, hoverAccent.WithAlpha(16u), hoverAccent.WithAlpha(175u), 1.25f);
                             break;
                         }
                     }
                 }
+
+                // Box-zoom marquee overlay
+                if (self->m_dragMode == DragMode::BoxZoom) {
+                    const keel::f32 x0 = keel::min(self->m_dragStartMouse.x, self->m_dragCurMouse.x);
+                    const keel::f32 y0 = keel::min(self->m_dragStartMouse.y, self->m_dragCurMouse.y);
+                    const keel::f32 w = keel::abs(self->m_dragCurMouse.x - self->m_dragStartMouse.x);
+                    const keel::f32 h = keel::abs(self->m_dragCurMouse.y - self->m_dragStartMouse.y);
+                    if (w > 2.0f && h > 2.0f) {
+                        canvas.DrawRoundRect(Rect(x0, y0, w, h), 0.0f, accent.WithAlpha(40u), accent, 1.5f);
+                    }
+                }
+
+                // Pinned & hovered DataTips
+                for (keel::usize ti = 0u; ti < self->m_pinnedTips.size(); ++ti) {
+                    const PlotDataTip& tip = self->m_pinnedTips[ti];
+                    if (focusedId >= 0 && tip.axesNodeId != focusedId) continue;
+                    const AxesSceneView* tax = self->FindAxes(fscene, tip.axesNodeId);
+                    const AxesInteractiveState* tst = self->FindAxesState(tip.axesNodeId);
+                    if (tax == nullptr || tst == nullptr) continue;
+                    for (keel::usize b = 0u; b < self->m_layoutBoxes.size(); ++b) {
+                        if (self->m_layoutBoxes[b].axesNodeId == tip.axesNodeId) {
+                            DrawDataTipCallout(canvas, self->m_frameTheme, tip, *tax, *tst, self->m_layoutBoxes[b], bounds, true);
+                            break;
+                        }
+                    }
+                }
+                if (self->m_hasHoverTip && self->m_tool == PlotTool::DataCursor) {
+                    const AxesSceneView* tax = self->FindAxes(fscene, self->m_hoverTip.axesNodeId);
+                    const AxesInteractiveState* tst = self->FindAxesState(self->m_hoverTip.axesNodeId);
+                    if (tax != nullptr && tst != nullptr) {
+                        for (keel::usize b = 0u; b < self->m_layoutBoxes.size(); ++b) {
+                            if (self->m_layoutBoxes[b].axesNodeId == self->m_hoverTip.axesNodeId) {
+                                DrawDataTipCallout(canvas, self->m_frameTheme, self->m_hoverTip, *tax, *tst, self->m_layoutBoxes[b], bounds, false);
+                                break;
+                            }
+                        }
+                    }
+                }
             }
-        }
-    );
+        );
+    }
     m_canvasId = cres.id;
 
     // Ensure layout boxes match current focus state immediately and refresh LOD on substantial resize

@@ -9,6 +9,7 @@
 #include "guikit/layout/row.hpp"
 #include "guikit/plot/axes_layout.hpp"
 #include "guikit/plot/tick_engine.hpp"
+#include "guikit/style/style_painter.hpp"
 #include "guikit/surfaces/box.hpp"
 #include "guikit/surfaces/card.hpp"
 #include "guikit/surfaces/header_bar.hpp"
@@ -711,7 +712,11 @@ void FiguresExplorer::Render(
             }
         }
 
-        Separator(ui);
+        const bool recessedWell = ui.GetTheme().Painter().GetChromeMetrics(ui.GetTheme()).recessedRegions;
+        const bool omitNavSeparator = recessedWell && !m_overviewActive && (!connected || !hasScene);
+        if (!omitNavSeparator) {
+            Separator(ui);
+        }
 
         // ── 3. Content Area ────────────────────────────────────────────────
         if (m_overviewActive) {
@@ -743,7 +748,10 @@ void FiguresExplorer::Render(
                 .direction = FlexDirection::Column,
                 .width = SizeMode::Stretch,
                 .height = SizeMode::Stretch,
-                .background = StateColor{pal.surface}
+                .background = StateColor{pal.surface},
+                .border = recessedWell ? Border{.width = 1.0f, .radius = 0.0f} : Border{.width = 0.0f, .radius = 0.0f},
+                .surface = recessedWell ? SurfaceRole::Sunken : SurfaceRole::None,
+                .clipChildren = recessedWell
             })) {
                 EmptyStateOptions discOpts;
                 discOpts.title = host.DisconnectedTitle();
@@ -768,7 +776,10 @@ void FiguresExplorer::Render(
                 .direction = FlexDirection::Column,
                 .width = SizeMode::Stretch,
                 .height = SizeMode::Stretch,
-                .background = StateColor{pal.surface}
+                .background = StateColor{pal.surface},
+                .border = recessedWell ? Border{.width = 1.0f, .radius = 0.0f} : Border{.width = 0.0f, .radius = 0.0f},
+                .surface = recessedWell ? SurfaceRole::Sunken : SurfaceRole::None,
+                .clipChildren = recessedWell
             })) {
                 keel::discard(EmptyState(
                     ui,

@@ -5,6 +5,7 @@
 #include "guikit/plot/decimator.hpp"
 #include "guikit/plot/marker_painter.hpp"
 #include "guikit/plot/matrix_contour_renderer.hpp"
+#include "guikit/style/style_painter.hpp"
 #include "guikit/testing/test_driver.hpp"
 #include "keel/arena.h"
 #include "keel/array.h"
@@ -2753,6 +2754,218 @@ void TestFiguresGalleryResetMenuAndCardReset() {
           "onFigureReset fired with kAllAxesScope for Reset All Figures");
 }
 
+void TestSunkenViewportWellInRecessedThemes() {
+    using namespace guikit;
+    using namespace guikit::plot;
+
+    struct SunkenSpyPainter final : public DefaultStylePainter {
+        mutable keel::i32 sunkenFrameCalls = 0;
+        mutable Rect largestSunkenRect{};
+        void Reset() const noexcept {
+            sunkenFrameCalls = 0;
+            largestSunkenRect = {};
+        }
+        void DrawSurfaceFrame(ICanvas& canvas, const UiTheme& theme, const SurfacePaintParams& p) const override {
+            if (p.role == SurfaceRole::Sunken) {
+                ++sunkenFrameCalls;
+                if (p.rect.w * p.rect.h > largestSunkenRect.w * largestSunkenRect.h) {
+                    largestSunkenRect = p.rect;
+                }
+            }
+            DefaultStylePainter::DrawSurfaceFrame(canvas, theme, p);
+        }
+    };
+
+    InMemoryFigureHost host;
+    auto& f1 = host.AddFigure("SunkenPlot");
+    auto& ax = f1.AddAxes("Wave");
+    keel::f64 xs[2] = {0.0, 1.0};
+    keel::f64 ys[2] = {0.0, 1.0};
+    ax.AddLine("w", keel::ArrayRef<keel::f64>(xs, 2u), keel::ArrayRef<keel::f64>(ys, 2u));
+
+    SunkenSpyPainter spy;
+    NullCanvas canvas;
+
+    // 1. Classic98: FiguresExplorer (`FigureCanvas`), theme-switch ID invariance, and explicit Border::None suppression
+    {
+        UiTheme c98 = UiTheme::Classic98();
+        c98.SetStylePainter(&spy);
+        UiTheme dark = UiTheme::Dark();
+        dark.SetStylePainter(&spy);
+
+        FiguresExplorer explorer;
+        explorer.OpenFigure(f1.figNodeId, -1);
+
+        Context ui;
+        ui.SetTheme(c98);
+        for (keel::i32 f = 0; f < 2; ++f) {
+            spy.Reset();
+            ui.InvalidateAll();
+            ui.BeginFrame({640.0f, 480.0f}, 1.0f);
+            explorer.Render(ui, host, FiguresExplorerOptions{.showTitleBar = false, .bindToWindow = false});
+            ui.EndFrame(canvas);
+        }
+        const Id c98CanvasId = explorer.Canvas().CanvasWidgetId();
+        const Rect c98InnerBounds = ui.GetPrevFrameBounds(c98CanvasId);
+        Check(spy.sunkenFrameCalls >= 1, "Classic98 FiguresExplorer draws SurfaceRole::Sunken frame around plot viewport");
+        Check(keel::abs((spy.largestSunkenRect.w - c98InnerBounds.w) - 4.0f) < 0.5f &&
+              keel::abs((spy.largestSunkenRect.h - c98InnerBounds.h) - 4.0f) < 0.5f,
+              "Classic98 sunken plot well insets inner CanvasWidget by 2dp on each side");
+
+        // Switch to Dark: zero sunken frame calls, exact same CanvasWidget Id!
+        ui.SetTheme(dark);
+        for (keel::i32 f = 0; f < 2; ++f) {
+            spy.Reset();
+            ui.InvalidateAll();
+            ui.BeginFrame({640.0f, 480.0f}, 1.0f);
+            explorer.Render(ui, host, FiguresExplorerOptions{.showTitleBar = false, .bindToWindow = false});
+            ui.EndFrame(canvas);
+        }
+        Check(spy.sunkenFrameCalls == 0, "Dark theme with default border does not draw SurfaceRole::Sunken around plot viewport");
+        Check(explorer.Canvas().CanvasWidgetId() == c98CanvasId, "Plot CanvasWidget Id stays invariant across Dark <-> Classic98 theme switches");
+
+        // Standalone FigureCanvas: explicit border.width = 1 draws frame in Dark; explicit Border::None suppresses in Classic98
+        FigureCanvas fc;
+        keel::Arena arena(64u * 1024u);
+        FigureSceneView scene{};
+        Check(host.TryGetFigureScene(f1.figNodeId, 0u, arena, scene), "Fetch scene for standalone FigureCanvas border checks");
+
+        ui.SetTheme(dark);
+        spy.Reset();
+        ui.InvalidateAll();
+        ui.BeginFrame({400.0f, 300.0f}, 1.0f);
+        keel::discard(fc.Render(ui, scene, FigureCanvasOptions{.border = Border{.width = 1.0f}}));
+        ui.EndFrame(canvas);
+        Check(spy.sunkenFrameCalls == 1, "Explicit border.width > 0 renders Sunken frame in Dark theme");
+
+        ui.SetTheme(c98);
+        spy.Reset();
+        ui.InvalidateAll();
+        ui.BeginFrame({400.0f, 300.0f}, 1.0f);
+        keel::discard(fc.Render(ui, scene, FigureCanvasOptions{.border = Border{.width = 0.0f, .color = StateColor::None()}}));
+        ui.EndFrame(canvas);
+        Check(spy.sunkenFrameCalls == 0, "Explicit Border with StateColor::None suppresses Sunken frame in Classic98");
+    }
+
+    // 2. FiguresGallery preview card draws SurfaceRole::Sunken well in Classic98 and none in Dark
+    {
+        UiTheme c98 = UiTheme::Classic98();
+        c98.SetStylePainter(&spy);
+        UiTheme dark = UiTheme::Dark();
+        dark.SetStylePainter(&spy);
+
+        FiguresGallery gallery;
+        Context ui;
+        ui.SetTheme(c98);
+        for (keel::i32 f = 0; f < 2; ++f) {
+            spy.Reset();
+            ui.InvalidateAll();
+            ui.BeginFrame({320.0f, 400.0f}, 1.0f);
+            gallery.Render(ui, host, FiguresGalleryOptions{.compactLayout = true, .showStatusBar = false});
+            ui.EndFrame(canvas);
+        }
+        Check(spy.sunkenFrameCalls >= 1, "Classic98 FiguresGallery preview draws SurfaceRole::Sunken well");
+
+        ui.SetTheme(dark);
+        for (keel::i32 f = 0; f < 2; ++f) {
+            spy.Reset();
+            ui.InvalidateAll();
+            ui.BeginFrame({320.0f, 400.0f}, 1.0f);
+            gallery.Render(ui, host, FiguresGalleryOptions{.compactLayout = true, .showStatusBar = false});
+            ui.EndFrame(canvas);
+        }
+        Check(spy.sunkenFrameCalls == 0, "Dark FiguresGallery preview omits SurfaceRole::Sunken well");
+    }
+
+    // 3. Full-mode Overview gallery (`compactLayout = false`) sinks BOTH gallery viewport and preview card in Classic98,
+    //    and compensates `cardFrameInset + previewFrameInset` so 16:9 preview aspect ratio stays exact in Classic98 & Commander
+    {
+        UiTheme c98 = UiTheme::Classic98();
+        c98.SetStylePainter(&spy);
+        UiTheme cmd = UiTheme::Commander();
+        cmd.SetStylePainter(&spy);
+        UiTheme dark = UiTheme::Dark();
+        dark.SetStylePainter(&spy);
+
+        auto checkAspect = [&](const UiTheme& th, keel::i32 minSunkenCalls, keel::StringRef label) {
+            FiguresGallery gallery;
+            Context ui;
+            ui.SetTheme(th);
+            for (keel::i32 f = 0; f < 5; ++f) {
+                spy.Reset();
+                ui.InvalidateAll();
+                ui.BeginFrame({960.0f, 640.0f}, 1.0f);
+                gallery.Render(ui, host, FiguresGalleryOptions{.compactLayout = false, .showStatusBar = true});
+                ui.EndFrame(canvas);
+            }
+            if (minSunkenCalls > 0) {
+                Check(spy.sunkenFrameCalls >= minSunkenCalls, label);
+            } else {
+                Check(spy.sunkenFrameCalls == 0, label);
+            }
+            const Rect pr = gallery.PreviewRect(f1.figNodeId);
+            Check(pr.w > 100.0f && pr.h > 50.0f, "Overview preview rect is laid out");
+            const keel::f32 ratio = pr.w / pr.h;
+            Check(keel::abs(ratio - (16.0f / 9.0f)) < 0.05f,
+                  "Overview 16:9 preview preserves exact aspect ratio after card+sunken frame insets");
+        };
+
+        checkAspect(c98, 2, "Classic98 full-mode Overview sinks both gallery viewport and preview card");
+        checkAspect(cmd, 0, "Commander full-mode Overview omits sunken bevels while keeping aspect ratio");
+        checkAspect(dark, 0, "Dark full-mode Overview omits sunken bevels");
+    }
+
+    // 4. Empty FiguresExplorer (`!hasScene`) in Classic98 omits redundant horizontal divider directly above sunken well
+    {
+        struct DivSpyPainter final : public DefaultStylePainter {
+            mutable keel::i32 sunkenCalls = 0;
+            mutable keel::i32 dividerCalls = 0;
+            mutable Rect sunkenRect{};
+            mutable keel::f32 lastDividerY = -100.0f;
+            void Reset() const noexcept {
+                sunkenCalls = 0;
+                dividerCalls = 0;
+                sunkenRect = {};
+                lastDividerY = -100.0f;
+            }
+            void DrawSurfaceFrame(ICanvas& c, const UiTheme& t, const SurfacePaintParams& p) const override {
+                if (p.role == SurfaceRole::Sunken) {
+                    ++sunkenCalls;
+                    if (p.rect.w * p.rect.h > sunkenRect.w * sunkenRect.h) {
+                        sunkenRect = p.rect;
+                    }
+                }
+                DefaultStylePainter::DrawSurfaceFrame(c, t, p);
+            }
+            void DrawDivider(ICanvas& c, const UiTheme& t, Vec2 a, Vec2 b, Color col, keel::f32 w) const override {
+                if (keel::abs(a.y - b.y) < 0.5f && keel::abs(a.x - b.x) > 200.0f) {
+                    ++dividerCalls;
+                    lastDividerY = a.y;
+                }
+                DefaultStylePainter::DrawDivider(c, t, a, b, col, w);
+            }
+        };
+        InMemoryFigureHost emptyHost;
+        FiguresExplorer emptyExplorer;
+        emptyExplorer.OpenFigure(999, -1);
+        DivSpyPainter dspy;
+        UiTheme c98 = UiTheme::Classic98();
+        c98.SetStylePainter(&dspy);
+        Context ui;
+        ui.SetTheme(c98);
+        for (keel::i32 f = 0; f < 2; ++f) {
+            dspy.Reset();
+            ui.InvalidateAll();
+            ui.BeginFrame({640.0f, 480.0f}, 1.0f);
+            emptyExplorer.Render(ui, emptyHost, FiguresExplorerOptions{.showTitleBar = false, .bindToWindow = false});
+            ui.EndFrame(canvas);
+        }
+        Check(dspy.sunkenCalls >= 1, "Empty Classic98 FiguresExplorer draws SurfaceRole::Sunken well");
+        const bool seamDuplicated = (dspy.dividerCalls > 0) && (keel::abs(dspy.lastDividerY - dspy.sunkenRect.y) <= 2.5f);
+        Check(!seamDuplicated, "Empty Classic98 FiguresExplorer omits redundant Separator at top edge of sunken well");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -2777,6 +2990,7 @@ int main() {
     TestDecimate2DSurfaceRowMajorAndDenseDashDot();
     TestFiguresExplorerModalVsWindowChromeAndOpaqueShell();
     TestFiguresGalleryResetMenuAndCardReset();
+    TestSunkenViewportWellInRecessedThemes();
 
     keel::println("test_plot: {} passed, {} failed", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

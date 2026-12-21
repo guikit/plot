@@ -15,6 +15,7 @@
 #include "guikit/plot/axes_layout.hpp"
 #include "guikit/plot/figure_painter.hpp"
 #include "guikit/plot/scene_finalizer.hpp"
+#include "guikit/style/style_painter.hpp"
 #include "guikit/surfaces/accordion.hpp"
 #include "guikit/surfaces/box.hpp"
 #include "guikit/surfaces/card.hpp"
@@ -322,6 +323,15 @@ void FiguresGallery::Render(
         visIndices.push_back(i);
     }
 
+    const UiTheme& theme = ui.GetTheme();
+    const ThemePalette& pal = theme.palette;
+    const bool recessedPreview = theme.Painter().GetChromeMetrics(theme).recessedRegions;
+    const keel::f32 previewFrameInset = recessedPreview
+        ? theme.Painter().GetSurfaceFrameInset(theme, SurfaceRole::Sunken, 1.0f, false)
+        : 0.0f;
+    const keel::f32 cardFrameInset = theme.Painter().GetSurfaceFrameInset(theme, SurfaceRole::Flat, 1.0f, false);
+    const bool sunkenGalleryViewport = !opts.compactLayout && recessedPreview;
+
     if (auto root = Column(ui, {
         .gap = opts.compactLayout ? 6.0f : 0.0f,
         .padding = opts.compactLayout ? Padding::All(4.0f) : Padding::All(0.0f),
@@ -343,7 +353,7 @@ void FiguresGallery::Render(
                 .overflow = ToolbarOverflow::Clip,
                 .gap = 6.0f,
                 .padding = Padding::Symmetric(10.0f, 0.0f),
-                .border = Border{.width = 1.0f, .radius = 0.0f},
+                .border = Border{.width = sunkenGalleryViewport ? 0.0f : 1.0f, .radius = 0.0f},
                 .size = UiSize::Sm
             })) {
                 emitControls();
@@ -359,15 +369,13 @@ void FiguresGallery::Render(
             60.0f,
             (availW - rowGap * keel::as<keel::f32>(cols - 1u)) / keel::as<keel::f32>(cols)
         );
-        const keel::f32 canvasW = keel::max(48.0f, colW - 12.0f);
+        const keel::f32 canvasW = keel::max(48.0f, colW - 12.0f - (cardFrameInset + previewFrameInset) * 2.0f);
         const keel::f32 canvasH = keel::clamp(
             keel::round(canvasW / AspectRatioValue(m_aspect)),
             56.0f,
             opts.compactLayout ? 480.0f : 560.0f
         );
-
-        const UiTheme& theme = ui.GetTheme();
-        const ThemePalette& pal = theme.palette;
+        const keel::f32 previewOuterH = canvasH + previewFrameInset * 2.0f;
 
         keel::i32 pendingOpen = -1;
         keel::i32 pendingSubplotFig = -1;
@@ -376,6 +384,16 @@ void FiguresGallery::Render(
         keel::i32 pendingClose = -1;
         keel::i32 pendingReset = -1;
 
+        if (auto galleryWell = Box(ui, {
+            .gap = 0.0f,
+            .padding = Padding::All(0.0f),
+            .width = SizeMode::Stretch,
+            .height = SizeMode::Stretch,
+            .background = StateColor::None(),
+            .border = sunkenGalleryViewport ? Border{.width = 1.0f, .radius = 0.0f} : Border{.width = 0.0f, .radius = 0.0f},
+            .surface = sunkenGalleryViewport ? SurfaceRole::Sunken : SurfaceRole::None,
+            .clipChildren = sunkenGalleryViewport
+        })) {
         if (auto scroll = ScrollArea(ui, {
             .gap = rowGap,
             .padding = opts.compactLayout ? Padding::All(2.0f) : Padding::All(12.0f),
@@ -556,71 +574,83 @@ void FiguresGallery::Render(
                                 ph.add_int(entry->previewScene.hasCustomSeriesPalette ? 1 : 0);
                                 ph.add_int(keel::round_i64(canvasW));
                                 ph.add_int(keel::round_i64(canvasH));
-                                const Response previewRes = CanvasWidget(
-                                    ui,
-                                    {
-                                        .intrinsicSize = {canvasW, canvasH},
-                                        .focusable = opts.selectable,
-                                        .clip = true,
-                                        .cursor = CursorType::Default,
-                                        .contentHash = ph.state,
-                                        .size = UiSize::Sm,
-                                        .width = SizeMode::Stretch,
-                                        .height = canvasH
-                                    },
-                                    [entry](ICanvas& canvas, Rect bounds, const Response& /*state*/, const UiTheme& th) {
-                                        if (!entry->hasData) {
-                                            canvas.DrawRect(bounds, th.palette.surface);
-                                            canvas.DrawTextBox(
-                                                "Loading...",
-                                                bounds,
-                                                11.0f,
-                                                th.palette.textMuted,
-                                                0.5f,
-                                                0.5f
-                                            );
-                                            return;
-                                        }
-                                        const FigureSceneView& pscene = entry->previewScene;
-                                        keel::Fnv1aHasher h;
-                                        h.add_int(entry->figNodeId);
-                                        h.add_int(pscene.sceneGeneration);
-                                        h.add_int(pscene.bgColor.r);
-                                        h.add_int(pscene.bgColor.g);
-                                        h.add_int(pscene.bgColor.b);
-                                        h.add_int(keel::to_underlying(pscene.canvasTheme));
-                                        h.add_int(keel::to_underlying(pscene.seriesPalette));
-                                        h.add_int(pscene.hasCustomSeriesPalette ? 1 : 0);
-                                        h.add_int(keel::round_i64(bounds.w));
-                                        h.add_int(keel::round_i64(bounds.h));
-                                        h.add_int(keel::round_i64(keel::as<keel::f64>(canvas.GetScale()) * 100.0));
-                                        const keel::u64 cacheHash = h.state;
+                                Response previewRes{};
+                                if (auto previewWell = Box(ui, {
+                                    .gap = 0.0f,
+                                    .padding = Padding::All(0.0f),
+                                    .width = SizeMode::Stretch,
+                                    .height = previewOuterH,
+                                    .background = StateColor::None(),
+                                    .border = recessedPreview ? Border{.width = 1.0f, .radius = 0.0f} : Border{.width = 0.0f, .radius = 0.0f},
+                                    .surface = recessedPreview ? SurfaceRole::Sunken : SurfaceRole::None,
+                                    .clipChildren = recessedPreview
+                                })) {
+                                    previewRes = CanvasWidget(
+                                        ui,
+                                        {
+                                            .intrinsicSize = {canvasW, canvasH},
+                                            .focusable = opts.selectable,
+                                            .clip = true,
+                                            .cursor = CursorType::Default,
+                                            .contentHash = ph.state,
+                                            .size = UiSize::Sm,
+                                            .width = SizeMode::Stretch,
+                                            .height = SizeMode::Stretch
+                                        },
+                                        [entry](ICanvas& canvas, Rect bounds, const Response& /*state*/, const UiTheme& th) {
+                                            if (!entry->hasData) {
+                                                canvas.DrawRect(bounds, th.palette.surface);
+                                                canvas.DrawTextBox(
+                                                    "Loading...",
+                                                    bounds,
+                                                    11.0f,
+                                                    th.palette.textMuted,
+                                                    0.5f,
+                                                    0.5f
+                                                );
+                                                return;
+                                            }
+                                            const FigureSceneView& pscene = entry->previewScene;
+                                            keel::Fnv1aHasher h;
+                                            h.add_int(entry->figNodeId);
+                                            h.add_int(pscene.sceneGeneration);
+                                            h.add_int(pscene.bgColor.r);
+                                            h.add_int(pscene.bgColor.g);
+                                            h.add_int(pscene.bgColor.b);
+                                            h.add_int(keel::to_underlying(pscene.canvasTheme));
+                                            h.add_int(keel::to_underlying(pscene.seriesPalette));
+                                            h.add_int(pscene.hasCustomSeriesPalette ? 1 : 0);
+                                            h.add_int(keel::round_i64(bounds.w));
+                                            h.add_int(keel::round_i64(bounds.h));
+                                            h.add_int(keel::round_i64(keel::as<keel::f64>(canvas.GetScale()) * 100.0));
+                                            const keel::u64 cacheHash = h.state;
 
-                                        bool restored = false;
-                                        if (canvas.UsesCpuFramebuffer() && entry->pixelCache.valid &&
-                                            entry->pixelCache.stateHash == cacheHash &&
-                                            keel::abs(entry->pixelCache.rect.w - bounds.w) < 0.5f &&
-                                            keel::abs(entry->pixelCache.rect.h - bounds.h) < 0.5f) {
-                                            restored = canvas.RestoreRegion(
-                                                bounds,
-                                                PixelRef(entry->pixelCache.pixels.as_ref(), entry->pixelCache.width, entry->pixelCache.height)
-                                            );
-                                        }
-                                        if (!restored) {
-                                            FigurePainter::PaintFinalizedPreview(canvas, bounds, pscene, &entry->surfaceCache);
-                                            if (canvas.UsesCpuFramebuffer()) {
-                                                keel::u32 cw = 0u, ch = 0u;
-                                                if (canvas.CaptureRegion(bounds, entry->pixelCache.pixels, cw, ch)) {
-                                                    entry->pixelCache.width = cw;
-                                                    entry->pixelCache.height = ch;
-                                                    entry->pixelCache.rect = bounds;
-                                                    entry->pixelCache.stateHash = cacheHash;
-                                                    entry->pixelCache.valid = true;
+                                            bool restored = false;
+                                            if (canvas.UsesCpuFramebuffer() && entry->pixelCache.valid &&
+                                                entry->pixelCache.stateHash == cacheHash &&
+                                                keel::abs(entry->pixelCache.rect.w - bounds.w) < 0.5f &&
+                                                keel::abs(entry->pixelCache.rect.h - bounds.h) < 0.5f) {
+                                                restored = canvas.RestoreRegion(
+                                                    bounds,
+                                                    PixelRef(entry->pixelCache.pixels.as_ref(), entry->pixelCache.width, entry->pixelCache.height)
+                                                );
+                                            }
+                                            if (!restored) {
+                                                FigurePainter::PaintFinalizedPreview(canvas, bounds, pscene, &entry->surfaceCache);
+                                                if (canvas.UsesCpuFramebuffer()) {
+                                                    keel::u32 cw = 0u, ch = 0u;
+                                                    if (canvas.CaptureRegion(bounds, entry->pixelCache.pixels, cw, ch)) {
+                                                        entry->pixelCache.width = cw;
+                                                        entry->pixelCache.height = ch;
+                                                        entry->pixelCache.rect = bounds;
+                                                        entry->pixelCache.stateHash = cacheHash;
+                                                        entry->pixelCache.valid = true;
+                                                    }
                                                 }
                                             }
                                         }
-                                    }
-                                );
+                                    );
+                                }
                                 entry->lastPreviewRect = previewRes.rect;
 
                                 if (opts.selectable && previewRes.clicked) {
@@ -899,6 +929,7 @@ void FiguresGallery::Render(
                     }
                 }
             }
+        }
         }
 
         if (pendingOpen > 0) {
