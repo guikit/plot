@@ -87,6 +87,12 @@ void AxesLayout::ComputeFigureLayout(
         }
         box.outerRect = plotR;
 
+        const bool inOuterSlot = ax.posIsOuterSlot || singleFocus;
+        keel::f32 eastCbSpan = 0.0f;
+        keel::f32 westCbSpan = 0.0f;
+        keel::f32 northCbSpan = 0.0f;
+        keel::f32 southCbSpan = 0.0f;
+
         const keel::f32 cbThick = 16.0f;
         const keel::f32 cbFs = keel::clamp(ax.fontSize, 9.0f, 13.0f);
         keel::f32 cbLabelExtra = 38.0f;
@@ -100,8 +106,10 @@ void AxesLayout::ComputeFigureLayout(
                 const keel::f32 pad = (loc == "northoutside")
                     ? ((ax.titleVisible && !ax.title.empty()) ? (keel::clamp(ax.fontSize * 1.05f, 9.5f, 15.0f) * 1.6f + 6.0f) : 8.0f)
                     : ((!ax.visible) ? 8.0f : ((!ax.xLabelVisible || ax.xLabel.empty()) ? 24.0f : 42.0f));
-                const keel::f32 reserve = cbThick + cbLabelExtra + pad;
-                keel::f32 overflow = reserve;
+                const keel::f32 barSpan = pad + cbThick;
+                const keel::f32 outerNeed = barSpan + cbLabelExtra;
+                const keel::f32 baseCarve = inOuterSlot ? barSpan : 0.0f;
+                keel::f32 extra = 0.0f;
                 if (loc == "northoutside") {
                     keel::f32 minTop = work.y + 8.0f;
                     for (keel::usize j = 0u; j < nAxes; ++j) {
@@ -117,7 +125,7 @@ void AxesLayout::ComputeFigureLayout(
                             minTop = keel::max(minTop, otherBotY);
                         }
                     }
-                    overflow = keel::max(0.0f, minTop - (plotR.y - reserve));
+                    extra = keel::max(0.0f, minTop - ((plotR.y + baseCarve) - outerNeed));
                 } else {
                     keel::f32 maxBot = work.Bottom() - 8.0f;
                     for (keel::usize j = 0u; j < nAxes; ++j) {
@@ -135,14 +143,17 @@ void AxesLayout::ComputeFigureLayout(
                             maxBot = keel::min(maxBot, otherTopY);
                         }
                     }
-                    overflow = keel::max(0.0f, (plotR.Bottom() + reserve) - maxBot);
+                    extra = keel::max(0.0f, ((plotR.Bottom() - baseCarve) + outerNeed) - maxBot);
                 }
-                if (plotR.h > overflow + 48.0f) {
+                const keel::f32 carve = baseCarve + extra;
+                if (plotR.h > carve + 48.0f) {
                     if (loc == "northoutside") {
-                        plotR.y += overflow;
-                        plotR.h -= overflow;
+                        plotR.y += carve;
+                        plotR.h -= carve;
+                        northCbSpan = outerNeed;
                     } else {
-                        plotR.h -= overflow;
+                        plotR.h -= carve;
+                        southCbSpan = outerNeed;
                     }
                 } else {
                     box.hasColorbar = false;
@@ -161,8 +172,10 @@ void AxesLayout::ComputeFigureLayout(
                 cbGap = (loc == "westoutside")
                     ? ((!ax.visible) ? 10.0f : ((!ax.yLabelVisible || ax.yLabel.empty()) ? 36.0f : 54.0f))
                     : (ax.yyEnabled ? ((!ax.y2LabelVisible || ax.yLabel2.empty()) ? 44.0f : 60.0f) : 12.0f);
-                const keel::f32 reserve = cbGap + cbThick + cbLabelExtra;
-                keel::f32 overflow = reserve;
+                const keel::f32 barSpan = (loc == "westoutside") ? (cbGap + cbThick + 8.0f) : (cbGap + cbThick);
+                const keel::f32 outerNeed = barSpan + cbLabelExtra;
+                const keel::f32 baseCarve = inOuterSlot ? barSpan : 0.0f;
+                keel::f32 extra = 0.0f;
                 if (loc == "westoutside") {
                     keel::f32 minLeft = work.x + 8.0f;
                     for (keel::usize j = 0u; j < nAxes; ++j) {
@@ -176,7 +189,7 @@ void AxesLayout::ComputeFigureLayout(
                             minLeft = keel::max(minLeft, work.x + keel::as<keel::f32>(other.posLeft + other.posWidth) * work.w + 16.0f);
                         }
                     }
-                    overflow = keel::max(0.0f, minLeft - (plotR.x - reserve));
+                    extra = keel::max(0.0f, minLeft - ((plotR.x + baseCarve) - outerNeed));
                 } else {
                     keel::f32 maxRight = work.Right() - 8.0f;
                     for (keel::usize j = 0u; j < nAxes; ++j) {
@@ -192,14 +205,17 @@ void AxesLayout::ComputeFigureLayout(
                             maxRight = keel::min(maxRight, otherLeft);
                         }
                     }
-                    overflow = keel::max(0.0f, (plotR.Right() + reserve) - maxRight);
+                    extra = keel::max(0.0f, ((plotR.Right() - baseCarve) + outerNeed) - maxRight);
                 }
-                if (plotR.w > overflow + 48.0f) {
+                const keel::f32 carve = baseCarve + extra;
+                if (plotR.w > carve + 48.0f) {
                     if (loc == "westoutside") {
-                        plotR.x += overflow;
-                        plotR.w -= overflow;
+                        plotR.x += carve;
+                        plotR.w -= carve;
+                        westCbSpan = outerNeed;
                     } else {
-                        plotR.w -= overflow;
+                        plotR.w -= carve;
+                        eastCbSpan = outerNeed;
                     }
                 } else {
                     box.hasColorbar = false;
@@ -285,24 +301,42 @@ void AxesLayout::ComputeFigureLayout(
             keel::f32 lx = box.plotRect.Right() - legW - pad;
             keel::f32 ly = box.plotRect.y + pad;
 
-            if (loc == "eastoutside" && box.plotRect.w > legW + 84.0f) {
-                box.plotRect.w = keel::round(box.plotRect.w - legW - 14.0f);
-                lx = box.plotRect.Right() + (ax.yyEnabled ? 46.0f : 12.0f);
+            if (loc == "eastoutside") {
+                if (inOuterSlot && box.plotRect.w > legW + 84.0f) {
+                    box.plotRect.w = keel::round(box.plotRect.w - legW - 14.0f);
+                }
+                const keel::f32 eastOff = (eastCbSpan > 0.0f)
+                    ? (eastCbSpan + 6.0f)
+                    : (ax.yyEnabled ? 46.0f : 12.0f);
+                lx = keel::min(work.Right() - legW - 4.0f, box.plotRect.Right() + eastOff);
                 ly = box.plotRect.y + (box.plotRect.h - legH) * 0.5f;
-            } else if (loc == "westoutside" && box.plotRect.w > legW + 84.0f) {
-                lx = box.plotRect.x;
-                box.plotRect.x = keel::round(box.plotRect.x + legW + 14.0f);
-                box.plotRect.w = keel::round(box.plotRect.w - legW - 14.0f);
+            } else if (loc == "westoutside") {
+                if (inOuterSlot && box.plotRect.w > legW + 84.0f) {
+                    box.plotRect.x = keel::round(box.plotRect.x + legW + 14.0f);
+                    box.plotRect.w = keel::round(box.plotRect.w - legW - 14.0f);
+                }
+                const keel::f32 westOff = (westCbSpan > 0.0f) ? (westCbSpan + 6.0f) : 14.0f;
+                lx = keel::max(work.x + 4.0f, box.plotRect.x - westOff - legW);
                 ly = box.plotRect.y + (box.plotRect.h - legH) * 0.5f;
-            } else if (loc == "southoutside" && box.plotRect.h > legH + 64.0f) {
-                box.plotRect.h = keel::round(box.plotRect.h - legH - 18.0f);
+            } else if (loc == "southoutside") {
+                if (inOuterSlot && box.plotRect.h > legH + 64.0f) {
+                    box.plotRect.h = keel::round(box.plotRect.h - legH - 18.0f);
+                }
+                const keel::f32 southOff = (southCbSpan > 0.0f)
+                    ? (southCbSpan + 6.0f)
+                    : ((!ax.visible) ? 10.0f : ((!ax.xLabelVisible || ax.xLabel.empty()) ? 26.0f : 44.0f));
                 lx = box.plotRect.x + (box.plotRect.w - legW) * 0.5f;
-                ly = box.plotRect.Bottom() + 18.0f;
-            } else if (loc == "northoutside" && box.plotRect.h > legH + 64.0f) {
+                ly = keel::min(work.Bottom() - legH - 4.0f, box.plotRect.Bottom() + southOff);
+            } else if (loc == "northoutside") {
+                if (inOuterSlot && box.plotRect.h > legH + 64.0f) {
+                    box.plotRect.y = keel::round(box.plotRect.y + legH + 10.0f);
+                    box.plotRect.h = keel::round(box.plotRect.h - legH - 10.0f);
+                }
+                const keel::f32 northOff = (northCbSpan > 0.0f)
+                    ? (northCbSpan + 6.0f)
+                    : ((ax.titleVisible && !ax.title.empty()) ? (keel::clamp(ax.fontSize * 1.05f, 9.5f, 15.0f) * 1.6f + 8.0f) : 10.0f);
                 lx = box.plotRect.x + (box.plotRect.w - legW) * 0.5f;
-                ly = box.plotRect.y;
-                box.plotRect.y = keel::round(box.plotRect.y + legH + 10.0f);
-                box.plotRect.h = keel::round(box.plotRect.h - legH - 10.0f);
+                ly = keel::max(work.y + 4.0f, box.plotRect.y - northOff - legH);
             } else if (loc == "best" && !ax.polar && !ax.is3D) {
                 const Rect cands[4] = {
                     Rect(box.plotRect.Right() - legW - pad, box.plotRect.y + pad, legW, legH),
@@ -462,6 +496,12 @@ void AxesLayout::ComputeFigureLayout(
             cardT = keel::min(cardT, cbT);
             cardR = keel::max(cardR, cbR);
             cardB = keel::max(cardB, cbB);
+        }
+        if (box.hasLegend) {
+            cardL = keel::min(cardL, box.legendRect.x);
+            cardT = keel::min(cardT, box.legendRect.y);
+            cardR = keel::max(cardR, box.legendRect.Right());
+            cardB = keel::max(cardB, box.legendRect.Bottom());
         }
 
         const keel::f32 cardPad = 6.0f;

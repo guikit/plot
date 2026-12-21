@@ -356,6 +356,7 @@ struct AxesSceneView {
     keel::f64 posBottom = 0.11;
     keel::f64 posWidth = 0.775;
     keel::f64 posHeight = 0.815;
+    bool posIsOuterSlot = false;
 
     keel::f64 xLo = 0.0;
     keel::f64 xHi = 1.0;

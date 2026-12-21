@@ -725,6 +725,7 @@ FigureCanvasResponse FigureCanvas::Render(
         hashF64Bits(fk, ax.posBottom);
         hashF64Bits(fk, ax.posWidth);
         hashF64Bits(fk, ax.posHeight);
+        fk.add_int(ax.posIsOuterSlot ? 1 : 0);
         fk.add_int(ax.series.size());
         if (const AxesInteractiveState* st = FindAxesState(ax.nodeId)) {
             fk.add_int(st->hasLocalLimits ? 1 : 0);
