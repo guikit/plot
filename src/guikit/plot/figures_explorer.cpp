@@ -2,6 +2,7 @@
 
 #include "guikit/actions/button.hpp"
 #include "guikit/display/empty_state.hpp"
+#include "guikit/display/separator.hpp"
 #include "guikit/display/text.hpp"
 #include "guikit/fields/address_bar.hpp"
 #include "guikit/layout/column.hpp"
@@ -9,6 +10,7 @@
 #include "guikit/plot/axes_layout.hpp"
 #include "guikit/plot/tick_engine.hpp"
 #include "guikit/surfaces/box.hpp"
+#include "guikit/surfaces/card.hpp"
 #include "guikit/surfaces/header_bar.hpp"
 #include "guikit/surfaces/status_bar.hpp"
 #include "keel/arena.h"
@@ -447,7 +449,7 @@ void FiguresExplorer::Render(
     }
 
     // Hierarchical keyboard navigation (Alt+Left / Alt+Right / Alt+Up / Escape out of subplot focus)
-    if (!ui.WantsTextInput() && !ui.GetOpenPopupId().IsValid()) {
+    if (!ui.WantsTextInput() && !ui.GetOpenPopupId().IsValid() && !ui.HasOpenTransientOverlay()) {
         const KeyModifiers mods = ui.GetKeyModifiers();
         if (mods.alt && CanGoBack() && ui.ConsumeKey(Key::Left)) {
             GoBack();
@@ -479,55 +481,73 @@ void FiguresExplorer::Render(
         m_lastFocusedSubplotLabel.clear();
     }
 
-    if (auto root = Column(ui, {
+    const ThemePalette& pal = ui.GetTheme().palette;
+
+    if (auto shell = Card(ui, {
         .gap = 0.0f,
+        .padding = Padding::All(0.0f),
         .width = opts.width,
-        .height = opts.height
+        .height = opts.height,
+        .border = opts.border,
+        .surface = SurfaceRole::Flat,
+        .clipChildren = true
     })) {
-        // ── 1. Optional CSD HeaderBar ──────────────────────────────────────
+        // ── 1. Optional CSD / Modal HeaderBar (consistent across Window & Modal surfaces) ──
         if (opts.showTitleBar) {
-            const keel::String title = BuildWindowTitle(opts.rootLabel);
             if (auto hb = HeaderBar(ui, {
-                .title = title.as_ref(),
+                .title = opts.rootLabel,
                 .icon = Icon::LineChart(),
+                .showWindowTitle = false,
+                .centerTitle = false,
+                .showWindowControls = opts.bindToWindow,
                 .bindToWindow = opts.bindToWindow,
+                .allowDrag = opts.bindToWindow,
+                .allowDoubleClickMaximize = opts.bindToWindow || opts.showFullscreenButton,
                 .size = UiSize::Sm
             })) {
-                if (opts.showPopoutButton) {
-                    if (Button(ui, {
-                        .icon = Icon::ExternalLink(),
-                        .square = true,
-                        .tooltip = "Open in separate window",
-                        .size = UiSize::Xs,
-                        .style = ButtonStyle::Ghost
-                    })) {
-                        if (opts.onPopoutState) {
-                            opts.onPopoutState(m_targetFigId, m_focusedAxesId, m_overviewActive);
-                        } else if (opts.onPopout) {
-                            opts.onPopout(m_targetFigId);
+                hb.Spacer();
+
+                if (!opts.bindToWindow) {
+                    if (opts.showPopoutButton) {
+                        if (Button(ui, {
+                            .icon = Icon::ExternalLink(),
+                            .square = true,
+                            .tooltip = "Open Figures in separate window",
+                            .disabled = !connected,
+                            .size = UiSize::Sm,
+                            .style = ButtonStyle::Ghost
+                        })) {
+                            if (opts.onPopoutState) {
+                                opts.onPopoutState(m_targetFigId, m_focusedAxesId, m_overviewActive);
+                            } else if (opts.onPopout) {
+                                opts.onPopout(m_targetFigId);
+                            }
                         }
                     }
-                }
-                if (opts.showFullscreenButton) {
-                    if (Button(ui, {
-                        .icon = opts.isFullscreen ? Icon::Collapse() : Icon::Expand(),
-                        .square = true,
-                        .tooltip = opts.isFullscreen ? "Exit Fullscreen" : "Fullscreen",
-                        .size = UiSize::Xs,
-                        .style = ButtonStyle::Ghost
-                    })) {
-                        if (opts.onToggleFullscreen) opts.onToggleFullscreen();
+                    if (opts.showFullscreenButton) {
+                        if (Button(ui, {
+                            .icon = opts.isFullscreen ? Icon::Collapse() : Icon::Expand(),
+                            .square = true,
+                            .tooltip = opts.isFullscreen ? "Restore window size" : "Expand to full window",
+                            .size = UiSize::Sm,
+                            .style = ButtonStyle::Ghost
+                        })) {
+                            if (opts.onToggleFullscreen) opts.onToggleFullscreen();
+                        }
                     }
-                }
-                if (opts.showCloseButton) {
-                    if (Button(ui, {
-                        .icon = Icon::Close(),
-                        .square = true,
-                        .tooltip = "Close",
-                        .size = UiSize::Xs,
-                        .style = ButtonStyle::Ghost
-                    })) {
-                        if (opts.onClose) opts.onClose();
+                    if (opts.showCloseButton) {
+                        if (Button(ui, {
+                            .icon = Icon::Close(),
+                            .square = true,
+                            .tooltip = "Close (Esc)",
+                            .size = UiSize::Sm,
+                            .style = ButtonStyle::Ghost
+                        })) {
+                            if (opts.onClose) opts.onClose();
+                        }
+                    }
+                    if (opts.showFullscreenButton && opts.onToggleFullscreen && hb.ConsumeCaptionDoubleClick()) {
+                        opts.onToggleFullscreen();
                     }
                 }
             }
@@ -558,14 +578,17 @@ void FiguresExplorer::Render(
             histItems.push_back(AddressBarHistoryItem{.text = m_recentPaths[i].as_ref(), .icon = Icon::LineChart()});
         }
 
-        if (auto navRow = Row(ui, {
+        if (auto navRow = Box(ui, {
+            .direction = FlexDirection::Row,
             .gap = 4.0f,
-            .padding = Padding::Symmetric(8.0f, 4.0f),
+            .padding = Padding::Symmetric(10.0f, 4.0f),
             .align = Alignment::Center,
-            .width = SizeMode::Stretch
+            .width = SizeMode::Stretch,
+            .height = SizeMode::Fit,
+            .background = StateColor{pal.surface}
         })) {
             if (Button(ui, {
-                .icon = Icon::ChevronLeft(),
+                .icon = Icon::ArrowLeft(),
                 .square = true,
                 .tooltip = "Back",
                 .disabled = !CanGoBack(),
@@ -575,7 +598,7 @@ void FiguresExplorer::Render(
                 GoBack();
             }
             if (Button(ui, {
-                .icon = Icon::ChevronRight(),
+                .icon = Icon::ArrowRight(),
                 .square = true,
                 .tooltip = "Forward",
                 .disabled = !CanGoForward(),
@@ -587,7 +610,7 @@ void FiguresExplorer::Render(
             if (Button(ui, {
                 .icon = Icon::ArrowUp(),
                 .square = true,
-                .tooltip = "Up",
+                .tooltip = "Parent level",
                 .disabled = m_overviewActive,
                 .size = UiSize::Sm,
                 .style = ButtonStyle::Ghost
@@ -675,6 +698,8 @@ void FiguresExplorer::Render(
             }
         }
 
+        Separator(ui);
+
         // ── 3. Content Area ────────────────────────────────────────────────
         if (m_overviewActive) {
             FiguresGalleryOptions gopts;
@@ -686,20 +711,31 @@ void FiguresExplorer::Render(
             gopts.emptyTitle = opts.emptyTitle;
             gopts.noMatchText = opts.noMatchText;
             gopts.emptyHint = opts.emptyHint;
+            gopts.disconnectedActionLabel = opts.disconnectedActionLabel;
             gopts.windowMetricsText = opts.windowMetricsText;
             gopts.onOpenFigure = [&](keel::i32 fid) { OpenFigure(fid, -1); };
             gopts.onOpenSubplot = [&](keel::i32 fid, keel::i32 aid) { OpenFigure(fid, aid); };
-            gopts.onOpenWindow = [&](keel::i32 fid) {
-                if (opts.onOpenFigureInWindow) opts.onOpenFigureInWindow(fid);
-            };
+            if (opts.onOpenFigureInWindow) {
+                gopts.onOpenWindow = [&](keel::i32 fid) {
+                    opts.onOpenFigureInWindow(fid);
+                };
+            }
+            gopts.onDisconnectedAction = opts.onDisconnectedAction;
             m_gallery.Render(ui, host, gopts);
         } else if (!connected) {
-            EmptyStateOptions discOpts;
-            discOpts.title = host.DisconnectedTitle();
-            discOpts.actionLabel = opts.disconnectedActionLabel;
-            discOpts.onAction = opts.onDisconnectedAction;
-            discOpts.size = UiSize::Sm;
-            keel::discard(EmptyState(ui, discOpts));
+            if (auto emptyBox = Box(ui, {
+                .direction = FlexDirection::Column,
+                .width = SizeMode::Stretch,
+                .height = SizeMode::Stretch,
+                .background = StateColor{pal.surface}
+            })) {
+                EmptyStateOptions discOpts;
+                discOpts.title = host.DisconnectedTitle();
+                discOpts.actionLabel = opts.disconnectedActionLabel;
+                discOpts.onAction = opts.onDisconnectedAction;
+                discOpts.size = UiSize::Sm;
+                keel::discard(EmptyState(ui, discOpts));
+            }
             if (auto sb = StatusBar(ui, {.size = UiSize::Sm})) {
                 sb.Segment({
                     .text = host.DisconnectedTitle(),
@@ -712,11 +748,18 @@ void FiguresExplorer::Render(
                 }
             }
         } else if (!hasScene) {
-            keel::discard(EmptyState(
-                ui,
-                (!listReady || !summaries.empty()) ? keel::StringRef("Loading figure...") : opts.emptyTitle,
-                {.size = UiSize::Sm}
-            ));
+            if (auto emptyBox = Box(ui, {
+                .direction = FlexDirection::Column,
+                .width = SizeMode::Stretch,
+                .height = SizeMode::Stretch,
+                .background = StateColor{pal.surface}
+            })) {
+                keel::discard(EmptyState(
+                    ui,
+                    (!listReady || !summaries.empty()) ? keel::StringRef("Loading figure...") : opts.emptyTitle,
+                    {.size = UiSize::Sm}
+                ));
+            }
             if (auto sb = StatusBar(ui, {.size = UiSize::Sm})) {
                 sb.Segment({.text = "Ready", .dotColor = ui.GetTheme().GetSemanticAccent(UiVariant::Success), .priority = 10});
                 sb.Spacer();
@@ -736,7 +779,7 @@ void FiguresExplorer::Render(
             copts.defaultExportDir = host.DefaultExportDirectory();
             copts.width = SizeMode::Stretch;
             copts.height = SizeMode::Stretch;
-            copts.border = opts.border;
+            copts.border = Border{.width = 0.0f, .radius = 0.0f};
             copts.host = &host;
             copts.onShowAllSubplots = [&]() { ClearFocusedSubplot(); };
             copts.onFocusSubplot = [&](keel::i32 aid) { FocusSubplot(aid); };

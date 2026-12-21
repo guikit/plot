@@ -2474,6 +2474,173 @@ void TestDecimate2DSurfaceRowMajorAndDenseDashDot() {
     }
 }
 
+void TestFiguresExplorerModalVsWindowChromeAndOpaqueShell() {
+    using namespace guikit;
+    using namespace guikit::plot;
+
+    InMemoryFigureHost host;
+    auto& f1 = host.AddFigure("ModalChromeFig");
+    auto& ax = f1.AddAxes("Signal");
+    keel::f64 xs[2] = {0.0, 1.0};
+    keel::f64 ys[2] = {2.0, 3.0};
+    ax.AddLine("s", keel::ArrayRef<keel::f64>(xs, 2u), keel::ArrayRef<keel::f64>(ys, 2u));
+
+    FiguresExplorer explorer;
+    explorer.OpenFigure(f1.figNodeId, -1);
+
+    bool bindToWin = false;
+    bool isFs = false;
+    keel::i32 fsToggles = 0;
+    keel::i32 closeClicks = 0;
+
+    TestDriver drv({800.0f, 600.0f});
+    drv.Mount([&](Context& ui) {
+        FiguresExplorerOptions opts;
+        opts.showTitleBar = true;
+        opts.bindToWindow = bindToWin;
+        opts.showPopoutButton = true;
+        opts.showFullscreenButton = true;
+        opts.showCloseButton = true;
+        opts.isFullscreen = isFs;
+        opts.border = Border{.width = 1.0f};
+        opts.onToggleFullscreen = [&]() {
+            isFs = !isFs;
+            ++fsToggles;
+        };
+        opts.onClose = [&]() {
+            ++closeClicks;
+        };
+        explorer.Render(ui, host, opts);
+    });
+    drv.Settle(3u);
+
+    // 1) Modal mode (`bindToWindow = false`):
+    //    - Header shows brand title "Figures" (not duplicated "Figures — Figure 1: ModalChromeFig")
+    //    - Zero OS CSD window controls/caption regions registered
+    //    - Modal buttons sit on the right edge (not on the left next to "Figures"), and double-clicking free caption toggles fullscreen
+    Check(!drv.Exists("Figures — Figure 1: ModalChromeFig"), "Modal HeaderBar does not duplicate full figure path in header title");
+    const Rect hdrTitleR = drv.GetBounds("Figures", 0u);
+    const Rect resetR = drv.GetBounds("Reset");
+    Check(hdrTitleR.w > 10.0f && hdrTitleR.x < 120.0f, "Modal HeaderBar title sits on the left");
+    const keel::f32 hdrY = hdrTitleR.Center().y;
+    Check(drv.GetContext().ResolveWindowHitRegion({780.0f, hdrY}) == WindowHitRegion::Client,
+          "Modal HeaderBar does not leak OS CloseButton hit region on right edge");
+    Check(drv.GetContext().ResolveWindowHitRegion({400.0f, hdrY}) == WindowHitRegion::Client,
+          "Modal HeaderBar does not register OS window drag Caption region");
+
+    // Verify opaque fills cover both the modal shell and the AddressBar strip between HeaderBar and FigureToolbar
+    struct StripOpaqueProbe final : NullCanvas {
+        keel::f32 probeY = 0.0f;
+        bool sawOpaqueShell = false;
+        bool sawOpaqueNavStrip = false;
+        void CheckRect(Rect r, Color fill) noexcept {
+            if (fill.a < 240u) return;
+            if (r.w >= 790.0f && r.h >= 590.0f) sawOpaqueShell = true;
+            if (r.w >= 790.0f && r.y <= probeY && r.Bottom() >= probeY) sawOpaqueNavStrip = true;
+        }
+        void DrawRect(Rect r, Color fill) override { CheckRect(r, fill); }
+        void DrawRoundRect(Rect r, keel::f32, Color fill, Color, keel::f32) override { CheckRect(r, fill); }
+    };
+    StripOpaqueProbe probe;
+    probe.probeY = (hdrTitleR.Bottom() + resetR.y) * 0.5f;
+    drv.GetContext().InvalidateAll();
+    drv.GetContext().BeginFrame({800.0f, 600.0f}, 1.0f);
+    {
+        FiguresExplorerOptions opts;
+        opts.showTitleBar = true;
+        opts.bindToWindow = false;
+        opts.showPopoutButton = true;
+        opts.showFullscreenButton = true;
+        opts.showCloseButton = true;
+        opts.border = Border{.width = 1.0f};
+        explorer.Render(drv.GetContext(), host, opts);
+    }
+    drv.GetContext().EndFrame(probe);
+    Check(probe.sawOpaqueShell, "FiguresExplorer renders an opaque outer Card surface");
+    Check(probe.sawOpaqueNavStrip, "FiguresExplorer AddressBar navigation strip is backed by an opaque surface");
+
+    drv.Settle(2u);
+    // Double-click free center of modal HeaderBar -> toggles fullscreen; clicking immediately right of title does NOT click Close!
+    drv.Click({hdrTitleR.Right() + 24.0f, hdrY});
+    drv.Settle(2u);
+    Check(closeClicks == 0 && fsToggles == 0, "Modal action buttons are not grouped on the left next to the title");
+
+    drv.DoubleClick({400.0f, hdrY});
+    drv.Settle(2u);
+    Check(fsToggles == 1 && isFs, "Double-clicking free modal HeaderBar caption space toggles fullscreen");
+
+    // 2) Standalone CSD Window mode (`bindToWindow = true`): OS window controls & Caption drag region active
+    bindToWin = true;
+    drv.Settle(3u);
+    Check(drv.GetContext().ResolveWindowHitRegion({400.0f, hdrY}) == WindowHitRegion::Caption,
+          "Standalone CSD HeaderBar registers OS Caption drag region");
+    Check(drv.GetContext().ResolveWindowHitRegion({780.0f, hdrY}) == WindowHitRegion::CloseButton,
+          "Standalone CSD HeaderBar registers OS CloseButton on right edge");
+
+    // 3) Overview gallery: `Open in Separate Window` only appears when `onOpenFigureInWindow` is provided,
+    //    and disconnected Overview renders `disconnectedActionLabel` button
+    bool hasOpenWinCb = false;
+    bool hostConn = true;
+    keel::i32 restartClicks = 0;
+    struct ToggleConnHost final : IFigureHost {
+        InMemoryFigureHost* inner = nullptr;
+        bool* conn = nullptr;
+        [[nodiscard]] bool IsConnected() const noexcept override { return *conn; }
+        [[nodiscard]] keel::u64 SceneGeneration() const noexcept override { return inner->SceneGeneration(); }
+        [[nodiscard]] keel::usize FigureCount() const noexcept override { return inner->FigureCount(); }
+        [[nodiscard]] FigureSummary FigureSummaryAt(keel::usize idx) const override { return inner->FigureSummaryAt(idx); }
+        [[nodiscard]] keel::i32 ActiveFigureId() const noexcept override { return inner->ActiveFigureId(); }
+        bool TryGetFigureScene(keel::i32 fid, keel::u64 gen, keel::Arena& ar, FigureSceneView& out) override {
+            return inner->TryGetFigureScene(fid, gen, ar, out);
+        }
+    };
+    ToggleConnHost tHost{};
+    tHost.inner = &host;
+    tHost.conn = &hostConn;
+
+    auto restartFn = [&]() { ++restartClicks; };
+    explorer.OpenOverview();
+    TestDriver ovDrv({800.0f, 600.0f});
+    ovDrv.Mount([&](Context& ui) {
+        FiguresExplorerOptions opts;
+        opts.showTitleBar = true;
+        opts.bindToWindow = false;
+        opts.disconnectedActionLabel = "Restart Engine";
+        opts.onDisconnectedAction = restartFn;
+        if (hasOpenWinCb) {
+            opts.onOpenFigureInWindow = [](keel::i32) {};
+        }
+        explorer.Render(ui, tHost, opts);
+    });
+    ovDrv.Settle(3u);
+
+    const Rect cardHdr = explorer.Gallery().HeaderRect(f1.figNodeId);
+    Check(cardHdr.w > 10.0f, "Overview gallery card header laid out");
+    ovDrv.RightClick(cardHdr.Center());
+    ovDrv.Settle(2u);
+    Check(ovDrv.Exists("Open Figure"), "Overview card context menu opens");
+    Check(!ovDrv.Exists("Open in Separate Window"),
+          "Overview context menu hides Open in Separate Window when onOpenFigureInWindow is unset");
+    ovDrv.PressKey(Key::Escape);
+    ovDrv.Settle(2u);
+
+    hasOpenWinCb = true;
+    ovDrv.Settle(2u);
+    ovDrv.RightClick(cardHdr.Center());
+    ovDrv.Settle(2u);
+    Check(ovDrv.Exists("Open in Separate Window"),
+          "Overview context menu shows Open in Separate Window when onOpenFigureInWindow is set");
+    ovDrv.PressKey(Key::Escape);
+    ovDrv.Settle(2u);
+
+    hostConn = false;
+    ovDrv.Settle(3u);
+    Check(ovDrv.Exists("Restart Engine"), "Disconnected FiguresExplorer overview renders Restart Engine action");
+    ovDrv.Click("Restart Engine");
+    ovDrv.Settle(2u);
+    Check(restartClicks == 1, "Clicking Restart Engine in disconnected overview invokes onDisconnectedAction");
+}
+
 } // namespace
 
 int main() {
@@ -2496,6 +2663,7 @@ int main() {
     TestStylePatchBaselineToolbarAndPaperWhiteExport();
     TestCurvilinearSurfaceRasterCacheColorbarAndConstantLine();
     TestDecimate2DSurfaceRowMajorAndDenseDashDot();
+    TestFiguresExplorerModalVsWindowChromeAndOpaqueShell();
 
     keel::println("test_plot: {} passed, {} failed", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

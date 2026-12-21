@@ -25,12 +25,14 @@ struct FiguresGalleryOptions {
     keel::StringRef emptyTitle{"No open figures"};
     keel::StringRef noMatchText{"No matching figures"};
     keel::StringRef emptyHint{};
+    keel::StringRef disconnectedActionLabel{};
     keel::StringRef windowMetricsText{};
     keel::Function<void(keel::i32 figId)> onOpenFigure{};
     keel::Function<void(keel::i32 figId, keel::i32 axesId)> onOpenSubplot{};
     keel::Function<void(keel::i32 figId)> onOpenWindow{};
     keel::Function<void()> onCreateFigure{};
     keel::Function<void(keel::i32 figId)> onCloseFigure{};
+    keel::FunctionRef<void()> onDisconnectedAction{};
 };
 
 /// Live thumbnail gallery of figures backed by any `IFigureHost`.

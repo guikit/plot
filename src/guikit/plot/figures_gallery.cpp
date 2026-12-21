@@ -272,7 +272,7 @@ void FiguresGallery::Render(
                 .overflow = ToolbarOverflow::Clip,
                 .gap = 6.0f,
                 .padding = Padding::Symmetric(10.0f, 0.0f),
-                .border = Border{.width = 0.0f, .radius = 0.0f},
+                .border = Border{.width = 1.0f, .radius = 0.0f},
                 .size = UiSize::Sm
             })) {
                 emitControls();
@@ -317,10 +317,15 @@ void FiguresGallery::Render(
             }
 
             if (!connected) {
-                keel::discard(EmptyState(ui, host.DisconnectedTitle(), {
-                    .size = UiSize::Sm,
-                    .padding = Padding::All(opts.compactLayout ? 12.0f : 24.0f)
-                }));
+                EmptyStateOptions discOpts;
+                discOpts.title = host.DisconnectedTitle();
+                if (!opts.disconnectedActionLabel.empty() && opts.onDisconnectedAction) {
+                    discOpts.actionLabel = opts.disconnectedActionLabel;
+                    discOpts.onAction = opts.onDisconnectedAction;
+                }
+                discOpts.size = UiSize::Sm;
+                discOpts.padding = Padding::All(opts.compactLayout ? 12.0f : 24.0f);
+                keel::discard(EmptyState(ui, discOpts));
             } else if (visIndices.empty()) {
                 EmptyStateOptions esOpts;
                 esOpts.title = allFigs.empty() ? opts.emptyTitle : opts.noMatchText;
