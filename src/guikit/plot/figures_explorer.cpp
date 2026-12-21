@@ -510,7 +510,7 @@ void FiguresExplorer::Render(
         .width = opts.width,
         .height = opts.height,
         .border = opts.border,
-        .surface = SurfaceRole::Flat,
+        .surface = SurfaceRole::Window,
         .clipChildren = true
     })) {
         // ── 1. Optional CSD / Modal HeaderBar (consistent across Window & Modal surfaces) ──
@@ -530,13 +530,10 @@ void FiguresExplorer::Render(
 
                 if (!opts.bindToWindow) {
                     if (opts.showPopoutButton) {
-                        if (Button(ui, {
-                            .icon = Icon::ExternalLink(),
-                            .square = true,
+                        if (hb.CaptionButton({
+                            .kind = WindowControlKind::PopOut,
                             .tooltip = "Open Figures in separate window",
-                            .disabled = !connected,
-                            .size = UiSize::Sm,
-                            .style = ButtonStyle::Ghost
+                            .disabled = !connected
                         })) {
                             if (opts.onPopoutState) {
                                 opts.onPopoutState(m_targetFigId, m_focusedAxesId, m_overviewActive);
@@ -546,23 +543,18 @@ void FiguresExplorer::Render(
                         }
                     }
                     if (opts.showFullscreenButton) {
-                        if (Button(ui, {
-                            .icon = opts.isFullscreen ? Icon::Collapse() : Icon::Expand(),
-                            .square = true,
+                        if (hb.CaptionButton({
+                            .kind = WindowControlKind::Maximize,
                             .tooltip = opts.isFullscreen ? "Restore window size" : "Expand to full window",
-                            .size = UiSize::Sm,
-                            .style = ButtonStyle::Ghost
+                            .maximized = opts.isFullscreen
                         })) {
                             if (opts.onToggleFullscreen) opts.onToggleFullscreen();
                         }
                     }
                     if (opts.showCloseButton) {
-                        if (Button(ui, {
-                            .icon = Icon::Close(),
-                            .square = true,
-                            .tooltip = "Close (Esc)",
-                            .size = UiSize::Sm,
-                            .style = ButtonStyle::Ghost
+                        if (hb.CaptionButton({
+                            .kind = WindowControlKind::Close,
+                            .tooltip = "Close (Esc)"
                         })) {
                             if (opts.onClose) opts.onClose();
                         }
