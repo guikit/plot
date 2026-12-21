@@ -101,6 +101,19 @@ public:
     virtual void CreateFigure() {}
     virtual void ClearFigure(keel::i32 figId) { keel::unused(figId); }
     virtual void CloseFigure(keel::i32 figId) { keel::unused(figId); }
+    virtual void CloseAllFigures() {
+        const keel::usize n = FigureCount();
+        if (n == 0u) return;
+        keel::Array<keel::i32> ids;
+        ids.reserve(n);
+        for (keel::usize i = 0u; i < n; ++i) {
+            const keel::i32 id = FigureSummaryAt(i).nodeId;
+            if (id > 0) ids.push_back(id);
+        }
+        for (keel::usize i = 0u; i < ids.size(); ++i) {
+            CloseFigure(ids[i]);
+        }
+    }
 
     /// Optional async exact hit-test hook for pre-decimated remote series.
     virtual void RequestAsyncHitTest(const AsyncHitTestQuery& query) { keel::unused(query); }

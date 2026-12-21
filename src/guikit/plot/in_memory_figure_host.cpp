@@ -238,4 +238,11 @@ void InMemoryFigureHost::CloseFigure(keel::i32 figId) {
     }
 }
 
+void InMemoryFigureHost::CloseAllFigures() {
+    if (m_figures.empty()) return;
+    m_figures.clear();
+    m_activeFigId = -1;
+    ++m_sceneGen;
+}
+
 } // namespace guikit::plot

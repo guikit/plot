@@ -6,6 +6,7 @@
 #include "guikit/plot/marker_painter.hpp"
 #include "guikit/plot/matrix_contour_renderer.hpp"
 #include "guikit/style/style_painter.hpp"
+#include "guikit/surfaces/accordion.hpp"
 #include "guikit/testing/test_driver.hpp"
 #include "keel/arena.h"
 #include "keel/array.h"
@@ -2966,6 +2967,62 @@ void TestSunkenViewportWellInRecessedThemes() {
     }
 }
 
+void TestFiguresGalleryCloseAllAndAccordionClose() {
+    using namespace guikit::plot;
+    InMemoryFigureHost host;
+    auto& f1 = host.AddFigure("One");
+    auto& f2 = host.AddFigure("Two");
+    auto& f3 = host.AddFigure("Three");
+    const keel::i32 id1 = f1.figNodeId;
+    const keel::i32 id2 = f2.figNodeId;
+    const keel::i32 id3 = f3.figNodeId;
+
+    FiguresGallery gallery(1u);
+    FiguresGalleryOptions opts;
+    opts.compactLayout = true;
+    opts.allowCloseFigure = true;
+
+    guikit::TestDriver drv({320.0f, 700.0f});
+    drv.Mount([&](guikit::Context& ui) {
+        gallery.Render(ui, host, opts);
+    });
+    drv.Settle(4u);
+
+    Check(drv.Exists("Close All"), "FiguresGallery renders Close All button when allowCloseFigure is true");
+    Check(host.FigureCount() == 3u, "Three figures initially present");
+
+    // 1. Click trailing close ('x') on figure 1's accordion header -> closes ONLY figure 1, keeps 2 & 3 open and expanded.
+    guikit::AccordionOptions aopts;
+    aopts.label = "One";
+    aopts.closable = true;
+    aopts.chevronPlacement = guikit::Placement::Leading;
+    aopts.size = guikit::UiSize::Sm;
+    const guikit::Rect h1 = gallery.HeaderRect(id1);
+    const guikit::Rect close1 = guikit::detail::Accordion::ComputeCloseButtonRect(
+        h1, aopts, aopts.size, drv.GetContext().GetTheme()
+    );
+    Check(h1.w > 100.0f && close1.w >= 18.0f, "Accordion close rect is valid on gallery figure card 1");
+    drv.Click(close1.Center());
+    drv.Settle(3u);
+    Check(host.FigureCount() == 2u && host.FindFigure(id1) == nullptr,
+          "Clicking accordion close removes only figure 1");
+    Check(host.FindFigure(id2) != nullptr && gallery.IsFigureExpanded(id2),
+          "Figure 2 remains open and expanded");
+    Check(host.FindFigure(id3) != nullptr && gallery.IsFigureExpanded(id3),
+          "Figure 3 remains open and expanded");
+
+    // 2. Click "Close All" button -> closes all remaining figures.
+    Check(drv.Click("Close All"), "Clicking Close All button succeeds");
+    drv.Settle(3u);
+    Check(host.FigureCount() == 0u, "Close All removes all remaining figures");
+    Check(drv.Exists("No open figures"), "Empty state shown after Close All");
+
+    // 3. Clicking disabled "Close All" button when empty is a safe no-op.
+    keel::discard(drv.Click("Close All"));
+    drv.Settle(2u);
+    Check(host.FigureCount() == 0u, "Close All remains a no-op when no figures are open");
+}
+
 } // namespace
 
 int main() {
@@ -2991,6 +3048,7 @@ int main() {
     TestFiguresExplorerModalVsWindowChromeAndOpaqueShell();
     TestFiguresGalleryResetMenuAndCardReset();
     TestSunkenViewportWellInRecessedThemes();
+    TestFiguresGalleryCloseAllAndAccordionClose();
 
     keel::println("test_plot: {} passed, {} failed", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

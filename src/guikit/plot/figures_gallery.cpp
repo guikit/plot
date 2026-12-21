@@ -211,6 +211,8 @@ void FiguresGallery::Render(
         }
     };
 
+    bool pendingCloseAll = false;
+
     auto emitControls = [&]() {
         Response filterRes{};
         if (!opts.compactLayout) {
@@ -297,6 +299,21 @@ void FiguresGallery::Render(
             })) {
                 if (opts.onCreateFigure) opts.onCreateFigure();
                 else host.CreateFigure();
+            }
+        }
+
+        if (opts.allowCloseFigure) {
+            const bool iconOnlyCloseAll = opts.compactLayout && m_lastContentWidth > 24.0f && m_lastContentWidth < 252.0f;
+            if (Button(ui, {
+                .text = iconOnlyCloseAll ? keel::StringRef{} : keel::StringRef("Close All"),
+                .icon = iconOnlyCloseAll ? Icon::Close() : Icon{},
+                .square = iconOnlyCloseAll,
+                .tooltip = "Close all open figures",
+                .disabled = !hasOpenFigures,
+                .size = UiSize::Sm,
+                .style = ButtonStyle::Default
+            })) {
+                pendingCloseAll = true;
             }
         }
     };
@@ -686,6 +703,8 @@ void FiguresGallery::Render(
                                     if (isActive && !opts.activeBadgeText.empty()) {
                                         aopts.badge = UiText(opts.activeBadgeText, theme.GetSemanticAccent(UiVariant::Primary));
                                     }
+                                    aopts.closable = opts.allowCloseFigure;
+                                    aopts.closeTooltip = "Close Figure";
                                     aopts.chevronPlacement = Placement::Leading;
                                     aopts.gap = 0.0f;
                                     aopts.padding = Padding(6.0f, 0.0f, 6.0f, 6.0f);
@@ -694,6 +713,9 @@ void FiguresGallery::Render(
                                     aopts.size = UiSize::Sm;
 
                                     auto acc = Accordion(ui, entry->expanded, aopts);
+                                    if (acc.closeClicked) {
+                                        pendingClose = sum.nodeId;
+                                    }
                                     if (opts.selectable) {
                                         ui.RegisterFocusable(acc.response.id, false);
                                     }
@@ -950,8 +972,18 @@ void FiguresGallery::Render(
             ui.RequestRepaint(2);
         }
         if (pendingClose > 0) {
+            if (m_selectedFigId == pendingClose) m_selectedFigId = -1;
+            if (m_contextMenuFigId == pendingClose) m_contextMenuFigId = -1;
             if (opts.onCloseFigure) opts.onCloseFigure(pendingClose);
             else host.CloseFigure(pendingClose);
+            ui.RequestRepaint(2);
+        }
+        if (pendingCloseAll) {
+            m_selectedFigId = -1;
+            m_contextMenuFigId = -1;
+            if (opts.onCloseAllFigures) opts.onCloseAllFigures();
+            else host.CloseAllFigures();
+            ui.RequestRepaint(2);
         }
 
         if (opts.showStatusBar) {

@@ -40,6 +40,7 @@ public:
     void CreateFigure() override;
     void ClearFigure(keel::i32 figId) override;
     void CloseFigure(keel::i32 figId) override;
+    void CloseAllFigures() override;
 
 private:
     keel::Array<FigureDocument> m_figures{};

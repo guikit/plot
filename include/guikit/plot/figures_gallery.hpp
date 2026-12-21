@@ -32,6 +32,7 @@ struct FiguresGalleryOptions {
     keel::Function<void(keel::i32 figId)> onOpenWindow{};
     keel::Function<void()> onCreateFigure{};
     keel::Function<void(keel::i32 figId)> onCloseFigure{};
+    keel::Function<void()> onCloseAllFigures{};
     keel::Function<void(keel::i32 figId)> onFigureReset{};
     keel::FunctionRef<void()> onDisconnectedAction{};
 };
