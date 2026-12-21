@@ -445,6 +445,21 @@ void FiguresExplorer::Render(
             }
             AxesLayout::CollectVisualSubplotOrder(figScene.axes, visualOrder);
             ResolvePendingSubplot(figScene, visualOrder.as_ref());
+            if (m_focusedAxesId >= 0) {
+                bool focusedAlive = false;
+                if (figScene.axes.size() > 1u) {
+                    for (keel::usize k = 0u; k < figScene.axes.size(); ++k) {
+                        if (figScene.axes[k].nodeId == m_focusedAxesId) {
+                            focusedAlive = true;
+                            break;
+                        }
+                    }
+                }
+                if (!focusedAlive) {
+                    m_focusedAxesId = -1;
+                    m_canvas.InvalidateCache();
+                }
+            }
         }
     }
 

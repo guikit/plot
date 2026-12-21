@@ -595,11 +595,44 @@ FigureCanvasResponse FigureCanvas::Render(
         m_hasLastIdeDark = false;
         m_baseCache.Invalidate();
     } else {
+        auto axesAliveInRaw = [&](keel::i32 axId) noexcept -> bool {
+            for (keel::usize i = 0u; i < rawScene.axes.size(); ++i) {
+                if (rawScene.axes[i].nodeId == axId) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        bool prunedDeadAxes = false;
+        keel::usize s = 0u;
+        while (s < m_axesStates.size()) {
+            if (!axesAliveInRaw(m_axesStates[s].axesNodeId)) {
+                m_axesStates.swap_remove(s);
+                prunedDeadAxes = true;
+            } else {
+                ++s;
+            }
+        }
+        keel::usize t = 0u;
+        while (t < m_pinnedTips.size()) {
+            if (!axesAliveInRaw(m_pinnedTips[t].axesNodeId)) {
+                m_pinnedTips.swap_remove(t);
+                prunedDeadAxes = true;
+            } else {
+                ++t;
+            }
+        }
+        if (prunedDeadAxes || (m_activeAxesId >= 0 && !axesAliveInRaw(m_activeAxesId))) {
+            m_activeAxesId = rawScene.currentAxesId;
+            m_hasHoverTip = false;
+            m_hoveredSubplotId = -1;
+            m_baseCache.Invalidate();
+        }
         for (keel::usize i = 0u; i < rawScene.axes.size(); ++i) {
             const keel::i32 axId = rawScene.axes[i].nodeId;
-            for (keel::usize s = 0u; s < m_axesStates.size(); ++s) {
-                if (m_axesStates[s].axesNodeId == axId) {
-                    m_axesStates[s].ReconcileRawStyleChanges(rawScene.axes[i]);
+            for (keel::usize si = 0u; si < m_axesStates.size(); ++si) {
+                if (m_axesStates[si].axesNodeId == axId) {
+                    m_axesStates[si].ReconcileRawStyleChanges(rawScene.axes[i]);
                     break;
                 }
             }
