@@ -2641,6 +2641,118 @@ void TestFiguresExplorerModalVsWindowChromeAndOpaqueShell() {
     Check(restartClicks == 1, "Clicking Restart Engine in disconnected overview invokes onDisconnectedAction");
 }
 
+void TestFiguresGalleryResetMenuAndCardReset() {
+    using namespace guikit::plot;
+    InMemoryFigureHost host;
+    FiguresGallery gallery{2u};
+    FiguresGalleryOptions opts;
+    opts.compactLayout = false;
+    opts.showStatusBar = true;
+
+    keel::Array<keel::i32> resetEvents;
+    opts.onFigureReset = [&](keel::i32 fid) {
+        resetEvents.push_back(fid);
+    };
+
+    guikit::TestDriver drv({680.0f, 480.0f});
+    drv.Mount([&](guikit::Context& ui) {
+        gallery.Render(ui, host, opts);
+    });
+    drv.Settle(2u);
+
+    Check(drv.Exists("Reset"), "FiguresGallery renders unified Reset menu button");
+    Check(gallery.IsLayoutAtDefaults(), "FiguresGallery starts at default layout");
+
+    auto& f1 = host.AddFigure("Alpha");
+    auto& f1a = f1.AddAxes();
+    keel::f64 xs[2] = {0.0, 1.0};
+    keel::f64 ys[2] = {0.0, 1.0};
+    f1a.AddLine("line", keel::ArrayRef<keel::f64>(xs, 2u), keel::ArrayRef<keel::f64>(ys, 2u));
+
+    auto& f2 = host.AddFigure("Beta");
+    auto& f2a = f2.AddAxes();
+    f2a.AddLine("line", keel::ArrayRef<keel::f64>(xs, 2u), keel::ArrayRef<keel::f64>(ys, 2u));
+    drv.Settle(2u);
+
+    // Mutate layout: columns=1, aspect=1:1, collapse f1, filter="Alpha"
+    gallery.SetColumns(1u);
+    gallery.SetAspectRatio(PreviewAspect::Square1x1);
+    drv.Settle(2u);
+    gallery.SetFigureExpanded(f1.figNodeId, false);
+    const guikit::Rect filterR = drv.GetBounds("Filter figures...");
+    drv.Click(filterR.Center());
+    drv.Settle(1u);
+    drv.TypeText("Alpha");
+    drv.Settle(2u);
+    Check(!gallery.IsLayoutAtDefaults(), "FiguresGallery reports non-default layout after changes");
+
+    // Reset Layout via Reset dropdown
+    Check(drv.Click("Reset"), "Clicking Reset opens dropdown menu");
+    drv.Settle(2u);
+    Check(drv.Exists("Reset Layout"), "Reset menu exposes Reset Layout");
+    Check(drv.Exists("Reset All Figures"), "Reset menu exposes Reset All Figures");
+    Check(drv.Click("Reset Layout"), "Clicking Reset Layout succeeds");
+    drv.Settle(2u);
+
+    Check(gallery.Columns() == 2u, "Reset Layout restores default 2x columns");
+    Check(gallery.AspectRatio() == PreviewAspect::Widescreen16x9, "Reset Layout restores 16:9 aspect");
+    Check(gallery.FilterText().empty(), "Reset Layout clears filter query");
+    Check(gallery.IsFigureExpanded(f1.figNodeId), "Reset Layout expands collapsed cards");
+    Check(gallery.IsLayoutAtDefaults(), "FiguresGallery reports defaults after Reset Layout");
+
+    // Apply style overrides to both figures
+    FigureStylePatch tp;
+    tp.op = FigurePatchOp::SetCanvasTheme;
+    tp.u8Param = keel::to_underlying(FigureCanvasTheme::DarkCanvas);
+    FigureStylePatch gp;
+    gp.op = FigurePatchOp::SetGridMajor;
+    gp.axisMask = kAxisMaskX | kAxisMaskY;
+    gp.boolParam = true;
+    host.ApplyStylePatch(f1.figNodeId, kAllAxesScope, tp);
+    host.ApplyStylePatch(f1.figNodeId, kAllAxesScope, gp);
+    host.ApplyStylePatch(f2.figNodeId, kAllAxesScope, tp);
+    host.ApplyStylePatch(f2.figNodeId, kAllAxesScope, gp);
+    drv.Settle(2u);
+
+    // Right-click f1 header -> Reset Figure (resets f1 only)
+    const guikit::Rect f1Hdr = gallery.HeaderRect(f1.figNodeId);
+    Check(f1Hdr.w > 10.0f, "Card 1 header rect laid out");
+    drv.RightClick(f1Hdr.Center());
+    drv.Settle(2u);
+    Check(drv.Exists("Reset Figure"), "Card context menu exposes Reset Figure");
+    Check(drv.Click("Reset Figure"), "Clicking Reset Figure succeeds");
+    drv.Settle(2u);
+
+    {
+        keel::Arena arena(128u * 1024u);
+        FigureSceneView s1, s2;
+        Check(host.TryGetFigureScene(f1.figNodeId, 0u, arena, s1), "Fetch f1 scene after card reset");
+        Check(host.TryGetFigureScene(f2.figNodeId, 0u, arena, s2), "Fetch f2 scene after card reset");
+        Check(s1.canvasTheme == FigureCanvasTheme::Default && !s1.axes[0u].xGrid,
+              "Card Reset Figure restores f1 to baseline");
+        Check(s2.canvasTheme == FigureCanvasTheme::DarkCanvas && s2.axes[0u].xGrid,
+              "Card Reset Figure leaves f2 overrides intact");
+    }
+    Check(resetEvents.size() == 1u && resetEvents[0u] == f1.figNodeId,
+          "onFigureReset fired with f1 nodeId for card reset");
+
+    // Reset All Figures via Reset dropdown
+    Check(drv.Click("Reset"), "Re-opening Reset menu succeeds");
+    drv.Settle(2u);
+    Check(drv.Click("Reset All Figures"), "Clicking Reset All Figures succeeds");
+    drv.Settle(2u);
+
+    {
+        keel::Arena arena(128u * 1024u);
+        FigureSceneView s2;
+        Check(host.TryGetFigureScene(f2.figNodeId, 0u, arena, s2), "Fetch f2 scene after reset all");
+        Check(s2.canvasTheme == FigureCanvasTheme::Default && !s2.axes[0u].xGrid,
+              "Reset All Figures restores f2 to baseline");
+    }
+    Check(resetEvents.size() == 2u && resetEvents[1u] == kAllAxesScope,
+          "onFigureReset fired with kAllAxesScope for Reset All Figures");
+}
+
 } // namespace
 
 int main() {
@@ -2664,6 +2776,7 @@ int main() {
     TestCurvilinearSurfaceRasterCacheColorbarAndConstantLine();
     TestDecimate2DSurfaceRowMajorAndDenseDashDot();
     TestFiguresExplorerModalVsWindowChromeAndOpaqueShell();
+    TestFiguresGalleryResetMenuAndCardReset();
 
     keel::println("test_plot: {} passed, {} failed", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

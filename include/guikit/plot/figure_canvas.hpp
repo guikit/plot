@@ -81,6 +81,7 @@ public:
     [[nodiscard]] PlotTool ActiveTool() const noexcept { return m_tool; }
     void SetActiveTool(PlotTool tool) noexcept { m_tool = tool; }
 
+    [[nodiscard]] keel::i32 LastFigureId() const noexcept { return m_lastFigNodeId; }
     [[nodiscard]] keel::i32 ActiveAxesId() const noexcept { return m_activeAxesId; }
     void SetActiveAxesId(keel::i32 axesId) noexcept { m_activeAxesId = axesId; }
     [[nodiscard]] keel::i32 HoveredSubplotId() const noexcept { return m_hoveredSubplotId; }

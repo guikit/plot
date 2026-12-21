@@ -32,6 +32,7 @@ struct FiguresGalleryOptions {
     keel::Function<void(keel::i32 figId)> onOpenWindow{};
     keel::Function<void()> onCreateFigure{};
     keel::Function<void(keel::i32 figId)> onCloseFigure{};
+    keel::Function<void(keel::i32 figId)> onFigureReset{};
     keel::FunctionRef<void()> onDisconnectedAction{};
 };
 
@@ -39,7 +40,8 @@ struct FiguresGalleryOptions {
 class FiguresGallery {
 public:
     explicit FiguresGallery(keel::u32 defaultColumns = 1u) noexcept
-        : m_columns((defaultColumns < 1u) ? 1u : ((defaultColumns > 4u) ? 4u : defaultColumns)) {}
+        : m_defaultColumns((defaultColumns < 1u) ? 1u : ((defaultColumns > 4u) ? 4u : defaultColumns))
+        , m_columns(m_defaultColumns) {}
 
     void Render(
         Context& ui,
@@ -47,13 +49,19 @@ public:
         const FiguresGalleryOptions& opts = {}
     );
 
+    [[nodiscard]] keel::u32 DefaultColumns() const noexcept { return m_defaultColumns; }
     [[nodiscard]] keel::u32 Columns() const noexcept { return m_columns; }
     void SetColumns(keel::u32 cols) noexcept {
         m_columns = (cols < 1u) ? 1u : ((cols > 4u) ? 4u : cols);
     }
 
+    [[nodiscard]] PreviewAspect DefaultAspectRatio() const noexcept { return PreviewAspect::Widescreen16x9; }
     [[nodiscard]] PreviewAspect AspectRatio() const noexcept { return m_aspect; }
     void SetAspectRatio(PreviewAspect aspect) noexcept { m_aspect = aspect; }
+
+    [[nodiscard]] keel::StringRef FilterText() const noexcept { return m_filter.as_ref(); }
+    [[nodiscard]] bool IsLayoutAtDefaults() const noexcept;
+    void ResetLayout() noexcept;
 
     [[nodiscard]] keel::i32 SelectedFigureId() const noexcept { return m_selectedFigId; }
     void SetSelectedFigureId(keel::i32 figId) noexcept { m_selectedFigId = figId; }
@@ -88,11 +96,13 @@ private:
     [[nodiscard]] PreviewEntry* FindOrCreateEntry(keel::i32 figId);
     void PruneClosedEntries(keel::ArrayRef<FigureSummary> figs);
 
+    keel::u32 m_defaultColumns = 1u;
     keel::u32 m_columns = 1u;
     PreviewAspect m_aspect = PreviewAspect::Widescreen16x9;
     keel::f32 m_lastContentWidth = 240.0f;
     keel::i32 m_selectedFigId = -1;
     keel::i32 m_contextMenuFigId = -1;
+    bool m_clearFilterEditBuffer = false;
     keel::String m_filter{};
     keel::Array<keel::UniquePtr<PreviewEntry>> m_entries{};
 };

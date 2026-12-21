@@ -237,6 +237,12 @@ void FiguresExplorer::ResolvePendingSubplot(const FigureSceneView& scene, keel::
     }
 }
 
+void FiguresExplorer::NotifyFigureReset(keel::i32 figId) noexcept {
+    if (figId < 0 || figId == m_targetFigId || figId == m_canvas.LastFigureId()) {
+        m_canvas.Reset();
+    }
+}
+
 bool FiguresExplorer::NavigateAddress(const IFigureHost& host, keel::StringRef expr) {
     const keel::StringRef trimmed = expr.trim();
     if (trimmed.empty() ||
@@ -720,6 +726,9 @@ void FiguresExplorer::Render(
                     opts.onOpenFigureInWindow(fid);
                 };
             }
+            gopts.onFigureReset = [&](keel::i32 fid) {
+                NotifyFigureReset(fid);
+            };
             gopts.onDisconnectedAction = opts.onDisconnectedAction;
             m_gallery.Render(ui, host, gopts);
         } else if (!connected) {

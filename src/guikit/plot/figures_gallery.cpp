@@ -1,6 +1,7 @@
 #include "guikit/plot/figures_gallery.hpp"
 
 #include "guikit/actions/button.hpp"
+#include "guikit/actions/menu_button.hpp"
 #include "guikit/display/canvas_widget.hpp"
 #include "guikit/display/empty_state.hpp"
 #include "guikit/display/text.hpp"
@@ -113,6 +114,26 @@ bool FiguresGallery::HasPreviewData(keel::i32 figId) const noexcept {
     return false;
 }
 
+bool FiguresGallery::IsLayoutAtDefaults() const noexcept {
+    if (m_columns != m_defaultColumns) return false;
+    if (m_aspect != PreviewAspect::Widescreen16x9) return false;
+    if (!m_filter.empty()) return false;
+    for (keel::usize i = 0u; i < m_entries.size(); ++i) {
+        if (!m_entries[i]->expanded) return false;
+    }
+    return true;
+}
+
+void FiguresGallery::ResetLayout() noexcept {
+    m_columns = m_defaultColumns;
+    m_aspect = PreviewAspect::Widescreen16x9;
+    m_filter.clear();
+    m_clearFilterEditBuffer = true;
+    for (keel::usize i = 0u; i < m_entries.size(); ++i) {
+        m_entries[i]->expanded = true;
+    }
+}
+
 void FiguresGallery::Clear() noexcept {
     m_entries.clear();
     m_selectedFigId = -1;
@@ -174,7 +195,23 @@ void FiguresGallery::Render(
         if (!selAlive) m_selectedFigId = -1;
     }
 
+    const bool ideIsDark = ui.GetTheme().palette.background.IsDarkSurface();
+    auto resetFigureToBaseline = [&](keel::i32 fid) {
+        FigureStylePatch patch;
+        patch.op = FigurePatchOp::ResetCategory;
+        patch.u8Param = keel::to_underlying(StyleResetCategory::All);
+        patch.ideIsDark = ideIsDark;
+        host.ApplyStylePatch(fid, kAllAxesScope, patch);
+        if (PreviewEntry* pe = FindOrCreateEntry(fid)) {
+            pe->syncedFigGen = 0u;
+            pe->syncedSceneGen = 0u;
+            pe->syncedRawSceneGen = 0u;
+            pe->pixelCache.Invalidate();
+        }
+    };
+
     auto emitControls = [&]() {
+        Response filterRes{};
         if (!opts.compactLayout) {
             InputFieldOptions filterOpts;
             filterOpts.placeholder = "Filter figures...";
@@ -183,11 +220,45 @@ void FiguresGallery::Render(
             filterOpts.blurOnCancel = m_filter.empty();
             filterOpts.size = UiSize::Xs;
             filterOpts.width = 200.0f;
-            const Response filterRes = InputField(ui, m_filter, filterOpts);
+            filterRes = InputField(ui, m_filter, filterOpts);
+            if (m_clearFilterEditBuffer) {
+                ui.SetTextEditBuffer(filterRes.id, "");
+                ui.SetTextEditCursor(filterRes.id, 0u, 0u);
+                m_clearFilterEditBuffer = false;
+            }
             if (filterRes.focused && !m_filter.empty() && ui.ConsumeKey(Key::Escape)) {
                 m_filter.clear();
                 ui.SetTextEditBuffer(filterRes.id, "");
                 ui.SetTextEditCursor(filterRes.id, 0u, 0u);
+                ui.RequestRepaint(2);
+            }
+        }
+
+        const bool layoutAtDefaults = IsLayoutAtDefaults();
+        const bool hasOpenFigures = connected && !allFigs.empty();
+        if (auto resetMenu = MenuButton(ui, {
+            .text = "Reset",
+            .tooltip = "Reset gallery layout or restore all figures to script defaults",
+            .disabled = layoutAtDefaults && !hasOpenFigures,
+            .size = UiSize::Sm,
+            .style = ButtonStyle::Default,
+        }, {.minWidth = 184.0f, .size = UiSize::Md})) {
+            if (resetMenu.Item("Reset Layout", {.disabled = layoutAtDefaults})) {
+                ResetLayout();
+                if (filterRes.id.IsValid()) {
+                    ui.SetTextEditBuffer(filterRes.id, "");
+                    ui.SetTextEditCursor(filterRes.id, 0u, 0u);
+                    m_clearFilterEditBuffer = false;
+                }
+                ui.RequestRepaint(2);
+            }
+            if (resetMenu.Item("Reset All Figures", {.disabled = !hasOpenFigures})) {
+                for (keel::usize i = 0u; i < allFigs.size(); ++i) {
+                    resetFigureToBaseline(allFigs[i].nodeId);
+                }
+                if (opts.onFigureReset) {
+                    opts.onFigureReset(kAllAxesScope);
+                }
                 ui.RequestRepaint(2);
             }
         }
@@ -303,6 +374,7 @@ void FiguresGallery::Render(
         keel::i32 pendingSubplotAxes = -1;
         keel::i32 pendingWindow = -1;
         keel::i32 pendingClose = -1;
+        keel::i32 pendingReset = -1;
 
         if (auto scroll = ScrollArea(ui, {
             .gap = rowGap,
@@ -458,6 +530,9 @@ void FiguresGallery::Render(
                                                 }
                                             }
                                         }
+                                    }
+                                    if (cm.Item("Reset Figure")) {
+                                        pendingReset = sum.nodeId;
                                     }
                                     if (opts.allowCloseFigure) {
                                         cm.Separator();
@@ -835,6 +910,13 @@ void FiguresGallery::Render(
         }
         if (pendingWindow > 0 && opts.onOpenWindow) {
             opts.onOpenWindow(pendingWindow);
+        }
+        if (pendingReset > 0) {
+            resetFigureToBaseline(pendingReset);
+            if (opts.onFigureReset) {
+                opts.onFigureReset(pendingReset);
+            }
+            ui.RequestRepaint(2);
         }
         if (pendingClose > 0) {
             if (opts.onCloseFigure) opts.onCloseFigure(pendingClose);
