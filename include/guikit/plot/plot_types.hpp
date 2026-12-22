@@ -639,6 +639,7 @@ struct ResolvedAxesBox {
     keel::f32 colorbarFontSize = 10.0f;
     keel::f32 legendFontSize = 10.5f;
     keel::f32 maxTitleWidth = 0.0f;
+    keel::f32 xTickBandHeight = 13.0f;
     bool hasColorbar = false;
     bool colorbarHorizontal = false;
     bool hasLegend = false;

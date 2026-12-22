@@ -117,6 +117,7 @@ void Cartesian2DRenderer::DrawBackdropAndGrids(
 
     // X ticks
     keel::f32 last_x_right = -1.0e9f;
+    keel::f32 last_rot_sx = -1.0e9f;
     for (keel::usize i = 0u; i < xt.majorValues.size(); ++i) {
         const keel::f32 sx = keel::round(TickEngine::DataToScreenX(xt.majorValues[i], st.xLo, st.xHi, ax.xLog, ax.xReverse, pr));
         if (sx < pr.x - 0.5f || sx > pr.Right() + 0.5f) continue;
@@ -130,12 +131,30 @@ void Cartesian2DRenderer::DrawBackdropAndGrids(
             const keel::StringRef lbl = xt.majorLabels[i];
             if (lbl.empty()) continue;
             if (keel::abs(ax.xTickRot) > 1.0f) {
-                const keel::f32 tw = canvas.MeasureText(lbl, fs).x;
-                const keel::f32 lx = sx - 6.0f;
-                if (lx >= last_x_right + 4.0f && (!has_cell || (lx >= cell.x + 1.0f && lx <= cell.Right() - 1.0f))) {
-                    canvas.DrawTextStyled(lbl, Vec2(lx, pr.Bottom() + fs + 3.0f), fs, fg, FontStyle::Regular, -ax.xTickRot);
-                    last_x_right = lx + keel::min(tw, fs * 1.4f);
+                const keel::f32 angle = -ax.xTickRot;
+                const keel::f32 rad = keel::deg_to_rad(angle);
+                const keel::f32 sin_abs = keel::abs(keel::sin(rad));
+                const keel::f32 cos_abs = keel::abs(keel::cos(rad));
+                const keel::f32 max_rot_w = (sin_abs > 0.25f)
+                    ? keel::max(18.0f, (box.xTickBandHeight + 4.0f) / sin_abs)
+                    : 72.0f;
+                const auto trunc_lbl = TextUtil::TruncateWithEllipsis(lbl, max_rot_w, fs, &canvas);
+                if (trunc_lbl.empty()) continue;
+                Vec2 sz = canvas.MeasureTextStyled(trunc_lbl.as_ref(), fs, FontStyle::Regular);
+                sz.y = keel::max(sz.y, canvas.GetLineHeight(fs));
+                const keel::f32 min_dx = (sz.y * 1.05f) / keel::max(0.25f, sin_abs);
+                if (sx < last_rot_sx + min_dx) continue;
+                const keel::f32 align_x = (ax.xTickRot >= 0.0f) ? 1.0f : 0.0f;
+                const keel::f32 corner_pad = 0.55f * fs;
+                const Vec2 anchor(sx, pr.Bottom() + 3.0f + corner_pad + 0.5f * sz.y * cos_abs);
+                const Vec2 pivot = TextUtil::ResolveRotatedPivot(anchor, sz, align_x, 0.5f, angle);
+                const Rect rb = TextUtil::ComputeRotatedBounds(pivot, sz, angle);
+                if (has_cell && (rb.x < cell.x + 0.5f || rb.Right() > cell.Right() - 0.5f ||
+                                 rb.y < pr.Bottom() + 0.5f || rb.Bottom() > cell.Bottom() - 0.5f)) {
+                    continue;
                 }
+                canvas.DrawTextStyled(trunc_lbl.as_ref(), pivot, fs, fg, FontStyle::Regular, angle);
+                last_rot_sx = sx;
             } else {
                 const keel::f32 tw = canvas.MeasureText(lbl, fs).x;
                 const keel::f32 ty = pr.Bottom() + 2.0f;
@@ -161,7 +180,7 @@ void Cartesian2DRenderer::DrawBackdropAndGrids(
         const keel::String exp_str = keel::format("×10^{}", xt.sciExponent);
         const keel::f32 efs = fs * 0.90f;
         const keel::f32 etw = canvas.MeasureText(exp_str, efs).x;
-        const keel::f32 tick_band_h = (keel::abs(ax.xTickRot) > 1.0f) ? (fs * 1.85f) : (fs * 1.25f);
+        const keel::f32 tick_band_h = box.xTickBandHeight;
         const keel::f32 ey = pr.Bottom() + tick_band_h + 3.0f;
         const bool has_vis_xl = box.showAxisLabels && ax.xLabelVisible && !ax.xLabel.empty();
         const keel::f32 xl_min_x = has_cell ? keel::max(cell.x + 2.0f, pr.x - 12.0f) : (pr.x - 12.0f);
@@ -643,10 +662,8 @@ void Cartesian2DRenderer::DrawTextAtScreenPoint(
     if (is_rot) {
         for (keel::usize k = 0u; k < lines.size(); ++k) {
             const keel::f32 lw_px = canvas.MeasureTextStyled(lines[k], tfs, fstyle).x;
-            keel::f32 lx = 0.0f;
-            if (s.halign == 1u) lx = -lw_px * 0.5f;
-            else if (s.halign == 2u) lx = -lw_px;
-            const keel::f32 ly = (ty - pt.y) + (keel::as<keel::f32>(k) + 0.8f) * line_h;
+            const keel::f32 lx = (tx - pt.x) + align_x * (text_w - lw_px);
+            const keel::f32 ly = (ty - pt.y) + keel::as<keel::f32>(k) * line_h;
             const Vec2 rpos(pt.x + lx * ca - ly * sa, pt.y + lx * sa + ly * ca);
             canvas.DrawTextStyled(lines[k], rpos, tfs, tcol, fstyle, -s.textRotation);
         }
@@ -795,7 +812,7 @@ void Cartesian2DRenderer::DrawAxesBorderAndTitles(
 
     // XLabel
     if (box.showAxisLabels && ax.xLabelVisible && !ax.xLabel.empty()) {
-        const keel::f32 tick_band_h = (keel::abs(ax.xTickRot) > 1.0f) ? (base_fs * 1.85f) : (base_fs * 1.25f);
+        const keel::f32 tick_band_h = box.xTickBandHeight;
         keel::f32 xl_min_x = has_cell ? keel::max(cell.x + 2.0f, pr.x - 12.0f) : (pr.x - 12.0f);
         keel::f32 xl_max_x = has_cell ? keel::min(cell.Right() - 2.0f, pr.Right() + 12.0f) : (pr.Right() + 12.0f);
         if (ax.visible && box.showTickLabels) {
@@ -824,62 +841,89 @@ void Cartesian2DRenderer::DrawAxesBorderAndTitles(
         }
     }
 
-    // YLabel (rotated -90 deg), offset dynamically past measured Y tick labels
+    // YLabel (rotated -90 deg: ink spans x in [lx, lx + line_h], y in [pos.y - tw, pos.y])
     if (box.showAxisLabels && ax.yLabelVisible && !ax.yLabel.empty()) {
+        const keel::f32 max_ytick_avail = has_cell ? keel::max(8.0f, pr.x - 6.0f - cell.x) : 80.0f;
         keel::f32 max_ytick_w = 0.0f;
         if (box.showTickLabels) {
             const ComputedAxisTicks yt = ax.yLog
                 ? TickEngine::ComputeLog10(st.yLo, st.yHi, pr.h, ax.yTicks, ax.yTickLabels)
                 : TickEngine::ComputeLinear(st.yLo, st.yHi, pr.h, false, ax.yTicks, ax.yTickLabels);
-            for (keel::usize i = 0u; i < yt.majorLabels.size(); ++i) {
-                max_ytick_w = keel::max(max_ytick_w, canvas.MeasureText(yt.majorLabels[i], base_fs).x);
+            for (keel::usize i = 0u; i < yt.majorValues.size() && i < yt.majorLabels.size(); ++i) {
+                const keel::f32 sy = keel::round(TickEngine::DataToScreenY(yt.majorValues[i], st.yLo, st.yHi, ax.yLog, ax.yReverse, pr));
+                if (sy < pr.y - 0.5f || sy > pr.Bottom() + 0.5f) continue;
+                const keel::StringRef raw_lbl = yt.majorLabels[i];
+                if (raw_lbl.empty()) continue;
+                const auto trunc_tk = TextUtil::TruncateWithEllipsis(raw_lbl, max_ytick_avail, base_fs, &canvas);
+                if (!trunc_tk.empty()) {
+                    max_ytick_w = keel::max(max_ytick_w, canvas.MeasureText(trunc_tk.as_ref(), base_fs).x);
+                }
             }
         }
         const keel::f32 max_yh = has_cell ? keel::min(keel::max(16.0f, pr.h + 4.0f), cell.h - 4.0f) : keel::max(16.0f, pr.h + 4.0f);
         const auto trunc_yl = TextUtil::TruncateWithEllipsis(ax.yLabel, max_yh, lbl_fs, &canvas);
         if (!trunc_yl.empty()) {
-            const keel::f32 tw = canvas.MeasureText(trunc_yl.as_ref(), lbl_fs).x;
-            const keel::f32 gap = keel::round(11.0f * (base_fs / 10.5f));
-            const keel::f32 min_lx = has_cell ? (cell.x + lbl_fs + 2.0f) : 10.0f;
+            Vec2 ysz = canvas.MeasureTextStyled(trunc_yl.as_ref(), lbl_fs, FontStyle::Regular);
+            ysz.y = keel::max(ysz.y, canvas.GetLineHeight(lbl_fs));
+            const keel::f32 tw = ysz.x;
+            const keel::f32 ytick_left = box.showTickLabels ? (pr.x - 5.0f - max_ytick_w) : (pr.x - 2.0f);
+            const keel::f32 label_gap = keel::round(keel::clamp(4.5f * (base_fs / 10.5f), 3.0f, 6.0f));
+            const keel::f32 min_right_x = (has_cell ? (cell.x + 1.0f) : 1.0f) + ysz.y;
+            const keel::f32 right_edge_x = keel::max(min_right_x, ytick_left - label_gap);
             keel::f32 cy = pr.Center().y;
             if (has_cell) {
                 cy = keel::clamp(cy, cell.y + 2.0f + tw * 0.5f, keel::max(cell.y + 2.0f + tw * 0.5f, cell.Bottom() - 2.0f - tw * 0.5f));
             }
-            canvas.DrawTextStyled(
-                trunc_yl.as_ref(),
-                Vec2(keel::max(min_lx, pr.x - max_ytick_w - gap), cy + tw * 0.5f),
-                lbl_fs, y_left_col, FontStyle::Regular, -90.0f
-            );
+            if (right_edge_x <= ytick_left - 1.5f) {
+                keel::discard(TextUtil::DrawRotatedText(
+                    canvas, trunc_yl.as_ref(), Vec2(right_edge_x, cy),
+                    lbl_fs, y_left_col, FontStyle::Regular, -90.0f, 0.5f, 1.0f
+                ));
+            }
         }
     }
 
-    // Right YLabel (`yyaxis right`)
+    // Right YLabel (`yyaxis right`, rotated +90 deg: ink spans x in [rx - line_h, rx], y in [pos.y, pos.y + tw])
     if (ax.yyEnabled && box.showAxisLabels && ax.y2LabelVisible && !ax.yLabel2.empty()) {
+        const keel::f32 max_y2tick_avail = has_cell ? keel::max(8.0f, cell.Right() - 6.0f - pr.Right()) : 80.0f;
         keel::f32 max_y2tick_w = 0.0f;
         if (box.showTickLabels) {
             const ComputedAxisTicks y2t = ax.y2Log
                 ? TickEngine::ComputeLog10(st.y2Lo, st.y2Hi, pr.h)
                 : TickEngine::ComputeLinear(st.y2Lo, st.y2Hi, pr.h, false);
-            for (keel::usize i = 0u; i < y2t.majorLabels.size(); ++i) {
-                max_y2tick_w = keel::max(max_y2tick_w, canvas.MeasureText(y2t.majorLabels[i], base_fs).x);
+            for (keel::usize i = 0u; i < y2t.majorValues.size() && i < y2t.majorLabels.size(); ++i) {
+                const keel::f32 sy = keel::round(TickEngine::DataToScreenY(y2t.majorValues[i], st.y2Lo, st.y2Hi, ax.y2Log, false, pr));
+                if (sy < pr.y - 0.5f || sy > pr.Bottom() + 0.5f) continue;
+                const keel::StringRef raw_lbl = y2t.majorLabels[i];
+                if (raw_lbl.empty()) continue;
+                const auto trunc_tk = TextUtil::TruncateWithEllipsis(raw_lbl, max_y2tick_avail, base_fs, &canvas);
+                if (!trunc_tk.empty()) {
+                    max_y2tick_w = keel::max(max_y2tick_w, canvas.MeasureText(trunc_tk.as_ref(), base_fs).x);
+                }
             }
         }
         const keel::f32 max_y2h = has_cell ? keel::min(keel::max(16.0f, pr.h + 4.0f), cell.h - 4.0f) : keel::max(16.0f, pr.h + 4.0f);
         const auto trunc_y2l = TextUtil::TruncateWithEllipsis(ax.yLabel2, max_y2h, lbl_fs, &canvas);
         if (!trunc_y2l.empty()) {
             const Color y_right_col = ax.hasYRightColor ? WithPlotAlpha(ax.yRightColor) : Color(217u, 83u, 25u, 255u);
-            const keel::f32 tw = canvas.MeasureText(trunc_y2l.as_ref(), lbl_fs).x;
-            const keel::f32 gap = keel::round(11.0f * (base_fs / 10.5f));
-            const keel::f32 max_rx = has_cell ? (cell.Right() - lbl_fs - 2.0f) : (pr.Right() + max_y2tick_w + gap);
+            Vec2 y2sz = canvas.MeasureTextStyled(trunc_y2l.as_ref(), lbl_fs, FontStyle::Regular);
+            y2sz.y = keel::max(y2sz.y, canvas.GetLineHeight(lbl_fs));
+            const keel::f32 tw = y2sz.x;
+            const keel::f32 y2tick_right = box.showTickLabels ? (pr.Right() + 5.0f + max_y2tick_w) : (pr.Right() + 2.0f);
+            const keel::f32 label_gap = keel::round(keel::clamp(4.5f * (base_fs / 10.5f), 3.0f, 6.0f));
+            const keel::f32 ideal_left_x = y2tick_right + label_gap;
+            const keel::f32 max_left_x = has_cell ? (cell.Right() - 1.0f - y2sz.y) : ideal_left_x;
+            const keel::f32 left_edge_x = keel::min(max_left_x, ideal_left_x);
             keel::f32 cy = pr.Center().y;
             if (has_cell) {
                 cy = keel::clamp(cy, cell.y + 2.0f + tw * 0.5f, keel::max(cell.y + 2.0f + tw * 0.5f, cell.Bottom() - 2.0f - tw * 0.5f));
             }
-            canvas.DrawTextStyled(
-                trunc_y2l.as_ref(),
-                Vec2(keel::min(max_rx, pr.Right() + max_y2tick_w + gap), cy - tw * 0.5f),
-                lbl_fs, y_right_col, FontStyle::Regular, 90.0f
-            );
+            if (left_edge_x >= y2tick_right + 1.5f) {
+                keel::discard(TextUtil::DrawRotatedText(
+                    canvas, trunc_y2l.as_ref(), Vec2(left_edge_x, cy),
+                    lbl_fs, y_right_col, FontStyle::Regular, 90.0f, 0.5f, 1.0f
+                ));
+            }
         }
     }
 }

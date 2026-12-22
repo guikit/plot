@@ -193,18 +193,37 @@ void DrawBasicColorbar(
         } else {
             const auto truncCl = TextUtil::TruncateWithEllipsis(ax.colorbarLabel, keel::max(16.0f, cr.h), lblFs, &canvas);
             if (!truncCl.empty()) {
-                const keel::f32 tw = canvas.MeasureText(truncCl.as_ref(), lblFs).x;
-                const keel::f32 lx = isWest
-                    ? keel::max(hasCell ? (cell.x + lblFs + 2.0f) : 2.0f, cr.x - 5.0f - maxCbTickW - 10.0f - lblFs)
-                    : (cr.Right() + 5.0f + maxCbTickW + 8.0f);
-                canvas.DrawTextStyled(
-                    truncCl.as_ref(),
-                    Vec2(lx, cr.Center().y + tw * 0.5f),
-                    lblFs,
-                    fg,
-                    FontStyle::Regular,
-                    -90.0f
-                );
+                Vec2 clSz = canvas.MeasureTextStyled(truncCl.as_ref(), lblFs, FontStyle::Regular);
+                clSz.y = keel::max(clSz.y, canvas.GetLineHeight(lblFs));
+                const keel::f32 tw = clSz.x;
+                const keel::f32 lineH = clSz.y;
+                const keel::f32 labelGap = 4.0f;
+                keel::f32 cy = cr.Center().y;
+                if (hasCell) {
+                    cy = keel::clamp(cy, cell.y + 2.0f + tw * 0.5f, keel::max(cell.y + 2.0f + tw * 0.5f, cell.Bottom() - 2.0f - tw * 0.5f));
+                }
+                if (isWest) {
+                    const keel::f32 cbTickLeft = (box.showColorbarTicks && box.showTickLabels) ? (cr.x - 5.0f - maxCbTickW) : (cr.x - 2.0f);
+                    const keel::f32 minRightX = (hasCell ? (cell.x + 1.0f) : 1.0f) + lineH;
+                    const keel::f32 rightEdgeX = keel::max(minRightX, cbTickLeft - labelGap);
+                    if (rightEdgeX <= cbTickLeft - 1.5f) {
+                        keel::discard(TextUtil::DrawRotatedText(
+                            canvas, truncCl.as_ref(), Vec2(rightEdgeX, cy),
+                            lblFs, fg, FontStyle::Regular, -90.0f, 0.5f, 1.0f
+                        ));
+                    }
+                } else {
+                    const keel::f32 cbTickRight = (box.showColorbarTicks && box.showTickLabels) ? (cr.Right() + 5.0f + maxCbTickW) : (cr.Right() + 2.0f);
+                    const keel::f32 idealLeftX = cbTickRight + labelGap;
+                    const keel::f32 maxLeftX = hasCell ? (cell.Right() - 1.0f - lineH) : idealLeftX;
+                    const keel::f32 leftEdgeX = keel::min(maxLeftX, idealLeftX);
+                    if (leftEdgeX >= cbTickRight + 1.5f) {
+                        keel::discard(TextUtil::DrawRotatedText(
+                            canvas, truncCl.as_ref(), Vec2(leftEdgeX, cy),
+                            lblFs, fg, FontStyle::Regular, -90.0f, 0.5f, 0.0f
+                        ));
+                    }
+                }
             }
         }
     }

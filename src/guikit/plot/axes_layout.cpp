@@ -275,18 +275,40 @@ void ResolveInteractiveLimits(
     return keel::clamp(keel::ceil(maxW), 14.0f * keel::clamp(fs / 10.5f, 0.7f, 1.2f), 58.0f);
 }
 
-[[nodiscard]] bool HasXSciExponent(
+[[nodiscard]] keel::f32 MeasureXTickBandHeight(
     keel::f64 xLo,
     keel::f64 xHi,
     bool isLog,
     keel::f32 spanPx,
+    keel::f32 fs,
+    keel::f32 xTickRot,
+    ICanvas* canvas,
     keel::ArrayRef<keel::f64> manualTicks,
-    keel::ArrayRef<keel::StringRef> manualLabels
+    keel::ArrayRef<keel::StringRef> manualLabels,
+    bool& outHasSciExp
 ) {
     const ComputedAxisTicks xt = isLog
         ? TickEngine::ComputeLog10(xLo, xHi, keel::max(40.0f, spanPx), manualTicks, manualLabels)
         : TickEngine::ComputeLinear(xLo, xHi, keel::max(40.0f, spanPx), true, manualTicks, manualLabels);
-    return (xt.sciExponent != 0);
+    outHasSciExp = (xt.sciExponent != 0);
+    const keel::f32 lineH = (canvas != nullptr)
+        ? keel::max(fs * 1.20f, canvas->GetLineHeight(fs))
+        : (fs * 1.25f);
+    if (keel::abs(xTickRot) <= 1.0f) {
+        return lineH;
+    }
+    keel::f32 maxW = fs;
+    for (keel::usize ti = 0u; ti < xt.majorLabels.size(); ++ti) {
+        maxW = keel::max(maxW, TextUtil::MeasureWidth(xt.majorLabels[ti].as_ref(), fs, canvas));
+    }
+    maxW = keel::clamp(maxW, fs, 72.0f);
+    const keel::f32 rad = keel::deg_to_rad(keel::abs(xTickRot));
+    const keel::f32 cornerPad = 0.55f * fs;
+    return keel::clamp(
+        keel::ceil(maxW * keel::abs(keel::sin(rad)) + lineH * keel::abs(keel::cos(rad)) + cornerPad + 2.0f),
+        lineH,
+        82.0f
+    );
 }
 
 [[nodiscard]] keel::f32 MeasureMaxCbTickWidth(
@@ -316,6 +338,7 @@ struct AxisChromeMetrics {
     keel::f32 maxYTickW = 24.0f;
     keel::f32 maxY2TickW = 24.0f;
     keel::f32 maxCbTickW = 24.0f;
+    keel::f32 xTickBandH = 13.0f;
     keel::f32 leftNeed = 4.0f;
     keel::f32 rightOverflow = 4.0f;
     keel::f32 topNeed = 4.0f;
@@ -371,17 +394,20 @@ struct AxisChromeMetrics {
     ResolveInteractiveLimits(ax, interactiveStates, xLo, xHi, yLo, yHi, y2Lo, y2Hi);
 
     const bool drawTicks = ax.visible && flags.showTickLabels;
-    const keel::f32 tickLabelGap = keel::round(11.0f * fontScale);
+    const keel::f32 lblLineH = (canvas != nullptr)
+        ? keel::max(cm.lblFs * 1.22f, canvas->GetLineHeight(cm.lblFs))
+        : (cm.lblFs * 1.28f);
+    const keel::f32 labelGap = keel::round(keel::clamp(4.5f * fontScale, 3.0f, 6.0f));
     const keel::f32 yAxisLabelW = (flags.showAxisLabels && ax.yLabelVisible && !ax.yLabel.empty())
-        ? (tickLabelGap + cm.lblFs * 1.15f)
+        ? (labelGap + lblLineH)
         : 0.0f;
     const keel::f32 y2AxisLabelW = (flags.showAxisLabels && ax.y2LabelVisible && !ax.yLabel2.empty())
-        ? (tickLabelGap + cm.lblFs * 1.15f)
+        ? (labelGap + lblLineH)
         : 0.0f;
 
     if (drawTicks && !ax.polar && !ax.is3D) {
         cm.maxYTickW = MeasureMaxYTickWidth(yLo, yHi, ax.yLog, estPlotH, cm.tickFs, canvas, ax.yTicks, ax.yTickLabels, cm.hasYSciExp);
-        cm.hasXSciExp = HasXSciExponent(xLo, xHi, ax.xLog, estPlotW, ax.xTicks, ax.xTickLabels);
+        cm.xTickBandH = MeasureXTickBandHeight(xLo, xHi, ax.xLog, estPlotW, cm.tickFs, ax.xTickRot, canvas, ax.xTicks, ax.xTickLabels, cm.hasXSciExp);
         if (ax.yyEnabled) {
             bool y2SciDummy = false;
             cm.maxY2TickW = MeasureMaxYTickWidth(y2Lo, y2Hi, ax.y2Log, estPlotH, cm.tickFs, canvas, {}, {}, y2SciDummy);
@@ -389,6 +415,7 @@ struct AxisChromeMetrics {
     } else {
         cm.maxYTickW = 0.0f;
         cm.maxY2TickW = 0.0f;
+        cm.xTickBandH = cm.tickFs * 1.25f;
         cm.hasYSciExp = false;
         cm.hasXSciExp = false;
     }
@@ -451,7 +478,7 @@ struct AxisChromeMetrics {
         cm.botNeed = 22.0f * fontScale;
     } else {
         const bool hasVisXLabel = (flags.showAxisLabels && ax.xLabelVisible && !ax.xLabel.empty());
-        cm.botNeed = keel::ceil((keel::abs(ax.xTickRot) > 1.0f ? cm.tickFs * 1.85f : cm.tickFs * 1.25f) + 5.0f);
+        cm.botNeed = keel::ceil(cm.xTickBandH + 5.0f);
         if (hasVisXLabel) {
             cm.botNeed += keel::ceil(cm.lblFs * 1.30f + 3.0f);
         } else if (cm.hasXSciExp) {
@@ -482,8 +509,12 @@ struct AxisChromeMetrics {
                 cm.botNeed = keel::ceil(cm.cbLabelExtra);
             }
         } else if (cbLoc == "westoutside") {
+            const keel::f32 cbLblFs = cm.cbFs * 1.05f;
+            const keel::f32 cbLblLineH = (canvas != nullptr)
+                ? keel::max(cbLblFs * 1.22f, canvas->GetLineHeight(cbLblFs))
+                : (cbLblFs * 1.28f);
             cm.cbLabelExtra = (cm.showColorbarTicks ? (5.0f + cm.maxCbTickW) : 2.0f) +
-                              (cm.showColorbarLabel ? (cm.cbFs * 1.35f + 6.0f) : 3.0f);
+                              (cm.showColorbarLabel ? (4.0f + cbLblLineH + 3.0f) : 3.0f);
             cm.cbInnerGap = (!ax.visible || !flags.showTickLabels)
                 ? 8.0f
                 : keel::ceil(5.0f + cm.maxYTickW + yAxisLabelW + 6.0f);
@@ -491,8 +522,12 @@ struct AxisChromeMetrics {
             cm.leftNeed = keel::ceil(cm.cbLabelExtra);
         } else {
             // eastoutside (default)
+            const keel::f32 cbLblFs = cm.cbFs * 1.05f;
+            const keel::f32 cbLblLineH = (canvas != nullptr)
+                ? keel::max(cbLblFs * 1.22f, canvas->GetLineHeight(cbLblFs))
+                : (cbLblFs * 1.28f);
             cm.cbLabelExtra = (cm.showColorbarTicks ? (5.0f + cm.maxCbTickW) : 2.0f) +
-                              (cm.showColorbarLabel ? (cm.cbFs * 1.35f + 6.0f) : 3.0f);
+                              (cm.showColorbarLabel ? (4.0f + cbLblLineH + 3.0f) : 3.0f);
             cm.cbInnerGap = ax.yyEnabled
                 ? ((!flags.showTickLabels) ? 8.0f : keel::ceil(5.0f + cm.maxY2TickW + y2AxisLabelW + 4.0f))
                 : cm.cbGap;
@@ -858,6 +893,7 @@ void ApplyMetricsToBox(ResolvedAxesBox& box, const AxisChromeMetrics& cm, LodFla
     box.subtitleFontSize = cm.subFs;
     box.colorbarFontSize = cm.cbFs;
     box.legendFontSize = cm.legFs;
+    box.xTickBandHeight = cm.xTickBandH;
     box.hasColorbar = cm.hasColorbar;
     box.colorbarHorizontal = cm.colorbarHorizontal;
     box.showTitle = flags.showTitle;
@@ -899,68 +935,81 @@ void ComputeGridLayout(
             minScale,
             1.0f
         );
-        const keel::f32 estPlotH = keel::max(28.0f, rawCellH * 0.65f);
-        const keel::f32 estPlotW = keel::max(28.0f, rawCellW * 0.65f);
-
-        keel::Array<AxisChromeMetrics> metrics;
-        metrics.reserve(nAxes);
-        colLeftPad.clear(); colLeftPad.resize(C, 4.0f);
-        colRightOverflow.clear(); colRightOverflow.resize(C, 4.0f);
-        rowTopPad.clear(); rowTopPad.resize(R, 4.0f);
-        rowBotPad.clear(); rowBotPad.resize(R, 4.0f);
-
-        for (keel::usize i = 0u; i < nAxes; ++i) {
-            const GridAxisCell& cell = grid.cells[i];
-            AxisChromeMetrics cm = ComputeAxisChromeMetrics(
-                fig.axes[i], tier, fontScale, estPlotH, estPlotW, interactiveStates, canvas
-            );
-            colLeftPad[cell.c0] = keel::max(colLeftPad[cell.c0], cm.leftNeed);
-            colRightOverflow[cell.c1] = keel::max(colRightOverflow[cell.c1], cm.rightOverflow);
-            rowTopPad[cell.r0] = keel::max(rowTopPad[cell.r0], cm.topNeed);
-            rowBotPad[cell.r1] = keel::max(rowBotPad[cell.r1], cm.botNeed);
-            metrics.push_back(cm);
-        }
+        keel::Array<keel::f32> estW;
+        keel::Array<keel::f32> estH;
+        estW.resize(nAxes, keel::max(28.0f, rawCellW * 0.68f));
+        estH.resize(nAxes, keel::max(28.0f, rawCellH * 0.68f));
 
         const keel::f32 outerPadX = (tier == PlotLodTier::Sparkline) ? 3.0f : keel::round(5.0f * fontScale);
         const keel::f32 outerPadY = (tier == PlotLodTier::Sparkline) ? 3.0f : keel::round(4.0f * fontScale);
         const keel::f32 cGap = (tier == PlotLodTier::Sparkline) ? 6.0f : keel::round(10.0f * fontScale);
         const keel::f32 rGap = (tier == PlotLodTier::Sparkline) ? 6.0f : keel::round(8.0f * fontScale);
 
-        const keel::f32 oLeft = colLeftPad[0u] + outerPadX;
-        const keel::f32 oRight = colRightOverflow[C - 1u] + outerPadX;
-        const keel::f32 oTop = rowTopPad[0u] + outerPadY;
-        const keel::f32 oBot = rowBotPad[R - 1u] + outerPadY;
+        keel::Array<AxisChromeMetrics> metrics;
+        keel::f32 oLeft = 0.0f, oRight = 0.0f, oTop = 0.0f, oBot = 0.0f;
+        keel::f32 availW = 0.0f, availH = 0.0f, cW = 0.0f, rH = 0.0f;
+        keel::f32 minInnerW = 1.0e9f, minInnerH = 1.0e9f;
 
-        colGutter.clear();
-        keel::f32 sumColGutter = 0.0f;
-        for (keel::usize c = 0u; c + 1u < C; ++c) {
-            const keel::f32 g = colRightOverflow[c] + cGap + colLeftPad[c + 1u];
-            colGutter.push_back(g);
-            sumColGutter += g;
-        }
-        rowGutter.clear();
-        keel::f32 sumRowGutter = 0.0f;
-        for (keel::usize r = 0u; r + 1u < R; ++r) {
-            const keel::f32 g = rowBotPad[r] + rGap + rowTopPad[r + 1u];
-            rowGutter.push_back(g);
-            sumRowGutter += g;
-        }
+        for (keel::u32 pass = 0u; pass < 2u; ++pass) {
+            metrics.clear();
+            metrics.reserve(nAxes);
+            colLeftPad.clear(); colLeftPad.resize(C, 4.0f);
+            colRightOverflow.clear(); colRightOverflow.resize(C, 4.0f);
+            rowTopPad.clear(); rowTopPad.resize(R, 4.0f);
+            rowBotPad.clear(); rowBotPad.resize(R, 4.0f);
 
-        const keel::f32 availW = work.w - oLeft - sumColGutter - oRight;
-        const keel::f32 availH = work.h - oTop - sumRowGutter - oBot;
-        const keel::f32 cW = availW / keel::as<keel::f32>(C);
-        const keel::f32 rH = availH / keel::as<keel::f32>(R);
+            for (keel::usize i = 0u; i < nAxes; ++i) {
+                const GridAxisCell& cell = grid.cells[i];
+                AxisChromeMetrics cm = ComputeAxisChromeMetrics(
+                    fig.axes[i], tier, fontScale, estH[i], estW[i], interactiveStates, canvas
+                );
+                colLeftPad[cell.c0] = keel::max(colLeftPad[cell.c0], cm.leftNeed);
+                colRightOverflow[cell.c1] = keel::max(colRightOverflow[cell.c1], cm.rightOverflow);
+                rowTopPad[cell.r0] = keel::max(rowTopPad[cell.r0], cm.topNeed);
+                rowBotPad[cell.r1] = keel::max(rowBotPad[cell.r1], cm.botNeed);
+                metrics.push_back(cm);
+            }
 
-        keel::f32 minInnerW = 1.0e9f;
-        keel::f32 minInnerH = 1.0e9f;
-        for (keel::usize i = 0u; i < nAxes; ++i) {
-            const GridAxisCell& cell = grid.cells[i];
-            keel::f32 spanW = keel::as<keel::f32>(cell.c1 - cell.c0 + 1u) * cW;
-            for (keel::usize c = cell.c0; c < cell.c1; ++c) spanW += colGutter[c];
-            keel::f32 spanH = keel::as<keel::f32>(cell.r1 - cell.r0 + 1u) * rH;
-            for (keel::usize r = cell.r0; r < cell.r1; ++r) spanH += rowGutter[r];
-            minInnerW = keel::min(minInnerW, spanW - metrics[i].barCarveL - metrics[i].barCarveR - metrics[i].legCarveL - metrics[i].legCarveR);
-            minInnerH = keel::min(minInnerH, spanH - metrics[i].barCarveT - metrics[i].barCarveB - metrics[i].legCarveT - metrics[i].legCarveB);
+            oLeft = colLeftPad[0u] + outerPadX;
+            oRight = colRightOverflow[C - 1u] + outerPadX;
+            oTop = rowTopPad[0u] + outerPadY;
+            oBot = rowBotPad[R - 1u] + outerPadY;
+
+            colGutter.clear();
+            keel::f32 sumColGutter = 0.0f;
+            for (keel::usize c = 0u; c + 1u < C; ++c) {
+                const keel::f32 g = colRightOverflow[c] + cGap + colLeftPad[c + 1u];
+                colGutter.push_back(g);
+                sumColGutter += g;
+            }
+            rowGutter.clear();
+            keel::f32 sumRowGutter = 0.0f;
+            for (keel::usize r = 0u; r + 1u < R; ++r) {
+                const keel::f32 g = rowBotPad[r] + rGap + rowTopPad[r + 1u];
+                rowGutter.push_back(g);
+                sumRowGutter += g;
+            }
+
+            availW = work.w - oLeft - sumColGutter - oRight;
+            availH = work.h - oTop - sumRowGutter - oBot;
+            cW = availW / keel::as<keel::f32>(C);
+            rH = availH / keel::as<keel::f32>(R);
+
+            minInnerW = 1.0e9f;
+            minInnerH = 1.0e9f;
+            for (keel::usize i = 0u; i < nAxes; ++i) {
+                const GridAxisCell& cell = grid.cells[i];
+                keel::f32 spanW = keel::as<keel::f32>(cell.c1 - cell.c0 + 1u) * cW;
+                for (keel::usize c = cell.c0; c < cell.c1; ++c) spanW += colGutter[c];
+                keel::f32 spanH = keel::as<keel::f32>(cell.r1 - cell.r0 + 1u) * rH;
+                for (keel::usize r = cell.r0; r < cell.r1; ++r) spanH += rowGutter[r];
+                const keel::f32 innerWi = spanW - metrics[i].barCarveL - metrics[i].barCarveR - metrics[i].legCarveL - metrics[i].legCarveR;
+                const keel::f32 innerHi = spanH - metrics[i].barCarveT - metrics[i].barCarveB - metrics[i].legCarveT - metrics[i].legCarveB;
+                minInnerW = keel::min(minInnerW, innerWi);
+                minInnerH = keel::min(minInnerH, innerHi);
+                estW[i] = keel::max(24.0f, spanW - metrics[i].barCarveL - metrics[i].barCarveR);
+                estH[i] = keel::max(24.0f, spanH - metrics[i].barCarveT - metrics[i].barCarveB);
+            }
         }
 
         bool feasible = true;
@@ -1286,10 +1335,10 @@ void ComputeFallbackLayout(
                 ? (!ax.visible ? 30.0f : 34.0f)
                 : (!ax.visible ? 8.0f : 16.0f);
             const keel::f32 minBotPad = !ax.visible ? 8.0f : ((!ax.xLabelVisible || ax.xLabel.empty() || !flags.showAxisLabels) ? 32.0f : 48.0f);
-            const keel::f32 padL = (chosenFontScale >= 0.98f) ? minLeftPad : keel::max(6.0f, cm.leftNeed);
-            const keel::f32 padR = (chosenFontScale >= 0.98f) ? minRightPad : keel::max(6.0f, cm.rightOverflow);
-            const keel::f32 padT = (chosenFontScale >= 0.98f) ? minTopPad : keel::max(6.0f, cm.topNeed);
-            const keel::f32 padB = (chosenFontScale >= 0.98f) ? minBotPad : keel::max(6.0f, cm.botNeed);
+            const keel::f32 padL = (chosenFontScale >= 0.98f) ? keel::max(minLeftPad, cm.leftNeed) : keel::max(6.0f, cm.leftNeed);
+            const keel::f32 padR = (chosenFontScale >= 0.98f) ? keel::max(minRightPad, cm.rightOverflow) : keel::max(6.0f, cm.rightOverflow);
+            const keel::f32 padT = (chosenFontScale >= 0.98f) ? keel::max(minTopPad, cm.topNeed) : keel::max(6.0f, cm.topNeed);
+            const keel::f32 padB = (chosenFontScale >= 0.98f) ? keel::max(minBotPad, cm.botNeed) : keel::max(6.0f, cm.botNeed);
             const keel::f32 targetL = keel::max(plotR.x, work.x + padL);
             const keel::f32 targetR = keel::min(plotR.Right(), work.Right() - padR);
             const keel::f32 targetT = keel::max(plotR.y, work.y + padT);

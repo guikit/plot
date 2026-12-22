@@ -9,6 +9,7 @@
 #include "guikit/style/style_painter.hpp"
 #include "guikit/surfaces/accordion.hpp"
 #include "guikit/testing/test_driver.hpp"
+#include "guikit/text/text_util.hpp"
 #include "keel/arena.h"
 #include "keel/array.h"
 #include "keel/format.h"
@@ -3057,15 +3058,9 @@ void TestSubplotGridEqualWidthAndProgressiveLodNoOverlap() {
         }
         void DrawTextStyled(keel::StringRef text, Vec2 pos, keel::f32 fs, Color, FontStyle style, keel::f32 rotDeg) override {
             if (text.empty()) return;
-            const Vec2 sz = MeasureTextStyled(text, fs, style);
-            if (keel::abs(rotDeg + 90.0f) < 1.0f) {
-                // -90 deg: runs upward from pos.y, width = sz.y to the left of pos.x
-                boxes.push_back(InkBox{keel::String::from(text), Rect(pos.x - sz.y, pos.y - sz.x, sz.y, sz.x)});
-            } else if (keel::abs(rotDeg - 90.0f) < 1.0f) {
-                boxes.push_back(InkBox{keel::String::from(text), Rect(pos.x, pos.y, sz.y, sz.x)});
-            } else {
-                boxes.push_back(InkBox{keel::String::from(text), Rect(pos.x, pos.y, sz.x, sz.y)});
-            }
+            Vec2 sz = MeasureTextStyled(text, fs, style);
+            sz.y = keel::max(sz.y, GetLineHeight(fs));
+            boxes.push_back(InkBox{keel::String::from(text), TextUtil::ComputeRotatedBounds(pos, sz, rotDeg)});
         }
     };
 
@@ -3221,14 +3216,9 @@ void TestSubplotPolishSciExpOutsideLegendTiledFallback() {
         }
         void DrawTextStyled(keel::StringRef text, Vec2 pos, keel::f32 fs, Color, FontStyle style, keel::f32 rotDeg) override {
             if (text.empty()) return;
-            const Vec2 sz = MeasureTextStyled(text, fs, style);
-            if (keel::abs(rotDeg + 90.0f) < 1.0f) {
-                boxes.push_back(InkBox{keel::String::from(text), Rect(pos.x - sz.y, pos.y - sz.x, sz.y, sz.x)});
-            } else if (keel::abs(rotDeg - 90.0f) < 1.0f) {
-                boxes.push_back(InkBox{keel::String::from(text), Rect(pos.x, pos.y, sz.y, sz.x)});
-            } else {
-                boxes.push_back(InkBox{keel::String::from(text), Rect(pos.x, pos.y, sz.x, sz.y)});
-            }
+            Vec2 sz = MeasureTextStyled(text, fs, style);
+            sz.y = keel::max(sz.y, GetLineHeight(fs));
+            boxes.push_back(InkBox{keel::String::from(text), TextUtil::ComputeRotatedBounds(pos, sz, rotDeg)});
         }
     };
 
@@ -3429,6 +3419,212 @@ void TestSubplotPolishSciExpOutsideLegendTiledFallback() {
             view.axes[0u], st, pr, Vec2(center.x + radNoTicks, center.y), 4.0f, false
         );
         Check(h2.found, "Polar HitTester matches ComputeRadiusPx when showTickLabels=false");
+    }
+
+    // 6. Rotated YLabel (-90 deg), Y2Label (+90 deg), and vertical colorbarLabel (-90 deg) clear tick labels
+    {
+        FigureDocument doc;
+        keel::f64 xs[3] = {0.0, 200.0, 700.0};
+        keel::f64 ys1[3] = {0.0, 100.0, 250.0};
+        keel::f64 ys2[3] = {0.0, 10.0, 20.0};
+        keel::f64 ys3[3] = {0.0, 100.0, 200.0};
+
+        auto& a1 = doc.AddSubplot(2, 2, 1, "GR-1 - C-Scan (max=199.2 Percent)");
+        a1.xLabel = keel::String::from("Scan U (mm)");
+        a1.yLabel = keel::String::from("Lateral V (mm)");
+        a1.colorbarVisible = true; a1.colorbarLocation = keel::String::from("eastoutside");
+        a1.colorbarLabel = keel::String::from("Pct");
+        a1.cLo = 0.0; a1.cHi = 200.0;
+        a1.hasExplicitXLim = true; a1.xLo = 0.0; a1.xHi = 700.0;
+        a1.hasExplicitYLim = true; a1.yLo = 0.0; a1.yHi = 250.0;
+        a1.AddLine("c", keel::ArrayRef<keel::f64>(xs, 3u), keel::ArrayRef<keel::f64>(ys1, 3u));
+
+        auto& a2 = doc.AddSubplot(2, 2, 2, "B/S-Scan @ U=600.0 (idx 136)");
+        a2.xLabel = keel::String::from("Lateral V (mm)");
+        a2.yLabel = keel::String::from("Time (us)");
+        a2.colorbarVisible = true; a2.colorbarLocation = keel::String::from("westoutside");
+        a2.colorbarLabel = keel::String::from("Amp");
+        a2.cLo = 0.0; a2.cHi = 200.0;
+        a2.hasExplicitXLim = true; a2.xLo = 0.0; a2.xHi = 250.0;
+        a2.hasExplicitYLim = true; a2.yLo = 0.0; a2.yHi = 20.0;
+        a2.AddLine("bs", keel::ArrayRef<keel::f64>(ys1, 3u), keel::ArrayRef<keel::f64>(ys2, 3u));
+
+        auto& a3 = doc.AddSubplot(2, 2, 3, "D-Scan @ Lateral V (mm)=62.4 (idx 15)");
+        a3.xLabel = keel::String::from("Scan U (mm)");
+        a3.yLabel = keel::String::from("Time (us)");
+        a3.yyEnabled = true;
+        a3.yLabel2 = keel::String::from("Phase (deg)");
+        a3.hasExplicitXLim = true; a3.xLo = 0.0; a3.xHi = 700.0;
+        a3.hasExplicitYLim = true; a3.yLo = 0.0; a3.yHi = 20.0;
+        a3.hasExplicitY2Lim = true; a3.y2Lo = -180.0; a3.y2Hi = 180.0;
+        a3.AddLine("ds", keel::ArrayRef<keel::f64>(xs, 3u), keel::ArrayRef<keel::f64>(ys2, 3u));
+
+        auto& a4 = doc.AddSubplot(2, 2, 4, "Peak A-Scan");
+        a4.xLabel = keel::String::from("Time (us)");
+        a4.yLabel = keel::String::from("Amplitude (Percent)");
+        a4.hasExplicitXLim = true; a4.xLo = 0.0; a4.xHi = 20.0;
+        a4.hasExplicitYLim = true; a4.yLo = 0.0; a4.yHi = 200.0;
+        a4.AddLine("pk", keel::ArrayRef<keel::f64>(ys2, 3u), keel::ArrayRef<keel::f64>(ys3, 3u));
+
+        keel::Arena arena(128u * 1024u);
+        const FigureSceneView view = SceneFinalizer::FinalizeFigure(doc.BuildView(arena), arena);
+        const keel::f32 sizes[2][2] = {{740.0f, 430.0f}, {540.0f, 340.0f}};
+        for (keel::usize si = 0u; si < 2u; ++si) {
+            const Rect bounds(0.0f, 0.0f, sizes[si][0], sizes[si][1]);
+            spy.Clear();
+            FigurePainter::PaintFinalizedPreview(spy, bounds, view, nullptr);
+
+            bool foundY1 = false, foundY2 = false, foundAmp = false, foundRightY = false, foundCbEast = false, foundCbWest = false;
+            for (keel::usize i = 0u; i < spy.boxes.size(); ++i) {
+                const keel::StringRef t = spy.boxes[i].text.as_ref();
+                if (t == "Lateral V (mm)") foundY1 = true;
+                else if (t == "Time (us)") foundY2 = true;
+                else if (t == "Amplitude (Percent)") foundAmp = true;
+                else if (t == "Phase (deg)") foundRightY = true;
+                else if (t == "Pct") foundCbEast = true;
+                else if (t == "Amp") foundCbWest = true;
+            }
+            Check(foundY1 && foundY2 && foundAmp, "Rotated YLabels are rendered at Full LOD");
+            Check(foundRightY && foundCbEast && foundCbWest, "Rotated Y2Label and vertical colorbarLabels are rendered at Full LOD");
+
+            keel::i32 overlaps = 0, clips = 0;
+            countOverlapsAndClips(spy, bounds, overlaps, clips);
+            Check(clips == 0, "Rotated Y/Y2/colorbar labels stay inside canvas bounds");
+            Check(overlaps == 0, "Rotated Y/Y2/colorbar labels have zero pairwise ink overlaps with tick labels");
+        }
+    }
+
+    // 7. TextUtil::ResolveRotatedPivot / ComputeRotatedBounds invariants
+    {
+        const Vec2 sz(80.0f, 16.0f);
+        const Vec2 anchor(200.0f, 150.0f);
+        const Rect b0 = TextUtil::ComputeRotatedBounds(TextUtil::ResolveRotatedPivot(anchor, sz, 0.5f, 0.5f, 0.0f), sz, 0.0f);
+        Check(keel::abs(b0.Center().x - anchor.x) < 0.01f && keel::abs(b0.Center().y - anchor.y) < 0.01f &&
+              keel::abs(b0.w - 80.0f) < 0.01f && keel::abs(b0.h - 16.0f) < 0.01f,
+              "TextUtil rotated bounds exact at 0 deg");
+
+        const Rect bm90Top = TextUtil::ComputeRotatedBounds(TextUtil::ResolveRotatedPivot(anchor, sz, 0.5f, 0.0f, -90.0f), sz, -90.0f);
+        Check(keel::abs(bm90Top.x - anchor.x) < 0.01f && keel::abs(bm90Top.Right() - (anchor.x + 16.0f)) < 0.01f &&
+              keel::abs(bm90Top.Center().y - anchor.y) < 0.01f,
+              "TextUtil rotated bounds exact at -90 deg alignY=0");
+
+        const Rect bm90Bot = TextUtil::ComputeRotatedBounds(TextUtil::ResolveRotatedPivot(anchor, sz, 0.5f, 1.0f, -90.0f), sz, -90.0f);
+        Check(keel::abs(bm90Bot.Right() - anchor.x) < 0.01f && keel::abs(bm90Bot.x - (anchor.x - 16.0f)) < 0.01f &&
+              keel::abs(bm90Bot.Center().y - anchor.y) < 0.01f,
+              "TextUtil rotated bounds exact at -90 deg alignY=1");
+
+        const Rect bp90Bot = TextUtil::ComputeRotatedBounds(TextUtil::ResolveRotatedPivot(anchor, sz, 0.5f, 1.0f, 90.0f), sz, 90.0f);
+        Check(keel::abs(bp90Bot.x - anchor.x) < 0.01f && keel::abs(bp90Bot.Right() - (anchor.x + 16.0f)) < 0.01f &&
+              keel::abs(bp90Bot.Center().y - anchor.y) < 0.01f,
+              "TextUtil rotated bounds exact at +90 deg alignY=1");
+
+        const Vec2 pivM45 = TextUtil::ResolveRotatedPivot(anchor, sz, 1.0f, 0.5f, -45.0f);
+        const keel::f32 radM45 = keel::deg_to_rad(-45.0f);
+        const Vec2 mappedAnchor(
+            pivM45.x + sz.x * keel::cos(radM45) - (0.5f * sz.y) * keel::sin(radM45),
+            pivM45.y + sz.x * keel::sin(radM45) + (0.5f * sz.y) * keel::cos(radM45)
+        );
+        Check(keel::abs(mappedAnchor.x - anchor.x) < 0.01f && keel::abs(mappedAnchor.y - anchor.y) < 0.01f,
+              "TextUtil::ResolveRotatedPivot maps (1, 0.5) to anchor at -45 deg");
+    }
+
+    // 8. Rotated X tick labels (xtickangle 90 & 45) stay below plotRect.Bottom() and clear XLabel
+    {
+        for (keel::f32 rot : {90.0f, 45.0f}) {
+            FigureDocument doc;
+            keel::f64 xs[3] = {0.0, 500.0, 1000.0};
+            keel::f64 ys[3] = {0.0, 5.0, 10.0};
+            for (keel::i32 k = 1; k <= 4; ++k) {
+                auto& ax = doc.AddSubplot(2, 2, k, "XTicks");
+                ax.xLabel = keel::String::from("Frequency (Hz)");
+                ax.hasExplicitXLim = true; ax.xLo = 0.0; ax.xHi = 1000.0;
+                ax.hasExplicitYLim = true; ax.yLo = 0.0; ax.yHi = 10.0;
+                ax.AddLine("s", keel::ArrayRef<keel::f64>(xs, 3u), keel::ArrayRef<keel::f64>(ys, 3u));
+            }
+            keel::Arena arena(128u * 1024u);
+            FigureSceneView rawView = doc.BuildView(arena);
+            keel::Array<AxesSceneView> mutAxes;
+            for (keel::usize bi = 0u; bi < rawView.axes.size(); ++bi) {
+                AxesSceneView av = rawView.axes[bi];
+                av.xTickRot = rot;
+                mutAxes.push_back(av);
+            }
+            rawView.axes = mutAxes.as_ref();
+            const FigureSceneView view = SceneFinalizer::FinalizeFigure(rawView, arena);
+            const Rect bounds(0.0f, 0.0f, 700.0f, 460.0f);
+            Rect stRect{};
+            keel::Array<ResolvedAxesBox> boxes;
+            AxesLayout::ComputeFigureLayout(view, {}, bounds, &spy, stRect, boxes);
+            spy.Clear();
+            FigurePainter::PaintFinalizedPreview(spy, bounds, view, nullptr);
+            keel::i32 overlaps = 0, clips = 0;
+            countOverlapsAndClips(spy, bounds, overlaps, clips);
+            Check(clips == 0, "Rotated X ticks stay strictly inside canvas bounds");
+            if (keel::abs(rot - 90.0f) < 1.0f) {
+                Check(overlaps == 0, "xtickangle(90) has zero pairwise ink overlaps with XLabel");
+            } else {
+                keel::i32 xlOverlaps = 0;
+                for (keel::usize i = 0u; i < spy.boxes.size(); ++i) {
+                    if (spy.boxes[i].text.as_ref() != "Frequency (Hz)") continue;
+                    for (keel::usize j = 0u; j < spy.boxes.size(); ++j) {
+                        if (i == j) continue;
+                        if (spy.boxes[i].rect.Inset(0.5f).Intersects(spy.boxes[j].rect.Inset(0.5f))) {
+                            ++xlOverlaps;
+                        }
+                    }
+                }
+                Check(xlOverlaps == 0, "xtickangle(45) clears XLabel without overlap");
+            }
+            keel::i32 intrudedPlot = 0;
+            for (keel::usize i = 0u; i < spy.boxes.size(); ++i) {
+                const keel::StringRef t = spy.boxes[i].text.as_ref();
+                if (t == "0" || t == "500" || t == "1000") {
+                    const Rect r = spy.boxes[i].rect;
+                    for (keel::usize bi = 0u; bi < boxes.size(); ++bi) {
+                        if (r.Intersects(boxes[bi].plotRect.Inset(1.0f))) {
+                            ++intrudedPlot;
+                        }
+                    }
+                }
+            }
+            Check(intrudedPlot == 0, "Rotated X tick labels never protrude into plotRect");
+        }
+    }
+
+    // 9. Rotated boxed ChartKind::Text stays centered on anchor (no +0.8f*line_h drift)
+    {
+        FigureDocument doc;
+        auto& ax = doc.AddAxes("Rotated Text");
+        ax.hasExplicitXLim = true; ax.xLo = 0.0; ax.xHi = 10.0;
+        ax.hasExplicitYLim = true; ax.yLo = 0.0; ax.yHi = 10.0;
+        keel::f64 tx[1] = {5.0};
+        keel::f64 ty[1] = {5.0};
+        auto& s = ax.AddText(tx[0], ty[0], "PeakLabel");
+        s.halign = 1u;
+        s.valign = 2u;
+        s.textRotation = 35.0f;
+        s.textBox = true;
+
+        keel::Arena arena(64u * 1024u);
+        const FigureSceneView view = SceneFinalizer::FinalizeFigure(doc.BuildView(arena), arena);
+        const Rect bounds(0.0f, 0.0f, 400.0f, 300.0f);
+        Rect stRect{};
+        keel::Array<ResolvedAxesBox> boxes;
+        AxesLayout::ComputeFigureLayout(view, {}, bounds, &spy, stRect, boxes);
+        const Vec2 expectedAnchor = boxes[0u].plotRect.Center();
+
+        spy.Clear();
+        FigurePainter::PaintFinalizedPreview(spy, bounds, view, nullptr);
+        bool foundPeak = false;
+        for (keel::usize i = 0u; i < spy.boxes.size(); ++i) {
+            if (spy.boxes[i].text.as_ref() == "PeakLabel") {
+                foundPeak = true;
+                const Vec2 c = spy.boxes[i].rect.Center();
+                Check(keel::abs(c.x - expectedAnchor.x) < 1.5f && keel::abs(c.y - expectedAnchor.y) < 1.5f,
+                      "Rotated ChartKind::Text stays centered on anchor without baseline drift");
+            }
+        }
+        Check(foundPeak, "Rotated ChartKind::Text was rendered");
     }
 }
 
