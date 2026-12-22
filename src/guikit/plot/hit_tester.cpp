@@ -1,5 +1,6 @@
 #include "guikit/plot/hit_tester.hpp"
 
+#include "guikit/plot/polar_renderer.hpp"
 #include "guikit/plot/tick_engine.hpp"
 #include "keel/math.h"
 
@@ -10,7 +11,8 @@ HitTestResult HitTester::FindNearestPoint(
     const AxesInteractiveState& state,
     Rect plotRect,
     Vec2 cursorPx,
-    keel::f32 maxRadiusPx
+    keel::f32 maxRadiusPx,
+    bool showTickLabels
 ) noexcept {
     HitTestResult best;
     if (ax.is3D || plotRect.w <= 4.0f || plotRect.h <= 4.0f) {
@@ -21,7 +23,7 @@ HitTestResult HitTester::FindNearestPoint(
 
     if (ax.polar) {
         const Vec2 center(plotRect.x + plotRect.w * 0.5f, plotRect.y + plotRect.h * 0.5f);
-        const keel::f32 radiusPx = keel::max(8.0f, keel::min(plotRect.w, plotRect.h) * 0.42f);
+        const keel::f32 radiusPx = keel::max(4.0f, PolarRenderer::ComputeRadiusPx(plotRect, showTickLabels));
         const keel::f64 rSpan = (state.rHi > state.rLo) ? (state.rHi - state.rLo) : 1.0;
         const keel::f64 zeroDeg = (ax.thetaZeroLoc == "top") ? 90.0
                                  : (ax.thetaZeroLoc == "left") ? 180.0
@@ -38,7 +40,10 @@ HitTestResult HitTester::FindNearestPoint(
                 const keel::f64 theta = sd.x[i];
                 const keel::f64 rho = sd.y[i];
                 if (!keel::is_finite(theta) || !keel::is_finite(rho)) continue;
-                const keel::f64 rn = (rho - state.rLo) / rSpan;
+                keel::f64 rn = keel::clamp((rho - state.rLo) / rSpan, 0.0, 1.35);
+                if (ax.yReverse) {
+                    rn = keel::clamp(1.0 - (rho - state.rLo) / rSpan, 0.0, 1.35);
+                }
                 const keel::f64 ang = zeroDeg * kDegToRad + dir * theta;
                 const keel::f32 sx = center.x + keel::as<keel::f32>(keel::cos(ang) * rn) * radiusPx;
                 const keel::f32 sy = center.y - keel::as<keel::f32>(keel::sin(ang) * rn) * radiusPx;

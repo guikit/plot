@@ -622,17 +622,32 @@ struct AsyncHitTestQuery {
     bool appendPin = false;
 };
 
-/// Resolved screen-space geometry for a single subplot/axes inside a figure canvas.
+/// Resolved screen-space geometry, typography, truncation budget, and LOD visibility
+/// for a single subplot/axes inside a figure canvas (single source of truth for renderers).
 struct ResolvedAxesBox {
     keel::i32 axesNodeId = -1;
+    Rect cellBoundRect{};
     Rect outerRect{};
     Rect cardRect{};
     Rect plotRect{};
     Rect colorbarRect{};
     Rect legendRect{};
+    keel::f32 tickFontSize = 10.5f;
+    keel::f32 labelFontSize = 11.5f;
+    keel::f32 titleFontSize = 12.6f;
+    keel::f32 subtitleFontSize = 10.5f;
+    keel::f32 colorbarFontSize = 10.0f;
+    keel::f32 legendFontSize = 10.5f;
+    keel::f32 maxTitleWidth = 0.0f;
     bool hasColorbar = false;
     bool colorbarHorizontal = false;
     bool hasLegend = false;
+    bool showTitle = true;
+    bool showSubtitle = true;
+    bool showAxisLabels = true;
+    bool showTickLabels = true;
+    bool showColorbarTicks = true;
+    bool showColorbarLabel = true;
 };
 
 /// Client-side interactive camera/limits state per axes (instant 60+ FPS pan/zoom/orbit + undo/redo stack).

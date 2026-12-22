@@ -98,6 +98,9 @@ void DrawDataTipCallout(
     h.add_int(fig.sceneGeneration);
     h.add_int(focusedAxesId);
     h.add_int(fig.superTitleVisible ? 1 : 0);
+    h.add_bytes(fig.superTitle.data(), fig.superTitle.size());
+    h.add_int(keel::round_i64(keel::as<keel::f64>(fig.superTitleFontSize) * 100.0));
+    h.add_int(fig.superTitleBold ? 1 : 0);
     h.add_int(keel::to_underlying(fig.canvasTheme));
     h.add_int(keel::to_underlying(fig.seriesPalette));
     h.add_int(fig.hasCustomSeriesPalette ? 1 : 0);
@@ -148,10 +151,32 @@ void DrawDataTipCallout(
             h.add_bytes(&ax.darX, sizeof(keel::f64));
             h.add_bytes(&ax.darY, sizeof(keel::f64));
         }
+        h.add_int(ax.hasPba ? 1 : 0);
+        if (ax.hasPba) {
+            h.add_bytes(&ax.pbaX, sizeof(keel::f64));
+            h.add_bytes(&ax.pbaY, sizeof(keel::f64));
+        }
+        h.add_bytes(&ax.posLeft, sizeof(keel::f64));
+        h.add_bytes(&ax.posBottom, sizeof(keel::f64));
+        h.add_bytes(&ax.posWidth, sizeof(keel::f64));
+        h.add_bytes(&ax.posHeight, sizeof(keel::f64));
+        h.add_int(ax.posIsOuterSlot ? 1 : 0);
+        h.add_int(keel::round_i64(keel::as<keel::f64>(ax.fontSize) * 100.0));
+        h.add_int(ax.fontBold ? 1 : 0);
+        h.add_int(ax.fontItalic ? 1 : 0);
+        h.add_int(keel::round_i64(keel::as<keel::f64>(ax.xTickRot) * 10.0));
+        h.add_int(keel::round_i64(keel::as<keel::f64>(ax.yTickRot) * 10.0));
+        h.add_int(ax.yyEnabled ? 1 : 0);
+        h.add_bytes(&ax.cLo, sizeof(keel::f64));
+        h.add_bytes(&ax.cHi, sizeof(keel::f64));
         h.add_bytes(ax.title.data(), ax.title.size());
         h.add_bytes(ax.subtitle.data(), ax.subtitle.size());
         h.add_bytes(ax.xLabel.data(), ax.xLabel.size());
         h.add_bytes(ax.yLabel.data(), ax.yLabel.size());
+        h.add_bytes(ax.yLabel2.data(), ax.yLabel2.size());
+        h.add_bytes(ax.zLabel.data(), ax.zLabel.size());
+        h.add_bytes(ax.colorbarLabel.data(), ax.colorbarLabel.size());
+        h.add_int(ax.legendEntries.size());
         h.add_bytes(ax.colormapName.data(), ax.colormapName.size());
         h.add_int(ax.colormapLut.size());
         if (!ax.colormapLut.empty()) {
@@ -204,10 +229,22 @@ void DrawDataTipCallout(
         h.add_bytes(&s.xHi, sizeof(keel::f64));
         h.add_bytes(&s.yLo, sizeof(keel::f64));
         h.add_bytes(&s.yHi, sizeof(keel::f64));
+        h.add_bytes(&s.y2Lo, sizeof(keel::f64));
+        h.add_bytes(&s.y2Hi, sizeof(keel::f64));
+        h.add_bytes(&s.zLo, sizeof(keel::f64));
+        h.add_bytes(&s.zHi, sizeof(keel::f64));
         h.add_bytes(&s.rLo, sizeof(keel::f64));
         h.add_bytes(&s.rHi, sizeof(keel::f64));
         h.add_bytes(&s.viewAz, sizeof(keel::f64));
         h.add_bytes(&s.viewEl, sizeof(keel::f64));
+        h.add_int(s.hasGridOverride ? 1 : 0);
+        h.add_int(s.overrideMajorGrid ? 1 : 0);
+        h.add_int(s.overrideMinorGrid ? 1 : 0);
+        h.add_int(s.hasLegendOverride ? 1 : 0);
+        h.add_int(s.overrideLegendVisible ? 1 : 0);
+        h.add_int(s.hasColorbarOverride ? 1 : 0);
+        h.add_int(s.overrideColorbarVisible ? 1 : 0);
+        h.add_bytes(s.colormapOverride.data(), s.colormapOverride.size());
     }
     return h.state;
 }
@@ -1289,7 +1326,7 @@ FigureCanvasResponse FigureCanvas::Render(
             m_hoverDataY = TickEngine::ScreenToDataY(mouse.y, st->yLo, st->yHi, ax.yLog, ax.yReverse, box.plotRect);
 
             if (m_tool == PlotTool::DataCursor) {
-                const HitTestResult localHit = HitTester::FindNearestPoint(ax, *st, box.plotRect, mouse, 24.0f);
+                const HitTestResult localHit = HitTester::FindNearestPoint(ax, *st, box.plotRect, mouse, 24.0f, box.showTickLabels);
                 if (localHit.found) {
                     m_hasHoverTip = true;
                     m_hoverTip.axesNodeId = ax.nodeId;
@@ -1365,7 +1402,7 @@ FigureCanvasResponse FigureCanvas::Render(
             m_activeAxesId = ax.nodeId;
             bool clickedLegend = false;
             if (box.hasLegend && box.legendRect.Contains(mouse) && !ax.legendEntries.empty()) {
-                const keel::f32 fs = keel::max(10.0f, ax.fontSize * 1.05f);
+                const keel::f32 fs = box.legendFontSize;
                 const keel::f32 rowH = keel::ceil(fs * 1.55f);
                 const keel::i32 rowI = keel::as<keel::i32>(keel::floor((mouse.y - (box.legendRect.y + 5.0f)) / rowH));
                 if (rowI >= 0 && keel::as<keel::usize>(rowI) < ax.legendEntries.size()) {
@@ -1394,7 +1431,7 @@ FigureCanvasResponse FigureCanvas::Render(
                         pinnedLocally = true;
                         ui.RequestRepaint(2);
                     } else if (!ax.polar && !ax.is3D) {
-                        const HitTestResult clickHit = HitTester::FindNearestPoint(ax, *st, box.plotRect, mouse, 28.0f);
+                        const HitTestResult clickHit = HitTester::FindNearestPoint(ax, *st, box.plotRect, mouse, 28.0f, box.showTickLabels);
                         if (clickHit.found) {
                             if (!shift) m_pinnedTips.clear();
                             PlotDataTip tip;

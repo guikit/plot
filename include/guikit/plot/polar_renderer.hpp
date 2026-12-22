@@ -19,6 +19,9 @@ public:
         Color activeAccent = Color(0u, 122u, 204u, 150u)
     );
 
+    /// Computes the rendered polar disk radius in pixels inside `plotRect`.
+    [[nodiscard]] static keel::f32 ComputeRadiusPx(Rect plotRect, bool showTickLabels = true) noexcept;
+
     /// Converts screen coordinates inside `box.plotRect` into polar `(thetaDeg, r)`.
     [[nodiscard]] static bool ScreenToPolar(
         Vec2 pt,

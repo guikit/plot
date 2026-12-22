@@ -14,7 +14,8 @@ public:
         const AxesInteractiveState& state,
         Rect plotRect,
         Vec2 cursorPx,
-        keel::f32 maxRadiusPx = 24.0f
+        keel::f32 maxRadiusPx = 24.0f,
+        bool showTickLabels = true
     ) noexcept;
 };
 

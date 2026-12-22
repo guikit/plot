@@ -5,6 +5,7 @@
 #include "guikit/plot/decimator.hpp"
 #include "guikit/plot/marker_painter.hpp"
 #include "guikit/plot/matrix_contour_renderer.hpp"
+#include "guikit/plot/polar_renderer.hpp"
 #include "guikit/style/style_painter.hpp"
 #include "guikit/surfaces/accordion.hpp"
 #include "guikit/testing/test_driver.hpp"
@@ -3023,6 +3024,414 @@ void TestFiguresGalleryCloseAllAndAccordionClose() {
     Check(host.FigureCount() == 0u, "Close All remains a no-op when no figures are open");
 }
 
+void TestSubplotGridEqualWidthAndProgressiveLodNoOverlap() {
+    using namespace guikit;
+    using namespace guikit::plot;
+
+    struct InkBox {
+        keel::String text{};
+        Rect rect{};
+    };
+    struct TextBoundsSpyCanvas final : public NullCanvas {
+        keel::Array<InkBox> boxes{};
+        void Clear() { boxes.clear(); }
+
+        void RecordBox(keel::StringRef text, Rect r, keel::f32 fs, FontStyle style, keel::f32 alignX, keel::f32 alignY) {
+            if (text.empty()) return;
+            const Vec2 sz = MeasureTextStyled(text, fs, style);
+            const keel::f32 ix = r.x + (r.w - sz.x) * alignX;
+            const keel::f32 iy = r.y + (r.h - sz.y) * alignY;
+            boxes.push_back(InkBox{keel::String::from(text), Rect(ix, iy, sz.x, sz.y)});
+        }
+
+        void DrawText(keel::StringRef text, Vec2 pos, keel::f32 fs, Color) override {
+            if (text.empty()) return;
+            const Vec2 sz = MeasureText(text, fs);
+            boxes.push_back(InkBox{keel::String::from(text), Rect(pos.x, pos.y, sz.x, sz.y)});
+        }
+        void DrawTextBox(keel::StringRef text, Rect r, keel::f32 fs, Color, keel::f32 ax, keel::f32 ay) override {
+            RecordBox(text, r, fs, FontStyle::Regular, ax, ay);
+        }
+        void DrawTextBoxStyled(keel::StringRef text, Rect r, keel::f32 fs, Color, FontStyle style, keel::f32 ax, keel::f32 ay) override {
+            RecordBox(text, r, fs, style, ax, ay);
+        }
+        void DrawTextStyled(keel::StringRef text, Vec2 pos, keel::f32 fs, Color, FontStyle style, keel::f32 rotDeg) override {
+            if (text.empty()) return;
+            const Vec2 sz = MeasureTextStyled(text, fs, style);
+            if (keel::abs(rotDeg + 90.0f) < 1.0f) {
+                // -90 deg: runs upward from pos.y, width = sz.y to the left of pos.x
+                boxes.push_back(InkBox{keel::String::from(text), Rect(pos.x - sz.y, pos.y - sz.x, sz.y, sz.x)});
+            } else if (keel::abs(rotDeg - 90.0f) < 1.0f) {
+                boxes.push_back(InkBox{keel::String::from(text), Rect(pos.x, pos.y, sz.y, sz.x)});
+            } else {
+                boxes.push_back(InkBox{keel::String::from(text), Rect(pos.x, pos.y, sz.x, sz.y)});
+            }
+        }
+    };
+
+    // Build a 2x2 figure matching the 3-colorbar + 1-line dashboard layout.
+    FigureDocument doc;
+    keel::f64 xs[4] = {0.0, 200.0, 500.0, 700.0};
+    keel::f64 ys[4] = {0.0, 100.0, 200.0, 250.0};
+    keel::f64 ts[4] = {0.0, 5.0, 10.0, 20.0};
+    keel::f64 amps[4] = {0.0, 200.0, 50.0, 0.0};
+
+    auto& a1 = doc.AddSubplot(2, 2, 1, "GR-1 - C-Scan (max=199.2 Percent)");
+    a1.xLabel = keel::String::from("Scan U (mm)");
+    a1.yLabel = keel::String::from("Lateral V (mm)");
+    a1.colorbarVisible = true; a1.colorbarLocation = keel::String::from("eastoutside");
+    a1.cLo = 0.0; a1.cHi = 200.0;
+    a1.hasExplicitXLim = true; a1.xLo = 0.0; a1.xHi = 700.0;
+    a1.hasExplicitYLim = true; a1.yLo = 0.0; a1.yHi = 250.0;
+    a1.AddLine("c", keel::ArrayRef<keel::f64>(xs, 4u), keel::ArrayRef<keel::f64>(ys, 4u));
+
+    auto& a2 = doc.AddSubplot(2, 2, 2, "B/S-Scan @ U=600.0 (idx 136)");
+    a2.xLabel = keel::String::from("Lateral V (mm)");
+    a2.yLabel = keel::String::from("Time (us)");
+    a2.colorbarVisible = true; a2.colorbarLocation = keel::String::from("eastoutside");
+    a2.cLo = 0.0; a2.cHi = 200.0;
+    a2.hasExplicitXLim = true; a2.xLo = 0.0; a2.xHi = 250.0;
+    a2.hasExplicitYLim = true; a2.yLo = 0.0; a2.yHi = 20.0;
+    a2.AddLine("bs", keel::ArrayRef<keel::f64>(ys, 4u), keel::ArrayRef<keel::f64>(ts, 4u));
+
+    auto& a3 = doc.AddSubplot(2, 2, 3, "D-Scan @ Lateral V (mm)=62.4 (idx 15)");
+    a3.xLabel = keel::String::from("Scan U (mm)");
+    a3.yLabel = keel::String::from("Time (us)");
+    a3.colorbarVisible = true; a3.colorbarLocation = keel::String::from("eastoutside");
+    a3.cLo = 0.0; a3.cHi = 200.0;
+    a3.hasExplicitXLim = true; a3.xLo = 0.0; a3.xHi = 700.0;
+    a3.hasExplicitYLim = true; a3.yLo = 0.0; a3.yHi = 20.0;
+    a3.AddLine("ds", keel::ArrayRef<keel::f64>(xs, 4u), keel::ArrayRef<keel::f64>(ts, 4u));
+
+    auto& a4 = doc.AddSubplot(2, 2, 4, "CFRP_Plate_PA-Lin0_sk90-Analysis-4.2.nde - Peak A-Scan");
+    a4.xLabel = keel::String::from("Time (us)");
+    a4.yLabel = keel::String::from("Amplitude (Percent)");
+    a4.hasExplicitXLim = true; a4.xLo = 0.0; a4.xHi = 20.0;
+    a4.hasExplicitYLim = true; a4.yLo = 0.0; a4.yHi = 200.0;
+    a4.AddLine("a", keel::ArrayRef<keel::f64>(ts, 4u), keel::ArrayRef<keel::f64>(amps, 4u));
+
+    keel::Arena arena(128u * 1024u);
+    const FigureSceneView view = doc.BuildView(arena);
+    TextBoundsSpyCanvas spy;
+
+    struct ViewportCase {
+        keel::f32 w;
+        keel::f32 h;
+        bool expectColorbar;
+        bool expectAxisLabels;
+        bool expectTitle;
+        bool expectTicks;
+        keel::StringRef name;
+    };
+    const ViewportCase cases[4] = {
+        {640.0f, 420.0f, true,  true,  true,  true,  "640x420 Full"},
+        {350.0f, 195.0f, true,  false, true,  true,  "350x195 NoAxisLabels"},
+        {230.0f, 130.0f, false, false, true,  true,  "230x130 Compact"},
+        {130.0f, 75.0f,  false, false, false, false, "130x75 Sparkline"},
+    };
+
+    for (keel::usize ci = 0u; ci < 4u; ++ci) {
+        const ViewportCase& vc = cases[ci];
+        const Rect bounds(0.0f, 0.0f, vc.w, vc.h);
+        Rect stRect{};
+        keel::Array<ResolvedAxesBox> boxes;
+        AxesLayout::ComputeFigureLayout(view, {}, bounds, &spy, stRect, boxes);
+        Check(boxes.size() == 4u, "2x2 grid produces 4 layout boxes");
+
+        // 1. Equal column slot widths & identical colorbar plot widths
+        Check(keel::abs(boxes[0u].outerRect.w - boxes[1u].outerRect.w) <= 1.0f &&
+              keel::abs(boxes[2u].outerRect.w - boxes[3u].outerRect.w) <= 1.0f,
+              "2x2 grid columns receive equal outer slot widths");
+        Check(keel::abs(boxes[0u].plotRect.w - boxes[1u].plotRect.w) <= 1.0f &&
+              keel::abs(boxes[0u].plotRect.w - boxes[2u].plotRect.w) <= 1.0f,
+              "All 3 colorbar subplots receive pixel-identical plotRect widths");
+        if (boxes[1u].hasColorbar) {
+            Check(keel::abs(boxes[3u].plotRect.x - boxes[1u].plotRect.x) <= 1.0f &&
+                  keel::abs(boxes[3u].plotRect.Right() - boxes[1u].colorbarRect.Right()) <= 1.0f,
+                  "Plain bottom-right subplot aligns flush with colorbar column above it");
+        }
+
+        // 2. Uniform LOD tier checks across all 4 subplots
+        Check(boxes[0u].hasColorbar == vc.expectColorbar &&
+              boxes[1u].hasColorbar == vc.expectColorbar &&
+              boxes[2u].hasColorbar == vc.expectColorbar &&
+              !boxes[3u].hasColorbar,
+              "All colorbar subplots share uniform visibility per LOD tier");
+        Check(boxes[0u].showAxisLabels == vc.expectAxisLabels &&
+              boxes[3u].showAxisLabels == vc.expectAxisLabels,
+              "Axis label visibility matches LOD tier");
+        if (ci == 1u || ci == 3u) {
+            Check(boxes[0u].showTitle == vc.expectTitle && boxes[0u].showTickLabels == vc.expectTicks,
+                  "Title and tick visibility match expected LOD tier");
+        }
+
+        // 3. Render with TextBoundsSpyCanvas: zero pairwise ink overlap & zero canvas clipping
+        spy.Clear();
+        FigurePainter::PaintFinalizedPreview(spy, bounds, view, nullptr);
+
+        keel::i32 overlaps = 0;
+        keel::i32 clips = 0;
+        for (keel::usize i = 0u; i < spy.boxes.size(); ++i) {
+            const Rect r = spy.boxes[i].rect;
+            if (r.x < bounds.x - 1.5f || r.y < bounds.y - 1.5f ||
+                r.Right() > bounds.Right() + 1.5f || r.Bottom() > bounds.Bottom() + 1.5f) {
+                ++clips;
+            }
+            for (keel::usize j = i + 1u; j < spy.boxes.size(); ++j) {
+                if (r.Inset(0.5f).Intersects(spy.boxes[j].rect.Inset(0.5f))) {
+                    ++overlaps;
+                }
+            }
+        }
+        Check(clips == 0, vc.name);
+        Check(overlaps == 0, "Zero pairwise text ink-box overlaps");
+    }
+}
+
+void TestSubplotPolishSciExpOutsideLegendTiledFallback() {
+    using namespace guikit;
+    using namespace guikit::plot;
+
+    struct InkBox {
+        keel::String text{};
+        Rect rect{};
+    };
+    struct TextBoundsSpyCanvas final : public NullCanvas {
+        keel::Array<InkBox> boxes{};
+        void Clear() { boxes.clear(); }
+
+        void RecordBox(keel::StringRef text, Rect r, keel::f32 fs, FontStyle style, keel::f32 alignX, keel::f32 alignY) {
+            if (text.empty()) return;
+            const Vec2 sz = MeasureTextStyled(text, fs, style);
+            const keel::f32 ix = r.x + (r.w - sz.x) * alignX;
+            const keel::f32 iy = r.y + (r.h - sz.y) * alignY;
+            boxes.push_back(InkBox{keel::String::from(text), Rect(ix, iy, sz.x, sz.y)});
+        }
+
+        void DrawText(keel::StringRef text, Vec2 pos, keel::f32 fs, Color) override {
+            if (text.empty()) return;
+            const Vec2 sz = MeasureText(text, fs);
+            boxes.push_back(InkBox{keel::String::from(text), Rect(pos.x, pos.y, sz.x, sz.y)});
+        }
+        void DrawTextBox(keel::StringRef text, Rect r, keel::f32 fs, Color, keel::f32 ax, keel::f32 ay) override {
+            RecordBox(text, r, fs, FontStyle::Regular, ax, ay);
+        }
+        void DrawTextBoxStyled(keel::StringRef text, Rect r, keel::f32 fs, Color, FontStyle style, keel::f32 ax, keel::f32 ay) override {
+            RecordBox(text, r, fs, style, ax, ay);
+        }
+        void DrawTextStyled(keel::StringRef text, Vec2 pos, keel::f32 fs, Color, FontStyle style, keel::f32 rotDeg) override {
+            if (text.empty()) return;
+            const Vec2 sz = MeasureTextStyled(text, fs, style);
+            if (keel::abs(rotDeg + 90.0f) < 1.0f) {
+                boxes.push_back(InkBox{keel::String::from(text), Rect(pos.x - sz.y, pos.y - sz.x, sz.y, sz.x)});
+            } else if (keel::abs(rotDeg - 90.0f) < 1.0f) {
+                boxes.push_back(InkBox{keel::String::from(text), Rect(pos.x, pos.y, sz.y, sz.x)});
+            } else {
+                boxes.push_back(InkBox{keel::String::from(text), Rect(pos.x, pos.y, sz.x, sz.y)});
+            }
+        }
+    };
+
+    auto countOverlapsAndClips = [](const TextBoundsSpyCanvas& spy, Rect bounds, keel::i32& outOverlaps, keel::i32& outClips) {
+        outOverlaps = 0;
+        outClips = 0;
+        for (keel::usize i = 0u; i < spy.boxes.size(); ++i) {
+            const Rect r = spy.boxes[i].rect;
+            if (r.x < bounds.x - 1.5f || r.y < bounds.y - 1.5f ||
+                r.Right() > bounds.Right() + 1.5f || r.Bottom() > bounds.Bottom() + 1.5f) {
+                ++outClips;
+            }
+            for (keel::usize j = i + 1u; j < spy.boxes.size(); ++j) {
+                if (r.Inset(0.5f).Intersects(spy.boxes[j].rect.Inset(0.5f))) {
+                    ++outOverlaps;
+                }
+            }
+        }
+    };
+
+    TextBoundsSpyCanvas spy;
+
+    // 1. Scientific notation (x10^N) in 2x2 subplot grid with long Title and XLabel
+    {
+        FigureDocument doc;
+        keel::f64 xs[3] = {0.0, 2.5e-6, 5.0e-6};
+        keel::f64 ys[3] = {0.0, 1.5e7, 3.0e7};
+        for (keel::i32 k = 1; k <= 4; ++k) {
+            auto& ax = doc.AddSubplot(2, 2, k, "Long Scientific Spectrum Title Alpha-Beta");
+            ax.xLabel = keel::String::from("Propagation Delay Time (seconds)");
+            ax.yLabel = keel::String::from("Spectral Power Density");
+            ax.hasExplicitXLim = true; ax.xLo = 0.0; ax.xHi = 5.0e-6;
+            ax.hasExplicitYLim = true; ax.yLo = 0.0; ax.yHi = 3.0e7;
+            ax.AddLine("sig", keel::ArrayRef<keel::f64>(xs, 3u), keel::ArrayRef<keel::f64>(ys, 3u));
+        }
+        keel::Arena arena(128u * 1024u);
+        const FigureSceneView rawView = doc.BuildView(arena);
+        const FigureSceneView view = SceneFinalizer::FinalizeFigure(rawView, arena);
+
+        const keel::f32 sizes[3][2] = {{640.0f, 420.0f}, {350.0f, 195.0f}, {230.0f, 130.0f}};
+        for (keel::usize si = 0u; si < 3u; ++si) {
+            const Rect bounds(0.0f, 0.0f, sizes[si][0], sizes[si][1]);
+            spy.Clear();
+            FigurePainter::PaintFinalizedPreview(spy, bounds, view, nullptr);
+            keel::i32 overlaps = 0, clips = 0;
+            countOverlapsAndClips(spy, bounds, overlaps, clips);
+            Check(clips == 0, "Sci-exponent 2x2 grid has zero canvas clips");
+            Check(overlaps == 0, "Sci-exponent 2x2 grid has zero pairwise text overlaps (incl. x10^N vs Title/XLabel)");
+        }
+    }
+
+    // 2. Outside legend (eastoutside) + DataAspectRatio (axis equal) in 2x2 subplot grid
+    {
+        FigureDocument doc;
+        keel::f64 xs[3] = {0.0, 5.0, 10.0};
+        keel::f64 ys[3] = {0.0, 5.0, 10.0};
+        for (keel::i32 k = 1; k <= 4; ++k) {
+            auto& ax = doc.AddSubplot(2, 2, k, "Equal Aspect");
+            ax.hasDataAspect = true;
+            ax.darX = 1.0;
+            ax.darY = 1.0;
+            ax.legendVisible = true;
+            ax.legendLocation = keel::String::from("eastoutside");
+            ax.hasExplicitXLim = true; ax.xLo = 0.0; ax.xHi = 10.0;
+            ax.hasExplicitYLim = true; ax.yLo = 0.0; ax.yHi = 10.0;
+            ax.AddLine("VeryLongCurveSeriesLabelA", keel::ArrayRef<keel::f64>(xs, 3u), keel::ArrayRef<keel::f64>(ys, 3u));
+            ax.AddLine("SeriesB", keel::ArrayRef<keel::f64>(xs, 3u), keel::ArrayRef<keel::f64>(ys, 3u));
+        }
+        keel::Arena arena(128u * 1024u);
+        const FigureSceneView rawView = doc.BuildView(arena);
+        const FigureSceneView view = SceneFinalizer::FinalizeFigure(rawView, arena);
+
+        const Rect fullBounds(0.0f, 0.0f, 640.0f, 420.0f);
+        Rect stRect{};
+        keel::Array<ResolvedAxesBox> boxes;
+        AxesLayout::ComputeFigureLayout(view, {}, fullBounds, &spy, stRect, boxes);
+        Check(boxes.size() == 4u, "Outside legend 2x2 produces 4 boxes");
+        for (keel::usize i = 0u; i < 4u; ++i) {
+            const ResolvedAxesBox& b = boxes[i];
+            Check(b.hasLegend, "640x420 eastoutside legend is visible");
+            Check(b.legendRect.x >= b.cellBoundRect.x - 1.0f &&
+                  b.legendRect.Right() <= b.cellBoundRect.Right() + 1.0f &&
+                  b.legendRect.y >= b.cellBoundRect.y - 1.0f &&
+                  b.legendRect.Bottom() <= b.cellBoundRect.Bottom() + 1.0f,
+                  "eastoutside legend stays strictly inside cellBoundRect");
+            Check(keel::abs(b.plotRect.w - b.plotRect.h) <= 2.0f,
+                  "PlaceLegend does not break 1:1 DataAspectRatio");
+        }
+
+        spy.Clear();
+        FigurePainter::PaintFinalizedPreview(spy, fullBounds, view, nullptr);
+        keel::i32 overlaps = 0, clips = 0;
+        countOverlapsAndClips(spy, fullBounds, overlaps, clips);
+        Check(clips == 0 && overlaps == 0, "eastoutside legend 2x2 at 640x420 has zero text overlaps or clips");
+
+        const Rect compactBounds(0.0f, 0.0f, 230.0f, 130.0f);
+        AxesLayout::ComputeFigureLayout(view, {}, compactBounds, &spy, stRect, boxes);
+        bool anyLeg = false;
+        for (keel::usize i = 0u; i < boxes.size(); ++i) anyLeg = anyLeg || boxes[i].hasLegend;
+        Check(!anyLeg, "230x130 compact grid hides eastoutside legends via NoOutsideAux");
+    }
+
+    // 3. westoutside colorbar does not double-reserve YLabel width to the left of colorbarRect
+    {
+        FigureDocument doc;
+        keel::f64 xs[2] = {0.0, 10.0};
+        keel::f64 ys[2] = {0.0, 100.0};
+        auto& a1 = doc.AddSubplot(1, 2, 1, "West");
+        a1.yLabel = keel::String::from("Lateral Amplitude");
+        a1.colorbarVisible = true;
+        a1.colorbarLocation = keel::String::from("westoutside");
+        a1.cLo = 0.0; a1.cHi = 10.0;
+        a1.AddLine("l1", keel::ArrayRef<keel::f64>(xs, 2u), keel::ArrayRef<keel::f64>(ys, 2u));
+
+        auto& a2 = doc.AddSubplot(1, 2, 2, "Plain");
+        a2.AddLine("l2", keel::ArrayRef<keel::f64>(xs, 2u), keel::ArrayRef<keel::f64>(ys, 2u));
+
+        keel::Arena arena(64u * 1024u);
+        const FigureSceneView view = doc.BuildView(arena);
+        Rect stRect{};
+        keel::Array<ResolvedAxesBox> boxes;
+        AxesLayout::ComputeFigureLayout(view, {}, Rect(0.0f, 0.0f, 640.0f, 320.0f), &spy, stRect, boxes);
+        Check(boxes.size() == 2u && boxes[0u].hasColorbar, "westoutside colorbar active at 640x320");
+        Check(boxes[0u].colorbarRect.x > 0.0f && boxes[0u].colorbarRect.x < 52.0f,
+              "westoutside colorbar outer left margin is compact without YLabel double-reservation");
+    }
+
+    // 4. tiledlayout-style multi-axis fallback (posIsOuterSlot == false)
+    {
+        FigureDocument doc;
+        keel::f64 xs[2] = {0.0, 10.0};
+        keel::f64 ys[2] = {0.0, 100.0};
+        const keel::f64 pos[4][4] = {
+            {0.10, 0.56, 0.36, 0.34},
+            {0.58, 0.56, 0.36, 0.34},
+            {0.10, 0.10, 0.36, 0.34},
+            {0.58, 0.10, 0.36, 0.34},
+        };
+        for (keel::i32 i = 0; i < 4; ++i) {
+            auto& ax = doc.AddAxes("Tile Title");
+            ax.posIsOuterSlot = false;
+            ax.posLeft = pos[i][0];
+            ax.posBottom = pos[i][1];
+            ax.posWidth = pos[i][2];
+            ax.posHeight = pos[i][3];
+            ax.xLabel = keel::String::from("Time (s)");
+            ax.yLabel = keel::String::from("Amplitude");
+            ax.AddLine("t", keel::ArrayRef<keel::f64>(xs, 2u), keel::ArrayRef<keel::f64>(ys, 2u));
+        }
+        keel::Arena arena(128u * 1024u);
+        const FigureSceneView rawView = doc.BuildView(arena);
+        const FigureSceneView view = SceneFinalizer::FinalizeFigure(rawView, arena);
+
+        Rect stRect{};
+        keel::Array<ResolvedAxesBox> boxes;
+        const Rect medBounds(0.0f, 0.0f, 350.0f, 195.0f);
+        AxesLayout::ComputeFigureLayout(view, {}, medBounds, &spy, stRect, boxes);
+        Check(!boxes[0u].showAxisLabels, "Non-grid 350x195 layout steps down LOD when neighbors lack label room");
+        spy.Clear();
+        FigurePainter::PaintFinalizedPreview(spy, medBounds, view, nullptr);
+        keel::i32 overlaps = 0, clips = 0;
+        countOverlapsAndClips(spy, medBounds, overlaps, clips);
+        Check(overlaps == 0, "Non-grid 350x195 layout has zero text overlaps");
+
+        const Rect tinyBounds(0.0f, 0.0f, 150.0f, 90.0f);
+        AxesLayout::ComputeFigureLayout(view, {}, tinyBounds, &spy, stRect, boxes);
+        Check(!boxes[0u].showTitle && !boxes[0u].showTickLabels,
+              "Non-grid 150x90 layout enters Sparkline LOD");
+    }
+
+    // 5. Polar HitTester::FindNearestPoint radius parity (with & without tick labels)
+    {
+        FigureDocument doc;
+        auto& ax = doc.AddAxes("Polar");
+        ax.polar = true;
+        ax.hasExplicitRLim = true;
+        ax.rLo = 0.0;
+        ax.rHi = 10.0;
+        keel::f64 th[1] = {0.0};
+        keel::f64 rh[1] = {10.0};
+        ax.AddLine("rim", keel::ArrayRef<keel::f64>(th, 1u), keel::ArrayRef<keel::f64>(rh, 1u));
+
+        keel::Arena arena(32u * 1024u);
+        const FigureSceneView view = doc.BuildView(arena);
+        AxesInteractiveState st;
+        st.SyncFromSceneIfIdle(view.axes[0u]);
+        const Rect pr(0.0f, 0.0f, 200.0f, 200.0f);
+        const Vec2 center(100.0f, 100.0f);
+
+        const keel::f32 radWithTicks = PolarRenderer::ComputeRadiusPx(pr, true);
+        const HitTestResult h1 = HitTester::FindNearestPoint(
+            view.axes[0u], st, pr, Vec2(center.x + radWithTicks, center.y), 4.0f, true
+        );
+        Check(h1.found, "Polar HitTester matches ComputeRadiusPx when showTickLabels=true");
+
+        const keel::f32 radNoTicks = PolarRenderer::ComputeRadiusPx(pr, false);
+        const HitTestResult h2 = HitTester::FindNearestPoint(
+            view.axes[0u], st, pr, Vec2(center.x + radNoTicks, center.y), 4.0f, false
+        );
+        Check(h2.found, "Polar HitTester matches ComputeRadiusPx when showTickLabels=false");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -3049,6 +3458,8 @@ int main() {
     TestFiguresGalleryResetMenuAndCardReset();
     TestSunkenViewportWellInRecessedThemes();
     TestFiguresGalleryCloseAllAndAccordionClose();
+    TestSubplotGridEqualWidthAndProgressiveLodNoOverlap();
+    TestSubplotPolishSciExpOutsideLegendTiledFallback();
 
     keel::println("test_plot: {} passed, {} failed", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

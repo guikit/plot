@@ -9,8 +9,10 @@
 #include "guikit/plot/statistical_renderer.hpp"
 #include "guikit/plot/surface_3d_renderer.hpp"
 #include "guikit/plot/tick_engine.hpp"
+#include "guikit/text/text_util.hpp"
 #include "keel/arena.h"
 #include "keel/math.h"
+#include "keel/static_array.h"
 
 namespace guikit::plot {
 
@@ -35,11 +37,13 @@ void DrawBasicLegend(
     canvas.DrawRoundRect(lr, 3.0f, bg, border, ax.legendBoxOn ? 1.0f : 0.0f);
     canvas.PushClip(lr);
 
-    const keel::f32 fs = keel::max(10.0f, ax.fontSize * 1.05f);
+    const keel::f32 fs = box.legendFontSize;
     const keel::f32 rowH = keel::ceil(fs * 1.55f);
+    const keel::f32 availTextW = keel::max(10.0f, lr.w - 38.0f);
     for (keel::usize i = 0u; i < ax.legendEntries.size(); ++i) {
         const LegendEntryView& le = ax.legendEntries[i];
         const keel::f32 ry = lr.y + 5.0f + keel::as<keel::f32>(i) * rowH;
+        if (ry + rowH > lr.Bottom() + 1.0f) break;
         const keel::f32 cy = ry + rowH * 0.5f;
         const keel::u8 alpha = le.seriesVisible ? 255u : 90u;
         const Color sc = AdaptNeutralInkForSurface(le.color, bg).WithAlpha(alpha);
@@ -75,9 +79,10 @@ void DrawBasicLegend(
             }
         }
 
+        const auto truncLbl = TextUtil::TruncateWithEllipsis(le.label, availTextW, fs, &canvas);
         canvas.DrawTextBox(
-            le.label,
-            Rect(lr.x + 34.0f, ry, keel::max(12.0f, lr.w - 40.0f), rowH),
+            truncLbl.as_ref(),
+            Rect(lr.x + 34.0f, ry, availTextW + 2.0f, rowH),
             fs,
             le.seriesVisible ? fg : fgMuted,
             0.0f,
@@ -116,7 +121,7 @@ void DrawBasicColorbar(
     }
     canvas.DrawRoundRect(cr, 0.0f, Color(0u, 0u, 0u, 0u), fg, 1.0f);
 
-    const keel::f32 fs = keel::clamp(ax.fontSize, 9.0f, 13.0f);
+    const keel::f32 fs = box.colorbarFontSize;
     const ComputedAxisTicks ct = TickEngine::ComputeLinear(
         ax.cLo, ax.cHi,
         box.colorbarHorizontal ? cr.w : cr.h,
@@ -124,47 +129,83 @@ void DrawBasicColorbar(
     );
     const bool isWest = (ax.colorbarLocation == "westoutside");
     const bool isNorth = (ax.colorbarLocation == "northoutside");
-    keel::f32 maxCbTickW = 22.0f;
-    for (keel::usize i = 0u; i < ct.majorValues.size() && i < ct.majorLabels.size(); ++i) {
-        const keel::StringRef lbl = ct.majorLabels[i].as_ref();
-        const keel::f32 tw = canvas.MeasureText(lbl, fs).x;
-        maxCbTickW = keel::max(maxCbTickW, tw);
-        const keel::f32 bw = keel::max(54.0f, tw + 6.0f);
-        if (box.colorbarHorizontal) {
-            const keel::f32 sx = TickEngine::DataToScreenX(ct.majorValues[i], ax.cLo, ax.cHi, false, false, cr);
-            canvas.DrawLine(Vec2(sx, cr.y), Vec2(sx, cr.y + 3.5f), fg, 1.0f);
-            canvas.DrawLine(Vec2(sx, cr.Bottom()), Vec2(sx, cr.Bottom() - 3.5f), fg, 1.0f);
-            const keel::f32 ty = isNorth ? (cr.y - fs - 6.0f) : (cr.Bottom() + 2.0f);
-            canvas.DrawTextBox(lbl, Rect(sx - bw * 0.5f, ty, bw, fs + 4.0f), fs, fg, 0.5f, 0.5f);
-        } else {
-            const keel::f32 sy = TickEngine::DataToScreenY(ct.majorValues[i], ax.cLo, ax.cHi, false, false, cr);
-            canvas.DrawLine(Vec2(cr.x, sy), Vec2(cr.x + 3.5f, sy), fg, 1.0f);
-            canvas.DrawLine(Vec2(cr.Right(), sy), Vec2(cr.Right() - 3.5f, sy), fg, 1.0f);
-            if (isWest) {
-                canvas.DrawTextBox(lbl, Rect(cr.x - 5.0f - bw, sy - fs * 0.65f, bw, fs * 1.3f), fs, fg, 1.0f, 0.5f);
+    const bool hasCell = (box.cellBoundRect.w > 8.0f && box.cellBoundRect.h > 8.0f);
+    const Rect cell = box.cellBoundRect;
+    keel::f32 maxCbTickW = 0.0f;
+    keel::StaticArray<keel::f32, 32> drawnPos{};
+    keel::usize drawnN = 0u;
+    keel::f32 lastHorizRight = -1.0e9f;
+
+    if (box.showColorbarTicks && box.showTickLabels) {
+        for (keel::usize i = 0u; i < ct.majorValues.size() && i < ct.majorLabels.size(); ++i) {
+            const keel::StringRef rawLbl = ct.majorLabels[i].as_ref();
+            if (rawLbl.empty()) continue;
+            if (box.colorbarHorizontal) {
+                const keel::f32 sx = TickEngine::DataToScreenX(ct.majorValues[i], ax.cLo, ax.cHi, false, false, cr);
+                canvas.DrawLine(Vec2(sx, cr.y), Vec2(sx, cr.y + 3.0f), fg, 1.0f);
+                canvas.DrawLine(Vec2(sx, cr.Bottom()), Vec2(sx, cr.Bottom() - 3.0f), fg, 1.0f);
+                const keel::f32 tw = canvas.MeasureText(rawLbl, fs).x;
+                const keel::f32 ty = isNorth ? (cr.y - fs - 4.0f) : (cr.Bottom() + 2.0f);
+                if (hasCell && (ty < cell.y + 0.5f || ty + fs * 1.15f > cell.Bottom() - 0.5f)) continue;
+                keel::f32 lx = sx - tw * 0.5f;
+                if (hasCell) {
+                    lx = keel::clamp(lx, cell.x + 1.0f, keel::max(cell.x + 1.0f, cell.Right() - 1.0f - tw));
+                }
+                if (lx < lastHorizRight + 4.0f) continue;
+                canvas.DrawTextBox(rawLbl, Rect(lx, ty, tw + 2.0f, fs * 1.25f), fs, fg, 0.0f, 0.5f);
+                lastHorizRight = lx + tw;
+                maxCbTickW = keel::max(maxCbTickW, tw);
             } else {
-                canvas.DrawTextBox(lbl, Rect(cr.Right() + 5.0f, sy - fs * 0.65f, bw, fs * 1.3f), fs, fg, 0.0f, 0.5f);
+                const keel::f32 sy = TickEngine::DataToScreenY(ct.majorValues[i], ax.cLo, ax.cHi, false, false, cr);
+                canvas.DrawLine(Vec2(cr.x, sy), Vec2(cr.x + 3.0f, sy), fg, 1.0f);
+                canvas.DrawLine(Vec2(cr.Right(), sy), Vec2(cr.Right() - 3.0f, sy), fg, 1.0f);
+                if (hasCell && (sy - fs * 0.55f < cell.y + 0.5f || sy + fs * 0.55f > cell.Bottom() - 0.5f)) continue;
+                bool collides = false;
+                for (keel::usize di = 0u; di < drawnN; ++di) {
+                    if (keel::abs(sy - drawnPos[di]) < fs * 1.12f) { collides = true; break; }
+                }
+                if (collides) continue;
+                const keel::f32 maxAvail = hasCell
+                    ? keel::max(8.0f, isWest ? (cr.x - 5.0f - cell.x) : (cell.Right() - 5.0f - cr.Right()))
+                    : 64.0f;
+                const auto truncLbl = TextUtil::TruncateWithEllipsis(rawLbl, maxAvail, fs, &canvas);
+                if (truncLbl.empty()) continue;
+                const keel::f32 tw = canvas.MeasureText(truncLbl.as_ref(), fs).x;
+                const keel::f32 bw = tw + 2.0f;
+                if (isWest) {
+                    canvas.DrawTextBox(truncLbl.as_ref(), Rect(cr.x - 5.0f - bw, sy - fs * 0.65f, bw, fs * 1.3f), fs, fg, 1.0f, 0.5f);
+                } else {
+                    canvas.DrawTextBox(truncLbl.as_ref(), Rect(cr.Right() + 5.0f, sy - fs * 0.65f, bw, fs * 1.3f), fs, fg, 0.0f, 0.5f);
+                }
+                if (drawnN < drawnPos.size()) drawnPos[drawnN++] = sy;
+                maxCbTickW = keel::max(maxCbTickW, tw);
             }
         }
     }
-    if (!ax.colorbarLabel.empty()) {
+    if (box.showColorbarLabel && box.showAxisLabels && !ax.colorbarLabel.empty()) {
         const keel::f32 lblFs = fs * 1.05f;
         if (box.colorbarHorizontal) {
-            const keel::f32 ly = isNorth ? (cr.y - fs - lblFs - 10.0f) : (cr.Bottom() + fs + 6.0f);
-            canvas.DrawTextBox(ax.colorbarLabel, Rect(cr.x, ly, cr.w, lblFs * 1.35f), lblFs, fg, 0.5f, 0.5f);
+            const auto truncCl = TextUtil::TruncateWithEllipsis(ax.colorbarLabel, keel::max(16.0f, cr.w), lblFs, &canvas);
+            if (!truncCl.empty()) {
+                const keel::f32 ly = isNorth ? (cr.y - fs - lblFs - 8.0f) : (cr.Bottom() + fs + 5.0f);
+                canvas.DrawTextBox(truncCl.as_ref(), Rect(cr.x, ly, cr.w, lblFs * 1.3f), lblFs, fg, 0.5f, 0.5f);
+            }
         } else {
-            const keel::f32 tw = canvas.MeasureText(ax.colorbarLabel, lblFs).x;
-            const keel::f32 lx = isWest
-                ? keel::max(2.0f, cr.x - 5.0f - maxCbTickW - 10.0f - lblFs)
-                : (cr.Right() + 5.0f + maxCbTickW + 8.0f);
-            canvas.DrawTextStyled(
-                ax.colorbarLabel,
-                Vec2(lx, cr.Center().y + tw * 0.5f),
-                lblFs,
-                fg,
-                FontStyle::Regular,
-                -90.0f
-            );
+            const auto truncCl = TextUtil::TruncateWithEllipsis(ax.colorbarLabel, keel::max(16.0f, cr.h), lblFs, &canvas);
+            if (!truncCl.empty()) {
+                const keel::f32 tw = canvas.MeasureText(truncCl.as_ref(), lblFs).x;
+                const keel::f32 lx = isWest
+                    ? keel::max(hasCell ? (cell.x + lblFs + 2.0f) : 2.0f, cr.x - 5.0f - maxCbTickW - 10.0f - lblFs)
+                    : (cr.Right() + 5.0f + maxCbTickW + 8.0f);
+                canvas.DrawTextStyled(
+                    truncCl.as_ref(),
+                    Vec2(lx, cr.Center().y + tw * 0.5f),
+                    lblFs,
+                    fg,
+                    FontStyle::Regular,
+                    -90.0f
+                );
+            }
         }
     }
 }
@@ -240,15 +281,19 @@ void FigurePainter::PaintBaseScene(
     canvas.DrawRect(bounds, figBg);
 
     if (figData.superTitleVisible && !figData.superTitle.empty() && superTitleRect.h > 4.0f) {
-        canvas.DrawTextBoxStyled(
-            figData.superTitle,
-            superTitleRect,
-            keel::max(11.0f, figData.superTitleFontSize),
-            figInk,
-            figData.superTitleBold ? FontStyle::Bold : FontStyle::Regular,
-            0.5f,
-            0.5f
-        );
+        const keel::f32 effStFs = keel::clamp(superTitleRect.h / 1.45f, 8.5f, keel::max(11.0f, figData.superTitleFontSize));
+        const auto truncSt = TextUtil::TruncateWithEllipsis(figData.superTitle, keel::max(16.0f, superTitleRect.w), effStFs, &canvas);
+        if (!truncSt.empty()) {
+            canvas.DrawTextBoxStyled(
+                truncSt.as_ref(),
+                superTitleRect,
+                effStFs,
+                figInk,
+                figData.superTitleBold ? FontStyle::Bold : FontStyle::Regular,
+                0.5f,
+                0.5f
+            );
+        }
     }
 
     for (keel::usize i = 0u; i < figData.axes.size() && i < boxes.size(); ++i) {

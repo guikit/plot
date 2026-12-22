@@ -550,6 +550,7 @@ AxesDocument& FigureDocument::AddSubplot(keel::i32 rows, keel::i32 cols, keel::i
     ax.posHeight = (cellH > 0.05) ? cellH : 0.05;
     const keel::i32 invRow = (rCount - 1) - row;
     ax.posBottom = padB + keel::as<keel::f64>(invRow) * (cellH + gapY);
+    ax.posIsOuterSlot = true;
     return ax;
 }
 
@@ -663,6 +664,7 @@ FigureSceneView FigureDocument::BuildView(keel::Arena& arena) const {
             av.posBottom = d.posBottom;
             av.posWidth = d.posWidth;
             av.posHeight = d.posHeight;
+            av.posIsOuterSlot = d.posIsOuterSlot;
             av.xLo = d.xLo;
             av.xHi = d.xHi;
             av.yLo = d.yLo;

@@ -5,12 +5,13 @@
 #include "guikit/plot/cartesian_2d_renderer.hpp"
 #include "guikit/plot/marker_painter.hpp"
 #include "guikit/plot/tick_engine.hpp"
+#include "guikit/text/text_util.hpp"
 
 namespace guikit::plot {
 
 namespace {
 
-// Maps MATLAB polar angle `theta_rad` into screen radians (`0` = +X right, clockwise positive on screen Y-down).
+// Maps polar data angle `theta_rad` into screen radians (`0` = +X right, clockwise positive on screen Y-down).
 [[nodiscard]] keel::f64 polarThetaToScreenRad(const AxesSceneView& ax, keel::f64 theta_rad) noexcept {
     keel::f64 zero_screen = 0.0; // 'right' (East)
     if (ax.thetaZeroLoc == "top") {
@@ -73,7 +74,19 @@ void drawCirclePoly(
     });
 }
 
+[[nodiscard]] keel::f32 computePolarRadiusPx(const ResolvedAxesBox& box) noexcept {
+    return PolarRenderer::ComputeRadiusPx(box.plotRect, box.showTickLabels);
+}
+
 } // namespace
+
+keel::f32 PolarRenderer::ComputeRadiusPx(Rect plotRect, bool showTickLabels) noexcept {
+    const keel::f32 minSide = keel::min(plotRect.w, plotRect.h);
+    const keel::f32 pad = showTickLabels
+        ? keel::min(18.0f, 0.22f * minSide)
+        : 3.0f;
+    return 0.5f * minSide - pad;
+}
 
 bool PolarRenderer::ScreenToPolar(
     Vec2 pt,
@@ -84,7 +97,7 @@ bool PolarRenderer::ScreenToPolar(
     keel::f64& out_r
 ) noexcept {
     const Rect pr = box.plotRect;
-    const keel::f32 rad_px = 0.5f * keel::min(pr.w, pr.h) - 18.0f;
+    const keel::f32 rad_px = computePolarRadiusPx(box);
     if (rad_px <= 4.0f) return false;
     const Vec2 center{pr.x + pr.w * 0.5f, pr.y + pr.h * 0.5f};
     const keel::f64 dx = keel::as<keel::f64>(pt.x - center.x);
@@ -116,8 +129,8 @@ void PolarRenderer::DrawPolarAxes(
     Color active_accent
 ) {
     const Rect pr = box.plotRect;
-    const keel::f32 rad_px = 0.5f * keel::min(pr.w, pr.h) - 18.0f;
-    if (rad_px <= 8.0f) return;
+    const keel::f32 rad_px = computePolarRadiusPx(box);
+    if (rad_px <= 4.0f) return;
 
     const Vec2 center{pr.x + pr.w * 0.5f, pr.y + pr.h * 0.5f};
     const bool dark = IsDarkFigureSurface(fig_bg);
@@ -126,7 +139,7 @@ void PolarRenderer::DrawPolarAxes(
     const Color grid_minor_col = ResolveFigureSubtleStroke(disc_bg, ResolveGridMinorAlphaByte(ax.gridAlpha, dark));
     const Color rim_col = dark ? Color(185u, 194u, 208u, 235u) : Color(38u, 38u, 38u, 235u);
     const Color txt_col = ResolveFigureInk(fig_bg);
-    const keel::f32 fs = keel::clamp(ax.fontSize, 8.5f, 14.0f);
+    const keel::f32 fs = box.tickFontSize;
 
     // 1. Disc backdrop
     if (ax.visible) {
@@ -323,44 +336,64 @@ void PolarRenderer::DrawPolarAxes(
             drawCirclePoly(canvas, center, rad_px + 2.0f, Color(0u, 0u, 0u, 0u), active_accent.WithAlpha(150u), 1.2f);
         }
 
-        for (keel::usize i = 0u; i < pticks.thetaDeg.size(); ++i) {
-            const keel::f64 deg = pticks.thetaDeg[i];
-            const Vec2 lp = polarToScreen(ax, keel::deg_to_rad(deg), ax.yReverse ? state.rLo : state.rHi, state.rLo, state.rHi, center, rad_px + 13.0f);
-            const keel::StringRef lbl = (i < pticks.thetaLabels.size())
-                ? pticks.thetaLabels[i]
-                : keel::StringRef{};
-            if (!lbl.empty()) {
-                const keel::f32 tfs = fs * 0.92f;
-                const keel::f32 tbw = keel::max(48.0f, canvas.MeasureText(lbl, tfs).x + 6.0f);
-                const keel::f32 tbh = keel::max(16.0f, tfs * 1.35f);
-                canvas.DrawTextBox(lbl, Rect(lp.x - tbw * 0.5f, lp.y - tbh * 0.5f, tbw, tbh), tfs, txt_col, 0.5f, 0.5f);
+        if (box.showTickLabels) {
+            for (keel::usize i = 0u; i < pticks.thetaDeg.size(); ++i) {
+                const keel::f64 deg = pticks.thetaDeg[i];
+                const Vec2 lp = polarToScreen(ax, keel::deg_to_rad(deg), ax.yReverse ? state.rLo : state.rHi, state.rLo, state.rHi, center, rad_px + 12.0f);
+                const keel::StringRef lbl = (i < pticks.thetaLabels.size())
+                    ? pticks.thetaLabels[i]
+                    : keel::StringRef{};
+                if (!lbl.empty()) {
+                    const keel::f32 tfs = fs * 0.90f;
+                    const keel::f32 tw = canvas.MeasureText(lbl, tfs).x;
+                    const keel::f32 tbh = keel::max(12.0f, tfs * 1.25f);
+                    canvas.DrawTextBox(lbl, Rect(lp.x - tw * 0.5f - 1.0f, lp.y - tbh * 0.5f, tw + 2.0f, tbh), tfs, txt_col, 0.5f, 0.5f);
+                }
             }
-        }
 
-        const keel::f64 r_lbl_rad = keel::deg_to_rad(ax.rAxisDeg);
-        for (keel::usize i = 0u; i < pticks.rValues.size() && i < pticks.rLabels.size(); ++i) {
-            const keel::f64 rv = pticks.rValues[i];
-            if (!ax.yReverse && rv <= state.rLo + r_span * 0.04) continue;
-            const Vec2 rp = polarToScreen(ax, r_lbl_rad, rv, state.rLo, state.rHi, center, rad_px);
-            const keel::StringRef rlbl = pticks.rLabels[i];
-            const keel::f32 rfs = fs * 0.86f;
-            const keel::f32 rbw = keel::max(54.0f, canvas.MeasureText(rlbl, rfs).x + 6.0f);
-            const keel::f32 rbh = keel::max(16.0f, rfs * 1.35f);
-            canvas.DrawTextBox(rlbl, Rect(rp.x + 3.0f, rp.y - rbh * 0.5f, rbw, rbh), rfs, txt_col, 0.0f, 0.5f);
+            const keel::f64 r_lbl_rad = keel::deg_to_rad(ax.rAxisDeg);
+            for (keel::usize i = 0u; i < pticks.rValues.size() && i < pticks.rLabels.size(); ++i) {
+                const keel::f64 rv = pticks.rValues[i];
+                if (!ax.yReverse && rv <= state.rLo + r_span * 0.04) continue;
+                const Vec2 rp = polarToScreen(ax, r_lbl_rad, rv, state.rLo, state.rHi, center, rad_px);
+                const keel::StringRef rlbl = pticks.rLabels[i];
+                const keel::f32 rfs = fs * 0.85f;
+                const keel::f32 rtw = canvas.MeasureText(rlbl, rfs).x;
+                const keel::f32 rbh = keel::max(12.0f, rfs * 1.25f);
+                canvas.DrawTextBox(rlbl, Rect(rp.x + 3.0f, rp.y - rbh * 0.5f, rtw + 2.0f, rbh), rfs, txt_col, 0.0f, 0.5f);
+            }
         }
     }
 
     // 5. Polar Title
-    if (ax.titleVisible && !ax.title.empty()) {
-        canvas.DrawTextBoxStyled(
-            ax.title,
-            Rect(pr.x - 40.0f, pr.y - 26.0f, pr.w + 80.0f, 20.0f),
-            fs * 1.12f,
-            txt_col,
-            FontStyle::Bold,
-            0.5f,
-            0.5f
-        );
+    if (box.showTitle && ax.titleVisible && !ax.title.empty()) {
+        const bool has_cell = (box.cellBoundRect.w > 8.0f && box.cellBoundRect.h > 8.0f);
+        const keel::f32 max_w = (box.maxTitleWidth > 4.0f) ? box.maxTitleWidth : keel::max(pr.w, box.outerRect.w);
+        const keel::f32 tfs = box.titleFontSize;
+        auto trunc = TextUtil::TruncateWithEllipsis(ax.title, max_w, tfs, &canvas);
+        if (!trunc.empty()) {
+            keel::f32 tw = canvas.MeasureTextStyled(trunc.as_ref(), tfs, FontStyle::Bold).x;
+            if (tw > max_w && max_w > 12.0f) {
+                trunc = TextUtil::TruncateWithEllipsis(ax.title, max_w * (max_w / tw) * 0.98f, tfs, &canvas);
+                tw = canvas.MeasureTextStyled(trunc.as_ref(), tfs, FontStyle::Bold).x;
+            }
+            const keel::f32 th = tfs * 1.25f;
+            keel::f32 tx = pr.Center().x - tw * 0.5f;
+            keel::f32 ty = pr.y - th - 3.0f;
+            if (has_cell) {
+                tx = keel::clamp(tx, box.cellBoundRect.x + 3.0f, keel::max(box.cellBoundRect.x + 3.0f, box.cellBoundRect.Right() - 3.0f - tw));
+                ty = keel::max(box.cellBoundRect.y + 1.0f, ty);
+            }
+            canvas.DrawTextBoxStyled(
+                trunc.as_ref(),
+                Rect(tx, ty, tw + 2.0f, th),
+                tfs,
+                txt_col,
+                FontStyle::Bold,
+                0.0f,
+                0.5f
+            );
+        }
     }
 }
 
