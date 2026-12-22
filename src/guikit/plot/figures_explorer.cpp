@@ -571,7 +571,6 @@ void FiguresExplorer::Render(
         keel::Array<AddressBarSegment> segs;
         segs.push_back(AddressBarSegment{
             .text = opts.rootLabel,
-            .icon = Icon::LineChart(),
             .openChildrenOnClick = false
         });
         if (!m_overviewActive && curFigNumber > 0) {
