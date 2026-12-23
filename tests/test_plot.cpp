@@ -6,6 +6,7 @@
 #include "guikit/plot/marker_painter.hpp"
 #include "guikit/plot/matrix_contour_renderer.hpp"
 #include "guikit/plot/polar_renderer.hpp"
+#include "guikit/plot/statistical_renderer.hpp"
 #include "guikit/plot/surface_3d_renderer.hpp"
 #include "guikit/style/style_painter.hpp"
 #include "guikit/surfaces/accordion.hpp"
@@ -324,10 +325,13 @@ void TestViewportResizeLodNotification() {
     ui.EndFrame(canvas);
     Check(host.notifyCount == 0u, "FigureCanvas skips LOD refresh when viewport is unchanged");
 
-    // Frame 3 resized to 1120x820 (> 180px wider, > 140px taller) -> triggers notification
+    // Frame 3 resized to 1120x820 (> 180px wider, > 140px taller) -> defers during active resize, emits on settle
+    ui.SetCurrentTime(0.10);
     ui.BeginFrame({1120.0f, 820.0f});
     keel::discard(fc.Render(ui, scene, opts));
     ui.EndFrame(canvas);
+    Check(host.notifyCount == 0u, "FigureCanvas defers NotifyViewportOverrides while viewport resize is active");
+    ui.SetCurrentTime(0.25);
     ui.BeginFrame({1120.0f, 820.0f});
     keel::discard(fc.Render(ui, scene, opts));
     ui.EndFrame(canvas);
@@ -8010,6 +8014,576 @@ int main(int argc, char** argv) { // keel-lint: ignore
                 Check(edgeNotifies >= 2u,
                       "Manual-xlim narrow-buffer pan emits host viewport LOD notifications across buffer edges");
             }
+        }
+    }
+
+    // Live-resize scaled GPU layers, FiguresGallery viewport culling, and dense 2D Scatter GPU layer
+    {
+        using namespace guikit;
+        using namespace guikit::plot;
+
+        struct ResizeGpuSpyCanvas final : guikit::NullCanvas, guikit::IRetainedLayerCanvas {
+            struct Rec {
+                keel::u64 key = 0u;
+                keel::u64 hash = 0u;
+                Vec2 size{};
+                bool had3D = false;
+            };
+            bool allowRetained = true;
+            keel::u32 bakeCount = 0u;
+            keel::u32 drawCachedCount = 0u;
+            keel::u32 drawScaledCount = 0u;
+            keel::u32 drawScene3DCount = 0u;
+            keel::u32 drawPathCount = 0u;
+            keel::u32 drawRoundRectCount = 0u;
+            bool bakingSaw3D = false;
+            Rect last3DScaledDest{};
+            Vec2 last3DBakedSize{};
+            bool saw3DScaled = false;
+            keel::Array<Rec> layers{};
+
+            void ResetCounts() noexcept {
+                bakeCount = 0u;
+                drawCachedCount = 0u;
+                drawScaledCount = 0u;
+                drawScene3DCount = 0u;
+                drawPathCount = 0u;
+                drawRoundRectCount = 0u;
+                saw3DScaled = false;
+            }
+            guikit::IRetainedLayerCanvas* QueryRetainedLayerCanvas() noexcept override {
+                return allowRetained ? this : nullptr;
+            }
+            const guikit::IRetainedLayerCanvas* QueryRetainedLayerCanvas() const noexcept override {
+                return allowRetained ? this : nullptr;
+            }
+            void DrawPath(const guikit::VectorPath&, const guikit::PathPaint&) override { ++drawPathCount; }
+            void DrawRoundRect(Rect, keel::f32, Color, Color, keel::f32) override { ++drawRoundRectCount; }
+            void DrawScene3D(const guikit::Scene3DPassDesc&) override {
+                ++drawScene3DCount;
+                bakingSaw3D = true;
+            }
+            bool IsCachedLayerValid(keel::u64 k, keel::u64 h, Vec2 sz, keel::f32) const noexcept override {
+                for (const auto& r : layers) {
+                    if (r.key == k && r.hash == h &&
+                        keel::abs(r.size.x - sz.x) < 0.5f &&
+                        keel::abs(r.size.y - sz.y) < 0.5f) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+            bool IsCachedLayerValidScaled(keel::u64 k, keel::u64 h, keel::u32* outW, keel::u32* outH) const noexcept override {
+                for (const auto& r : layers) {
+                    if (r.key == k && r.hash == h && r.size.x > 0.5f && r.size.y > 0.5f) {
+                        if (outW) *outW = keel::as<keel::u32>(keel::max(1, keel::round_i32(r.size.x)));
+                        if (outH) *outH = keel::as<keel::u32>(keel::max(1, keel::round_i32(r.size.y)));
+                        return true;
+                    }
+                }
+                return false;
+            }
+            bool DrawCachedLayer(keel::u64 k, keel::u64 h, Rect dest) override {
+                if (!IsCachedLayerValid(k, h, Vec2{dest.w, dest.h}, 1.0f)) return false;
+                ++drawCachedCount;
+                return true;
+            }
+            bool DrawCachedLayerScaled(keel::u64 k, keel::u64 h, Rect dest, keel::f32 maxScaleRatio) override {
+                for (const auto& r : layers) {
+                    if (r.key == k && r.hash == h && r.size.x > 0.5f && r.size.y > 0.5f) {
+                        if (maxScaleRatio > 1.0f) {
+                            const keel::f32 rx = dest.w / r.size.x;
+                            const keel::f32 ry = dest.h / r.size.y;
+                            const keel::f32 invMax = 1.0f / maxScaleRatio;
+                            if (rx > maxScaleRatio || rx < invMax || ry > maxScaleRatio || ry < invMax) return false;
+                        }
+                        ++drawScaledCount;
+                        if (r.had3D) {
+                            saw3DScaled = true;
+                            last3DScaledDest = dest;
+                            last3DBakedSize = r.size;
+                        }
+                        return true;
+                    }
+                }
+                return false;
+            }
+            bool BakeCachedLayer(keel::u64 k, keel::u64 h, Vec2 sz, const guikit::DrawList& dl) override {
+                ++bakeCount;
+                bakingSaw3D = false;
+                dl.Replay(*this);
+                for (auto& r : layers) {
+                    if (r.key == k) {
+                        r.hash = h;
+                        r.size = sz;
+                        r.had3D = bakingSaw3D;
+                        return true;
+                    }
+                }
+                layers.push_back(Rec{k, h, sz, bakingSaw3D});
+                return true;
+            }
+            void InvalidateCachedLayer(keel::u64 k) noexcept override {
+                for (keel::usize i = 0u; i < layers.size(); ++i) {
+                    if (layers[i].key == k) { layers[i] = layers.back(); layers.pop_back(); return; }
+                }
+            }
+        };
+
+        // 1. Dense 2D Scatter (n = 1500) retained GPU layer, 1-ULP pan reuse, and CPU fallback
+        {
+            const keel::usize sn = 1500u;
+            keel::Array<keel::f64> sx, sy, sc;
+            sx.resize(sn, 0.0);
+            sy.resize(sn, 0.0);
+            sc.resize(sn, 0.0);
+            for (keel::usize i = 0u; i < sn; ++i) {
+                const keel::f64 t = keel::as<keel::f64>(i) * 0.05;
+                sx[i] = t * keel::cos(t);
+                sy[i] = t * keel::sin(t);
+                sc[i] = t;
+            }
+            SeriesSceneView ss{};
+            ss.nodeId = 501;
+            ss.kind = ChartKind::Scatter;
+            ss.visible = true;
+            ss.marker = "o";
+            ss.markerSize = 6.0f;
+            ss.faceAlpha = 0.9f;
+            ss.x = sx.as_ref();
+            ss.y = sy.as_ref();
+            ss.cdata = sc.as_ref();
+            ss.cdataCols = 1u;
+            AxesSceneView sAx{};
+            sAx.nodeId = 500;
+            sAx.cLo = 0.0; sAx.cHi = 80.0;
+            sAx.series = keel::ArrayRef<SeriesSceneView>(&ss, 1u);
+            ResolvedAxesBox sBox{};
+            sBox.axesNodeId = 500;
+            sBox.plotRect = Rect(20.0f, 20.0f, 400.0f, 300.0f);
+            AxesInteractiveState sst{};
+            sst.axesNodeId = 500;
+            sst.xLo = -50.0; sst.xHi = 50.0;
+            sst.yLo = -50.0; sst.yHi = 50.0;
+
+            PlotSurfaceCache sCache{};
+            ResizeGpuSpyCanvas sGpu;
+            MatrixContourRenderer::DrawScatterAndQuiverSeries(sGpu, sAx, sst, sBox, &sCache, 1u);
+            sst.xLo = -45.0; sst.xHi = 55.0 + 1e-13;
+            MatrixContourRenderer::DrawScatterAndQuiverSeries(sGpu, sAx, sst, sBox, &sCache, 1u);
+            Check(sGpu.bakeCount == 1u && sGpu.drawCachedCount == 2u,
+                  "Dense 2D Scatter bakes retained GPU layer once and reuses across pan with ULP jitter");
+
+            ResizeGpuSpyCanvas sCpu;
+            sCpu.allowRetained = false;
+            MatrixContourRenderer::DrawScatterAndQuiverSeries(sCpu, sAx, sst, sBox, &sCache, 1u);
+            Check(sCpu.bakeCount == 0u && sCpu.drawCachedCount == 0u && (sCpu.drawPathCount + sCpu.drawRoundRectCount) >= 100u,
+                  "Dense 2D Scatter falls back cleanly to direct CPU marker drawing without retained GPU layer");
+        }
+
+        // 2. FiguresGallery scroll-viewport culling & live-resize scaled blit + 90 ms settle re-bake
+        {
+            InMemoryFigureHost gHost;
+            keel::f64 gv[4] = {0.0, 1.0, 2.0, 3.0};
+            keel::f64 gz[16] = {0,1,0,1, 1,2,1,0, 0,1,2,1, 1,0,1,0};
+            for (keel::i32 k = 0; k < 6; ++k) {
+                auto& f = gHost.AddFigure(keel::format("Gal3D_{}", k).as_ref());
+                auto& ax = f.AddAxes("S");
+                ax.is3D = true; ax.has3DContent = true;
+                auto& sf = ax.AddSurface(keel::ArrayRef<keel::f64>(gv, 4u), keel::ArrayRef<keel::f64>(gv, 4u), keel::ArrayRef<keel::f64>(gz, 16u), 4u, 4u);
+                sf.is3D = true;
+            }
+            FiguresGallery gal(1u);
+            FiguresGalleryOptions gOpts;
+            gOpts.compactLayout = true;
+            gOpts.showStatusBar = false;
+            ResizeGpuSpyCanvas gSpy;
+            Context gUi;
+            auto drawGal = [&](keel::f32 w, keel::f64 t) {
+                gUi.SetCurrentTime(t);
+                gUi.InvalidateAll();
+                gUi.BeginFrame({w, 360.0f}, 1.0f);
+                gal.Render(gUi, gHost, gOpts);
+                gUi.EndFrame(gSpy);
+            };
+            drawGal(320.0f, 0.00);
+            drawGal(320.0f, 0.02);
+            const keel::u32 initialBakes = gSpy.bakeCount;
+            const keel::u32 initial3D = gSpy.drawScene3DCount;
+            Check(initialBakes > 0u && initialBakes < 6u,
+                  "FiguresGallery viewport-culls offscreen 3D cards outside ScrollArea");
+
+            gSpy.ResetCounts();
+            drawGal(328.0f, 0.10);
+            drawGal(336.0f, 0.11);
+            drawGal(344.0f, 0.12);
+            drawGal(352.0f, 0.14);
+            Check(gSpy.drawScaledCount > 0u && gSpy.drawScene3DCount == 0u,
+                  "FiguresGallery live resize blits scaled GPU layers with zero 3D re-renders");
+
+            gSpy.ResetCounts();
+            drawGal(352.0f, 0.30);
+            Check(gSpy.bakeCount >= initialBakes && gSpy.drawCachedCount >= initialBakes && initial3D > 0u,
+                  "FiguresGallery settles to crisp 1:1 GPU layer re-bake after resize pause");
+        }
+
+        // 3. FigureCanvas live resize: scaled 2D data layer, isotropic 3D layer, and 90 ms settle re-bake
+        {
+            FigureDocument fdoc;
+            auto& ax2d = fdoc.AddSubplot(1, 2, 1, "Sig2D");
+            keel::Array<keel::f64> lx, ly;
+            lx.resize(2000u, 0.0);
+            ly.resize(2000u, 0.0);
+            for (keel::usize i = 0u; i < 2000u; ++i) {
+                lx[i] = keel::as<keel::f64>(i) * 0.005;
+                ly[i] = keel::sin(lx[i] * 8.0);
+            }
+            ax2d.AddLine("sig", lx.as_ref(), ly.as_ref());
+
+            auto& ax3d = fdoc.AddSubplot(1, 2, 2, "Surf3D");
+            ax3d.is3D = true; ax3d.has3DContent = true;
+            keel::Array<keel::f64> gv, gz;
+            gv.resize(20u, 0.0);
+            gz.resize(400u, 0.0);
+            for (keel::usize i = 0u; i < 20u; ++i) gv[i] = keel::as<keel::f64>(i) * 0.25;
+            for (keel::usize r = 0u; r < 20u; ++r) {
+                for (keel::usize c = 0u; c < 20u; ++c) {
+                    gz[r * 20u + c] = keel::sin(gv[c]) * keel::cos(gv[r]);
+                }
+            }
+            auto& sf = ax3d.AddSurface(gv.as_ref(), gv.as_ref(), gz.as_ref(), 20u, 20u);
+            sf.is3D = true;
+
+            keel::Arena vArena(256u * 1024u);
+            const FigureSceneView rawScene = fdoc.BuildView(vArena);
+            FigureCanvas fc;
+            FigureCanvasOptions fcOpts;
+            fcOpts.showToolbar = false;
+            ResizeGpuSpyCanvas fcSpy;
+            Context fcUi;
+            auto drawFc = [&](keel::f32 w, keel::f32 h, keel::f64 t) {
+                fcUi.SetCurrentTime(t);
+                fcUi.InvalidateAll();
+                fcUi.BeginFrame({w, h}, 1.0f);
+                keel::discard(fc.Render(fcUi, rawScene, fcOpts));
+                fcUi.EndFrame(fcSpy);
+            };
+            drawFc(800.0f, 500.0f, 0.00);
+            const keel::u32 bakes1 = fcSpy.bakeCount;
+            Check(bakes1 >= 2u && fcSpy.drawScene3DCount == 1u,
+                  "FigureCanvas bakes initial 1:1 layers for 2D signal and 3D surface subplots");
+
+            fcSpy.ResetCounts();
+            drawFc(840.0f, 500.0f, 0.02);
+            drawFc(880.0f, 500.0f, 0.04);
+            drawFc(920.0f, 500.0f, 0.06);
+            const bool isoPreserved = fcSpy.saw3DScaled &&
+                (fcSpy.last3DScaledDest.h > 1.0f) && (fcSpy.last3DBakedSize.y > 1.0f) &&
+                (keel::abs((fcSpy.last3DScaledDest.w / fcSpy.last3DScaledDest.h) -
+                           (fcSpy.last3DBakedSize.x / fcSpy.last3DBakedSize.y)) < 0.02f);
+            Check(fcSpy.drawScaledCount >= 2u && fcSpy.drawScene3DCount == 0u && isoPreserved,
+                  "FigureCanvas live horizontal resize scales 2D data layer and preserves isotropic 3D aspect with zero 3D rebuilds");
+
+            fcSpy.ResetCounts();
+            drawFc(920.0f, 500.0f, 0.20);
+            Check(fcSpy.bakeCount >= 2u && fcSpy.drawScene3DCount == 1u,
+                  "FigureCanvas automatically re-bakes crisp 1:1 layers after resize settle delay");
+        }
+
+        // 4. FiguresGallery first-frame embedded splitter drag + >1.75x coarse-LOD settle re-bake
+        {
+            InMemoryFigureHost gHost;
+            keel::f64 gv[4] = {0.0, 1.0, 2.0, 3.0};
+            keel::f64 gz[16] = {0,1,0,1, 1,2,1,0, 0,1,2,1, 1,0,1,0};
+            auto& f = gHost.AddFigure("Split3D");
+            auto& ax = f.AddAxes("S");
+            ax.is3D = true; ax.has3DContent = true;
+            auto& sf = ax.AddSurface(keel::ArrayRef<keel::f64>(gv, 4u), keel::ArrayRef<keel::f64>(gv, 4u), keel::ArrayRef<keel::f64>(gz, 16u), 4u, 4u);
+            sf.is3D = true;
+
+            FiguresGallery gal(1u);
+            FiguresGalleryOptions gOpts;
+            gOpts.compactLayout = true;
+            gOpts.showStatusBar = false;
+            ResizeGpuSpyCanvas gSpy;
+            Context gUi;
+            auto drawEmbedded = [&](keel::f32 panelW, keel::f64 t) {
+                gUi.SetCurrentTime(t);
+                gUi.InvalidateAll();
+                gUi.BeginFrame({800.0f, 500.0f}, 1.0f);
+                if (auto wrap = Box(gUi, {.padding = Padding::All(0.0f), .width = panelW, .height = 400.0f})) {
+                    gal.Render(gUi, gHost, gOpts);
+                }
+                gUi.EndFrame(gSpy);
+            };
+            drawEmbedded(260.0f, 0.00);
+            drawEmbedded(260.0f, 0.02);
+            drawEmbedded(260.0f, 0.04);
+            Check(gSpy.bakeCount >= 1u && gSpy.drawScene3DCount >= 1u,
+                  "FiguresGallery embedded initial render bakes 3D card layer");
+
+            // First frame of internal splitter drag (OS viewport stays fixed at 800x500!)
+            gSpy.ResetCounts();
+            drawEmbedded(280.0f, 0.10);
+            Check(gSpy.drawScaledCount >= 1u && gSpy.bakeCount == 0u && gSpy.drawScene3DCount == 0u && gUi.NeedsRepaint(),
+                  "FiguresGallery detects embedded splitter drag on very first frame with zero re-bake and schedules settle repaint");
+
+            // Stretch > 1.75x (280 -> 560) during active resize: bakes intermediate FBO at frozen width bucket
+            gSpy.ResetCounts();
+            drawEmbedded(560.0f, 0.12);
+            const keel::u32 midBakes = gSpy.bakeCount;
+            Check(midBakes >= 1u,
+                  "FiguresGallery bakes intermediate layer when stretched beyond 1.75x during active resize");
+
+            // Settle > 90 ms later at same 560px width: updated finalizedWidthBucket forces crisp 1:1 re-bake
+            gSpy.ResetCounts();
+            drawEmbedded(560.0f, 0.30);
+            Check(gSpy.bakeCount >= 1u && gSpy.drawScene3DCount >= 1u,
+                  "FiguresGallery re-bakes crisp 1:1 layer on settle after >1.75x resize updates finalizedWidthBucket");
+        }
+
+        // 5. Dense 2D Patch & StatisticalRenderer (Histogram2 + Histogram) retained GPU layer, scaled resize, CPU fallback
+        {
+            // 5a. Dense 2D Patch (200 quad faces)
+            const keel::usize nf = 200u;
+            keel::Array<keel::f64> px, py, pc;
+            px.reserve(nf * 4u);
+            py.reserve(nf * 4u);
+            pc.reserve(nf);
+            for (keel::usize f = 0u; f < nf; ++f) {
+                const keel::f64 x0 = keel::as<keel::f64>(f % 20u);
+                const keel::f64 y0 = keel::as<keel::f64>(f / 20u);
+                px.push_back(x0); px.push_back(x0 + 1.0); px.push_back(x0 + 1.0); px.push_back(x0);
+                py.push_back(y0); py.push_back(y0);       py.push_back(y0 + 1.0); py.push_back(y0 + 1.0);
+                pc.push_back(keel::as<keel::f64>(f));
+            }
+            SeriesSceneView ps{};
+            ps.nodeId = 601;
+            ps.kind = ChartKind::Patch;
+            ps.visible = true;
+            ps.gridRows = 4u;
+            ps.gridCols = nf;
+            ps.faceMode = ColorMode::Flat;
+            ps.faceAlpha = 0.9f;
+            ps.x = px.as_ref();
+            ps.y = py.as_ref();
+            ps.cdata = pc.as_ref();
+            AxesSceneView pAx{};
+            pAx.nodeId = 600;
+            pAx.cLo = 0.0; pAx.cHi = 200.0;
+            pAx.series = keel::ArrayRef<SeriesSceneView>(&ps, 1u);
+            ResolvedAxesBox pBox{};
+            pBox.axesNodeId = 600;
+            pBox.plotRect = Rect(10.0f, 10.0f, 400.0f, 300.0f);
+            AxesInteractiveState pst{};
+            pst.axesNodeId = 600;
+            pst.xLo = 0.0; pst.xHi = 20.0;
+            pst.yLo = 0.0; pst.yHi = 10.0;
+
+            PlotSurfaceCache pCache{};
+            ResizeGpuSpyCanvas pGpu;
+            MatrixContourRenderer::DrawMatrixAndContourSeries(pGpu, pAx, pst, pBox, Color(255u, 255u, 255u, 255u), &pCache, 1u);
+            pGpu.ResetCounts();
+            pst.xLo = 0.5; pst.xHi = 20.5;
+            MatrixContourRenderer::DrawMatrixAndContourSeries(pGpu, pAx, pst, pBox, Color(255u, 255u, 255u, 255u), &pCache, 1u);
+            Check(pGpu.bakeCount == 0u && pGpu.drawCachedCount == 1u && pGpu.drawPathCount == 0u,
+                  "Dense 2D Patch reuses retained GPU layer across pan with zero CPU DrawPath calls");
+
+            pGpu.ResetCounts();
+            pCache.allowScaledLayerReuse = true;
+            pBox.plotRect = Rect(10.0f, 10.0f, 440.0f, 330.0f);
+            MatrixContourRenderer::DrawMatrixAndContourSeries(pGpu, pAx, pst, pBox, Color(255u, 255u, 255u, 255u), &pCache, 1u);
+            pCache.allowScaledLayerReuse = false;
+            Check(pGpu.bakeCount == 0u && pGpu.drawScaledCount == 1u,
+                  "Dense 2D Patch reuses scaled GPU layer during live resize");
+
+            ResizeGpuSpyCanvas pCpu;
+            pCpu.allowRetained = false;
+            MatrixContourRenderer::DrawMatrixAndContourSeries(pCpu, pAx, pst, pBox, Color(255u, 255u, 255u, 255u), &pCache, 1u);
+            Check(pCpu.bakeCount == 0u && pCpu.drawPathCount >= 100u,
+                  "Dense 2D Patch falls back cleanly to CPU DrawPath without retained GPU layer");
+
+            // 5b. StatisticalRenderer: Histogram2 (20x20 = 400 cells) + Histogram (128 bins)
+            const keel::usize nbx = 20u, nby = 20u, nbins = 128u;
+            keel::Array<keel::f64> xe, ye, hz, h1e, h1y;
+            for (keel::usize i = 0u; i <= nbx; ++i) xe.push_back(keel::as<keel::f64>(i));
+            for (keel::usize i = 0u; i <= nby; ++i) ye.push_back(keel::as<keel::f64>(i));
+            for (keel::usize i = 0u; i < nbx * nby; ++i) hz.push_back(keel::as<keel::f64>(i + 1u));
+            for (keel::usize i = 0u; i <= nbins; ++i) h1e.push_back(keel::as<keel::f64>(i));
+            for (keel::usize i = 0u; i < nbins; ++i) h1y.push_back(keel::as<keel::f64>(i + 1u));
+
+            SeriesSceneView h2s{};
+            h2s.nodeId = 611;
+            h2s.kind = ChartKind::Histogram2;
+            h2s.visible = true;
+            h2s.gridRows = nbx;
+            h2s.gridCols = nby;
+            h2s.aux1 = xe.as_ref();
+            h2s.aux2 = ye.as_ref();
+            h2s.z = hz.as_ref();
+
+            SeriesSceneView h1s{};
+            h1s.nodeId = 612;
+            h1s.kind = ChartKind::Histogram;
+            h1s.visible = true;
+            h1s.aux1 = h1e.as_ref();
+            h1s.y = h1y.as_ref();
+
+            SeriesSceneView statArr[2] = {h2s, h1s};
+            AxesSceneView stAx{};
+            stAx.nodeId = 610;
+            stAx.cLo = 0.0; stAx.cHi = 400.0;
+            stAx.series = keel::ArrayRef<SeriesSceneView>(statArr, 2u);
+            ResolvedAxesBox stBox{};
+            stBox.axesNodeId = 610;
+            stBox.plotRect = Rect(10.0f, 10.0f, 400.0f, 300.0f);
+            AxesInteractiveState stState{};
+            stState.axesNodeId = 610;
+            stState.xLo = 0.0; stState.xHi = 128.0;
+            stState.yLo = 0.0; stState.yHi = 128.0;
+
+            PlotSurfaceCache stCache{};
+            ResizeGpuSpyCanvas stGpu;
+            StatisticalRenderer::DrawStatisticalSeries(stGpu, stAx, stState, stBox, Color(255u, 255u, 255u, 255u), &stCache, 1u);
+            Check(stGpu.bakeCount == 2u && stGpu.drawCachedCount == 2u,
+                  "StatisticalRenderer bakes retained GPU layers for dense Histogram2 and Histogram");
+
+            stGpu.ResetCounts();
+            stCache.allowScaledLayerReuse = true;
+            stBox.plotRect = Rect(10.0f, 10.0f, 450.0f, 330.0f);
+            StatisticalRenderer::DrawStatisticalSeries(stGpu, stAx, stState, stBox, Color(255u, 255u, 255u, 255u), &stCache, 1u);
+            stCache.allowScaledLayerReuse = false;
+            Check(stGpu.bakeCount == 0u && stGpu.drawScaledCount == 2u,
+                  "StatisticalRenderer reuses scaled GPU layers for Histogram2 and Histogram during live resize");
+
+            ResizeGpuSpyCanvas stCpu;
+            stCpu.allowRetained = false;
+            StatisticalRenderer::DrawStatisticalSeries(stCpu, stAx, stState, stBox, Color(255u, 255u, 255u, 255u), &stCache, 1u);
+            Check(stCpu.bakeCount == 0u && stCpu.drawRoundRectCount >= 200u,
+                  "StatisticalRenderer falls back cleanly to CPU DrawRoundRect without retained GPU layer");
+        }
+
+        // 6. Sub-windowed (>4096 px deep zoom) 1D signal and 2D scatter scaled live-resize reuse
+        {
+            const keel::usize n = 2000u;
+            keel::Array<keel::f64> dx, dy, dc;
+            dx.reserve(n); dy.reserve(n); dc.reserve(n);
+            for (keel::usize i = 0u; i < n; ++i) {
+                const keel::f64 xv = keel::as<keel::f64>(i) * (10.0 / keel::as<keel::f64>(n - 1u));
+                dx.push_back(xv);
+                dy.push_back(keel::sin(xv * 6.0));
+                dc.push_back(xv);
+            }
+            // Full span = 10.0, viewport = [0.0, 0.5] (1/20th), plotRect.w = 600 => full span 12,000 px > 4092 px => subWindowed!
+            SeriesSceneView ln{};
+            ln.nodeId = 701;
+            ln.kind = ChartKind::Line;
+            ln.visible = true;
+            ln.x = dx.as_ref();
+            ln.y = dy.as_ref();
+            AxesSceneView lAx{};
+            lAx.nodeId = 700;
+            lAx.series = keel::ArrayRef<SeriesSceneView>(&ln, 1u);
+            ResolvedAxesBox lBox{};
+            lBox.axesNodeId = 700;
+            lBox.plotRect = Rect(10.0f, 10.0f, 600.0f, 300.0f);
+            AxesInteractiveState lst{};
+            lst.axesNodeId = 700;
+            lst.xLo = 0.0; lst.xHi = 0.5;
+            lst.yLo = -1.5; lst.yHi = 1.5;
+
+            PlotSurfaceCache lCache{};
+            ResizeGpuSpyCanvas lGpu;
+            Cartesian2DRenderer::DrawSignalSeries(lGpu, lAx, lst, lBox, Color(255u, 255u, 255u, 255u), &lCache, 1u);
+            lGpu.ResetCounts();
+            lCache.allowScaledLayerReuse = true;
+            lBox.plotRect = Rect(10.0f, 10.0f, 660.0f, 300.0f);
+            Cartesian2DRenderer::DrawSignalSeries(lGpu, lAx, lst, lBox, Color(255u, 255u, 255u, 255u), &lCache, 1u);
+            lBox.plotRect = Rect(10.0f, 10.0f, 720.0f, 300.0f);
+            Cartesian2DRenderer::DrawSignalSeries(lGpu, lAx, lst, lBox, Color(255u, 255u, 255u, 255u), &lCache, 1u);
+            lCache.allowScaledLayerReuse = false;
+            Check(lGpu.bakeCount == 0u && lGpu.drawScaledCount == 2u,
+                  "Sub-windowed deep-zoom 1D signal reuses scaled GPU layer during live resize with zero re-bakes");
+
+            SeriesSceneView sc{};
+            sc.nodeId = 711;
+            sc.kind = ChartKind::Scatter;
+            sc.visible = true;
+            sc.marker = "o";
+            sc.markerSize = 5.0f;
+            sc.faceAlpha = 0.9f;
+            sc.x = dx.as_ref();
+            sc.y = dy.as_ref();
+            sc.cdata = dc.as_ref();
+            sc.cdataCols = 1u;
+            AxesSceneView scAx{};
+            scAx.nodeId = 710;
+            scAx.cLo = 0.0; scAx.cHi = 10.0;
+            scAx.series = keel::ArrayRef<SeriesSceneView>(&sc, 1u);
+            ResolvedAxesBox scBox{};
+            scBox.axesNodeId = 710;
+            scBox.plotRect = Rect(10.0f, 10.0f, 600.0f, 300.0f);
+            AxesInteractiveState scst{};
+            scst.axesNodeId = 710;
+            scst.xLo = 0.0; scst.xHi = 0.5;
+            scst.yLo = -1.5; scst.yHi = 1.5;
+
+            PlotSurfaceCache scCache{};
+            ResizeGpuSpyCanvas scGpu;
+            MatrixContourRenderer::DrawScatterAndQuiverSeries(scGpu, scAx, scst, scBox, &scCache, 1u);
+            scGpu.ResetCounts();
+            scCache.allowScaledLayerReuse = true;
+            scBox.plotRect = Rect(10.0f, 10.0f, 660.0f, 300.0f);
+            MatrixContourRenderer::DrawScatterAndQuiverSeries(scGpu, scAx, scst, scBox, &scCache, 1u);
+            scBox.plotRect = Rect(10.0f, 10.0f, 720.0f, 300.0f);
+            MatrixContourRenderer::DrawScatterAndQuiverSeries(scGpu, scAx, scst, scBox, &scCache, 1u);
+            scCache.allowScaledLayerReuse = false;
+            Check(scGpu.bakeCount == 0u && scGpu.drawScaledCount == 2u,
+                  "Sub-windowed deep-zoom 2D Scatter reuses scaled GPU layer during live resize with zero re-bakes");
+        }
+
+        // 7. Overlapping/inset 3D axes isotropic live-resize in FigureCanvas
+        {
+            FigureDocument idoc;
+            auto& mainAx = idoc.AddAxes("Main2D");
+            mainAx.posIsOuterSlot = false;
+            mainAx.posLeft = 0.08; mainAx.posBottom = 0.10; mainAx.posWidth = 0.84; mainAx.posHeight = 0.80;
+            keel::f64 mx[2] = {0.0, 1.0};
+            keel::f64 my[2] = {0.0, 1.0};
+            mainAx.AddLine("m", keel::ArrayRef<keel::f64>(mx, 2u), keel::ArrayRef<keel::f64>(my, 2u));
+
+            auto& insetAx = idoc.AddAxes("Inset3D");
+            insetAx.posIsOuterSlot = false;
+            insetAx.posLeft = 0.52; insetAx.posBottom = 0.52; insetAx.posWidth = 0.36; insetAx.posHeight = 0.36;
+            insetAx.is3D = true; insetAx.has3DContent = true;
+            keel::f64 gv[4] = {0.0, 1.0, 2.0, 3.0};
+            keel::f64 gz[16] = {0,1,0,1, 1,2,1,0, 0,1,2,1, 1,0,1,0};
+            auto& sf = insetAx.AddSurface(keel::ArrayRef<keel::f64>(gv, 4u), keel::ArrayRef<keel::f64>(gv, 4u), keel::ArrayRef<keel::f64>(gz, 16u), 4u, 4u);
+            sf.is3D = true;
+
+            keel::Arena iArena(256u * 1024u);
+            const FigureSceneView iScene = idoc.BuildView(iArena);
+            FigureCanvas iFc;
+            FigureCanvasOptions iOpts;
+            iOpts.showToolbar = false;
+            ResizeGpuSpyCanvas iSpy;
+            Context iUi;
+            auto drawInset = [&](keel::f32 w, keel::f32 h, keel::f64 t) {
+                iUi.SetCurrentTime(t);
+                iUi.InvalidateAll();
+                iUi.BeginFrame({w, h}, 1.0f);
+                keel::discard(iFc.Render(iUi, iScene, iOpts));
+                iUi.EndFrame(iSpy);
+            };
+            drawInset(800.0f, 500.0f, 0.00);
+            iSpy.ResetCounts();
+            drawInset(840.0f, 500.0f, 0.02);
+            const keel::u32 seed3D = iSpy.drawScene3DCount;
+            iSpy.ResetCounts();
+            drawInset(880.0f, 500.0f, 0.04);
+            drawInset(920.0f, 500.0f, 0.06);
+            Check(seed3D == 1u && iSpy.drawScene3DCount == 0u && iSpy.saw3DScaled,
+                  "Overlapping 3D inset axes seeds layer once on resize start and reuses isotropically with zero rebuilds");
         }
     }
 

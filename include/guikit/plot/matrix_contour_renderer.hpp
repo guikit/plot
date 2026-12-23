@@ -24,7 +24,9 @@ public:
         ICanvas& canvas,
         const AxesSceneView& ax,
         const AxesInteractiveState& state,
-        const ResolvedAxesBox& box
+        const ResolvedAxesBox& box,
+        PlotSurfaceCache* surfaceCache = nullptr,
+        keel::u64 sceneGeneration = 0u
     );
 };
 

@@ -156,6 +156,26 @@ private:
     PlotBaseLayerCache m_baseCache{};
     PlotSurfaceCache m_surfaceCache{};
 
+    struct AxesBakedGeom {
+        keel::i32 axesNodeId = -1;
+        keel::u64 contentHash = 0u;
+        Vec2 tileSize{};
+        Rect localPlotRect{};
+    };
+    keel::Array<AxesBakedGeom> m_axesBakedGeoms{};
+    Rect m_prevObservedBounds{};
+    Vec2 m_prevUiViewport{};
+    keel::f32 m_prevOptFixedW = -1.0f;
+    keel::f32 m_prevOptFixedH = -1.0f;
+    keel::f64 m_lastResizeSec = -100.0;
+    keel::u64 m_lastResizeFrame = 0u;
+    keel::f64 m_frameTimeSec = 0.0;
+    keel::u64 m_frameIndex = 0u;
+    keel::u32 m_frozenFinalizeApproxW = 0u;
+    keel::u32 m_frameFinalizedBucket = 0u;
+    bool m_resizeActive = false;
+    bool m_pendingResizeViewportNotify = false;
+
     Id m_canvasId{Id::Null()};
     Rect m_lastCanvasBounds{};
     keel::u32 m_lastNotifiedViewportW = 0u;

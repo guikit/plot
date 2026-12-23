@@ -51,13 +51,11 @@ public:
 
     [[nodiscard]] keel::u32 DefaultColumns() const noexcept { return m_defaultColumns; }
     [[nodiscard]] keel::u32 Columns() const noexcept { return m_columns; }
-    void SetColumns(keel::u32 cols) noexcept {
-        m_columns = (cols < 1u) ? 1u : ((cols > 4u) ? 4u : cols);
-    }
+    void SetColumns(keel::u32 cols) noexcept;
 
     [[nodiscard]] PreviewAspect DefaultAspectRatio() const noexcept { return PreviewAspect::Widescreen16x9; }
     [[nodiscard]] PreviewAspect AspectRatio() const noexcept { return m_aspect; }
-    void SetAspectRatio(PreviewAspect aspect) noexcept { m_aspect = aspect; }
+    void SetAspectRatio(PreviewAspect aspect) noexcept;
 
     [[nodiscard]] keel::StringRef FilterText() const noexcept { return m_filter.as_ref(); }
     [[nodiscard]] bool IsLayoutAtDefaults() const noexcept;
@@ -90,6 +88,7 @@ private:
         Rect lastCardRect{};
         Rect lastHeaderRect{};
         Rect lastPreviewRect{};
+        Rect lastDrawnBounds{};
         keel::Arena previewArena{512u * 1024u};
         FigureSceneView previewScene{};
         PlotBaseLayerCache pixelCache{};
@@ -98,11 +97,19 @@ private:
 
     [[nodiscard]] PreviewEntry* FindOrCreateEntry(keel::i32 figId);
     void PruneClosedEntries(keel::ArrayRef<FigureSummary> figs);
+    void ResetEntryDrawnBounds() noexcept;
 
     keel::u32 m_defaultColumns = 1u;
     keel::u32 m_columns = 1u;
     PreviewAspect m_aspect = PreviewAspect::Widescreen16x9;
     keel::f32 m_lastContentWidth = 0.0f;
+    Vec2 m_prevScrollSize{0.0f, 0.0f};
+    Vec2 m_prevUiViewport{0.0f, 0.0f};
+    keel::f64 m_lastResizeSec = -100.0;
+    keel::u64 m_lastResizeFrame = 0u;
+    keel::f64 m_frameTimeSec = 0.0;
+    keel::u64 m_frameIndex = 0u;
+    bool m_resizeActive = false;
     keel::u64 m_layerInstanceId = 0u;
     keel::u64 m_layerEpoch = 1u;
     keel::i32 m_selectedFigId = -1;

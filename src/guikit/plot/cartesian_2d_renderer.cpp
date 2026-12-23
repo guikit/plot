@@ -576,8 +576,6 @@ void Cartesian2DRenderer::DrawSignalSeries(
                                 lh.add_int(ax.nodeId);
                                 lh.add_int(s.nodeId);
                                 lh.add_int(keel::to_underlying(s.kind));
-                                lh.add_int(totalPxW);
-                                lh.add_int(totalPxH);
                                 lh.add_int(line_col.r); lh.add_int(line_col.g); lh.add_int(line_col.b); lh.add_int(line_col.a);
                                 lh.add_int(fig_bg.r); lh.add_int(fig_bg.g); lh.add_int(fig_bg.b); lh.add_int(fig_bg.a);
                                 lh.add_int(keel::to_underlying(s.lineStyle));
@@ -599,6 +597,9 @@ void Cartesian2DRenderer::DrawSignalSeries(
                                 lh.add_int(ax.xReverse ? 1 : 0);
                                 lh.add_int(y_rev ? 1 : 0);
                                 lh.add_int(s.isPreDecimated ? 1 : 0);
+                                hashArrayFast(lh, s.x, sceneGeneration);
+                                hashArrayFast(lh, s.y, sceneGeneration);
+                                const keel::u64 baseLayerHash = lh.state;
                                 if (winX.subWindowed || winY.subWindowed) {
                                     lh.add_int(1);
                                     lh.add_int(hashDoubleBits(winX.bakeLo));
@@ -606,8 +607,6 @@ void Cartesian2DRenderer::DrawSignalSeries(
                                     lh.add_int(hashDoubleBits(winY.bakeLo));
                                     lh.add_int(hashDoubleBits(winY.bakeHi));
                                 }
-                                hashArrayFast(lh, s.x, sceneGeneration);
-                                hashArrayFast(lh, s.y, sceneGeneration);
                                 const keel::u64 layerKey = keel::hash_args(
                                     0x53494732445F4C59ULL,
                                     surfaceCache->layerInstanceId,
@@ -619,7 +618,37 @@ void Cartesian2DRenderer::DrawSignalSeries(
                                 const keel::u64 layerHash = lh.state;
                                 if (gpuLayer->DrawCachedLayer(layerKey, layerHash, destRect)) {
                                     drewGpu = true;
-                                } else {
+                                } else if (surfaceCache->allowScaledLayerReuse && ce != nullptr &&
+                                           ce->hasBakedWindow && ce->bakedBaseHash == baseLayerHash &&
+                                           ce->bakedInnerPxW > 0 && ce->bakedInnerPxH > 0) {
+                                    const keel::f64 visLoU = keel::max(uMin, uLo);
+                                    const keel::f64 visHiU = keel::min(uMax, uHi);
+                                    const keel::f64 visLoV = keel::max(vMin, vLo);
+                                    const keel::f64 visHiV = keel::min(vMax, vHi);
+                                    const keel::f64 epsU = uAxisSpan * 1e-6;
+                                    const keel::f64 epsV = vAxisSpan * 1e-6;
+                                    const bool bakedCoversView =
+                                        (visHiU < visLoU || (ce->bakedLoU <= visLoU + epsU && ce->bakedHiU >= visHiU - epsU)) &&
+                                        (visHiV < visLoV || (ce->bakedLoV <= visLoV + epsV && ce->bakedHiV >= visHiV - epsV));
+                                    if (bakedCoversView) {
+                                        const keel::f32 bInnerW = keel::as<keel::f32>((ce->bakedHiU - ce->bakedLoU) / uAxisSpan) * pr.w;
+                                        const keel::f32 bInnerH = keel::as<keel::f32>((ce->bakedHiV - ce->bakedLoV) / vAxisSpan) * pr.h;
+                                        const keel::f64 bFx = ax.xReverse ? ((uHi - ce->bakedHiU) / uAxisSpan) : ((ce->bakedLoU - uLo) / uAxisSpan);
+                                        const keel::f64 bFy = y_rev ? ((ce->bakedLoV - vLo) / vAxisSpan) : ((vHi - ce->bakedHiV) / vAxisSpan);
+                                        const keel::f32 sPadW = (keel::as<keel::f32>(ce->bakedPadPx) / keel::as<keel::f32>(ce->bakedInnerPxW)) * bInnerW;
+                                        const keel::f32 sPadH = (keel::as<keel::f32>(ce->bakedPadPx) / keel::as<keel::f32>(ce->bakedInnerPxH)) * bInnerH;
+                                        const Rect scaledDest(
+                                            pr.x + keel::as<keel::f32>(bFx) * pr.w - sPadW,
+                                            pr.y + keel::as<keel::f32>(bFy) * pr.h - sPadH,
+                                            bInnerW + 2.0f * sPadW,
+                                            bInnerH + 2.0f * sPadH
+                                        );
+                                        if (gpuLayer->DrawCachedLayerScaled(layerKey, ce->bakedLayerHash, scaledDest, 1.75f)) {
+                                            drewGpu = true;
+                                        }
+                                    }
+                                }
+                                if (!drewGpu) {
                                     const keel::f64 bakeXLo = ax.xLog ? keel::pow(10.0, winX.bakeLo) : winX.bakeLo;
                                     const keel::f64 bakeXHi = ax.xLog ? keel::pow(10.0, winX.bakeHi) : winX.bakeHi;
                                     const keel::f64 bakeYLo = yLog ? keel::pow(10.0, winY.bakeLo) : winY.bakeLo;
@@ -634,6 +663,18 @@ void Cartesian2DRenderer::DrawSignalSeries(
                                         winX.subWindowed && xMono
                                     );
                                     if (gpuLayer->BakeCachedLayer(layerKey, layerHash, Vec2{bakedW, bakedH}, localList)) {
+                                        if (ce != nullptr) {
+                                            ce->bakedInnerPxW = spanPxW;
+                                            ce->bakedInnerPxH = spanPxH;
+                                            ce->bakedPadPx = padPx;
+                                            ce->bakedBaseHash = baseLayerHash;
+                                            ce->bakedLayerHash = layerHash;
+                                            ce->bakedLoU = winX.bakeLo;
+                                            ce->bakedHiU = winX.bakeHi;
+                                            ce->bakedLoV = winY.bakeLo;
+                                            ce->bakedHiV = winY.bakeHi;
+                                            ce->hasBakedWindow = true;
+                                        }
                                         drewGpu = gpuLayer->DrawCachedLayer(layerKey, layerHash, destRect);
                                     }
                                 }

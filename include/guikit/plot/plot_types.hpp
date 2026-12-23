@@ -950,6 +950,16 @@ struct PlotSurfaceCacheEntry {
     keel::u64 layerDomainKey = 0u;
     keel::i64 lastSpanPxW = 0;
     keel::i64 lastSpanPxH = 0;
+    keel::i64 bakedInnerPxW = 0;
+    keel::i64 bakedInnerPxH = 0;
+    keel::i64 bakedPadPx = 0;
+    keel::u64 bakedBaseHash = 0u;
+    keel::u64 bakedLayerHash = 0u;
+    keel::f64 bakedLoU = 0.0;
+    keel::f64 bakedHiU = 0.0;
+    keel::f64 bakedLoV = 0.0;
+    keel::f64 bakedHiV = 0.0;
+    bool hasBakedWindow = false;
 };
 
 /// Widget-owned LRU cache of rasterized 2D `ChartKind::Surface` / decoded image pixel buffers
@@ -961,6 +971,7 @@ struct PlotSurfaceCache {
     keel::u64 tick = 0u;
     keel::u64 layerInstanceId = 0u;
     keel::u64 layerEpoch = 1u;
+    bool allowScaledLayerReuse = false;
 
     void EnsureLayerInstanceId() noexcept {
         if (layerInstanceId == 0u) {
@@ -1012,6 +1023,12 @@ struct PlotSurfaceCache {
             entries[i].layerDomainKey = 0u;
             entries[i].lastSpanPxW = 0;
             entries[i].lastSpanPxH = 0;
+            entries[i].bakedInnerPxW = 0;
+            entries[i].bakedInnerPxH = 0;
+            entries[i].bakedPadPx = 0;
+            entries[i].bakedBaseHash = 0u;
+            entries[i].bakedLayerHash = 0u;
+            entries[i].hasBakedWindow = false;
         }
         ++layerEpoch;
     }

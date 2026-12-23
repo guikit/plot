@@ -138,6 +138,27 @@ bool FiguresGallery::IsLayoutAtDefaults() const noexcept {
     return true;
 }
 
+void FiguresGallery::ResetEntryDrawnBounds() noexcept {
+    for (keel::usize i = 0u; i < m_entries.size(); ++i) {
+        m_entries[i]->lastDrawnBounds = {};
+    }
+}
+
+void FiguresGallery::SetColumns(keel::u32 cols) noexcept {
+    const keel::u32 clamped = (cols < 1u) ? 1u : ((cols > 4u) ? 4u : cols);
+    if (m_columns != clamped) {
+        m_columns = clamped;
+        ResetEntryDrawnBounds();
+    }
+}
+
+void FiguresGallery::SetAspectRatio(PreviewAspect aspect) noexcept {
+    if (m_aspect != aspect) {
+        m_aspect = aspect;
+        ResetEntryDrawnBounds();
+    }
+}
+
 void FiguresGallery::ResetLayout() noexcept {
     m_columns = m_defaultColumns;
     m_aspect = PreviewAspect::Widescreen16x9;
@@ -145,6 +166,7 @@ void FiguresGallery::ResetLayout() noexcept {
     m_clearFilterEditBuffer = true;
     for (keel::usize i = 0u; i < m_entries.size(); ++i) {
         m_entries[i]->expanded = true;
+        m_entries[i]->lastDrawnBounds = {};
     }
 }
 
@@ -152,7 +174,13 @@ void FiguresGallery::ClearTransientState() noexcept {
     m_selectedFigId = -1;
     m_contextMenuFigId = -1;
     m_lastContentWidth = 0.0f;
+    m_prevScrollSize = {};
+    m_prevUiViewport = {};
+    m_lastResizeSec = -100.0;
+    m_lastResizeFrame = 0u;
+    m_resizeActive = false;
     m_skipBoundsRead = true;
+    ResetEntryDrawnBounds();
 }
 
 void FiguresGallery::InvalidateFigureCache(keel::i32 figId) noexcept {
@@ -174,6 +202,11 @@ void FiguresGallery::Clear() noexcept {
     m_selectedFigId = -1;
     m_contextMenuFigId = -1;
     m_lastContentWidth = 0.0f;
+    m_prevScrollSize = {};
+    m_prevUiViewport = {};
+    m_lastResizeSec = -100.0;
+    m_lastResizeFrame = 0u;
+    m_resizeActive = false;
     m_skipBoundsRead = true;
     ++m_layerEpoch;
 }
@@ -202,6 +235,31 @@ void FiguresGallery::Render(
     const FiguresGalleryOptions& opts
 ) {
     const bool connected = host.IsConnected();
+    const keel::f64 nowSec = ui.GetCurrentTimeSec();
+    const keel::u64 frameIdx = ui.GetFrameIndex();
+    m_frameTimeSec = nowSec;
+    m_frameIndex = frameIdx;
+    const Vec2 curUiVp = ui.GetLogicalViewport();
+    if (m_prevUiViewport.x <= 4.0f) {
+        m_prevUiViewport = curUiVp;
+    } else if (keel::abs(curUiVp.x - m_prevUiViewport.x) > 0.5f ||
+               keel::abs(curUiVp.y - m_prevUiViewport.y) > 0.5f) {
+        m_prevUiViewport = curUiVp;
+        if (m_prevScrollSize.x > 24.0f) {
+            m_lastResizeSec = nowSec;
+            m_lastResizeFrame = frameIdx;
+            m_resizeActive = true;
+        }
+    }
+    bool settledThisFrame = false;
+    if (m_resizeActive) {
+        const bool settledByTime = (nowSec - m_lastResizeSec) >= 0.09;
+        const bool settledByIdleFrames = (nowSec == m_lastResizeSec) && (frameIdx >= m_lastResizeFrame + 3u);
+        if (settledByTime || settledByIdleFrames) {
+            m_resizeActive = false;
+            settledThisFrame = true;
+        }
+    }
     const keel::usize totalFigs = connected ? host.FigureCount() : 0u;
     const keel::i32 activeFigId = connected ? host.ActiveFigureId() : -1;
     const keel::u64 sceneGen = connected ? host.SceneGeneration() : 0u;
@@ -339,7 +397,7 @@ void FiguresGallery::Render(
         aspOpts.size = UiSize::Sm;
         aspOpts.width = SizeMode::Fit;
         if (Select(ui, aspIdx, keel::ArrayRef<keel::StringRef>(kAspectLabels, 3u), aspOpts).changed) {
-            m_aspect = keel::from_underlying<PreviewAspect>(keel::as<keel::u8>(aspIdx));
+            SetAspectRatio(keel::from_underlying<PreviewAspect>(keel::as<keel::u8>(aspIdx)));
         }
 
         Spacer(ui);
@@ -465,14 +523,35 @@ void FiguresGallery::Render(
             .height = SizeMode::Stretch,
             .size = UiSize::Sm
         })) {
+            Rect scrollBounds{};
             if (m_skipBoundsRead) {
                 m_skipBoundsRead = false;
             } else {
-                const Rect sbounds = scroll.GetBounds();
-                if (sbounds.w > 24.0f) {
-                    m_lastContentWidth = sbounds.w;
+                scrollBounds = scroll.GetBounds();
+                if (scrollBounds.w > 24.0f) {
+                    m_lastContentWidth = scrollBounds.w;
+                }
+                if (scrollBounds.w > 24.0f && scrollBounds.h > 24.0f) {
+                    if (m_prevScrollSize.x <= 24.0f) {
+                        m_prevScrollSize = {scrollBounds.w, scrollBounds.h};
+                        ResetEntryDrawnBounds();
+                    } else if (keel::abs(scrollBounds.w - m_prevScrollSize.x) > 0.5f ||
+                               keel::abs(scrollBounds.h - m_prevScrollSize.y) > 0.5f) {
+                        m_prevScrollSize = {scrollBounds.w, scrollBounds.h};
+                        // Ignore 1-frame delayed ScrollArea catch-up on the exact settle frame
+                        if (!settledThisFrame) {
+                            m_lastResizeSec = nowSec;
+                            m_lastResizeFrame = frameIdx;
+                            m_resizeActive = true;
+                        }
+                    }
                 }
             }
+            if (m_resizeActive) {
+                ui.RequestRepaint(2);
+            }
+            const bool hasScrollClip = (scrollBounds.w > 24.0f && scrollBounds.h > 24.0f);
+            const Vec2 logVp = ui.GetLogicalViewport();
 
             if (!connected) {
                 EmptyStateOptions discOpts;
@@ -534,7 +613,10 @@ void FiguresGallery::Render(
                             const bool useAccordion = (cols == 1u) && opts.collapsibleSingleColumn;
                             const bool showBody = !useAccordion || entry->expanded;
 
-                            if (showBody || !entry->hasData) {
+                            const bool knownOffscreen = entry->hasData && hasScrollClip && entry->lastCardRect.h > 4.0f &&
+                                (entry->lastCardRect.Bottom() < scrollBounds.y - previewOuterH ||
+                                 entry->lastCardRect.y > scrollBounds.Bottom() + previewOuterH);
+                            if ((showBody || !entry->hasData) && !knownOffscreen) {
                                 m_scratchArena.reset();
                                 FigureSceneView rawScene{};
                                 const bool gotFresh = host.TryGetFigureScene(sum.nodeId, sum.generation, m_scratchArena, rawScene);
@@ -545,12 +627,13 @@ void FiguresGallery::Render(
                                 } else {
                                     const keel::u32 approxW = keel::max<keel::u32>(64u, keel::as<keel::u32>(canvasW));
                                     const keel::u32 widthBucket = (approxW / 32u) * 32u;
-                                    if (!entry->hasData ||
+                                    const bool contentChanged = !entry->hasData ||
                                         entry->syncedFigGen != sum.generation ||
                                         entry->syncedSceneGen != sceneGen ||
                                         entry->syncedRawSceneGen != rawScene.sceneGeneration ||
-                                        entry->finalizedWidthBucket != widthBucket ||
-                                        entry->syncedIdeDark != ideIsDark) {
+                                        entry->syncedIdeDark != ideIsDark;
+                                    const bool widthChanged = (entry->finalizedWidthBucket != widthBucket);
+                                    if (contentChanged || (widthChanged && !m_resizeActive)) {
                                         entry->previewArena.reset();
                                         FigureSceneView effRaw = rawScene;
                                         effRaw.bgColor = ResolveEffectiveFigureBg(rawScene, ideIsDark);
@@ -567,6 +650,7 @@ void FiguresGallery::Render(
                                         entry->syncedIdeDark = ideIsDark;
                                         entry->hasData = true;
                                         entry->pixelCache.Invalidate();
+                                        entry->lastDrawnBounds = {};
                                     }
                                 }
                             }
@@ -636,6 +720,7 @@ void FiguresGallery::Render(
                                 ph.add_int(entry->figNodeId);
                                 ph.add_int(entry->hasData ? 1 : 0);
                                 ph.add_int(entry->previewScene.sceneGeneration);
+                                ph.add_int(entry->finalizedWidthBucket);
                                 ph.add_int(entry->previewScene.bgColor.r);
                                 ph.add_int(entry->previewScene.bgColor.g);
                                 ph.add_int(entry->previewScene.bgColor.b);
@@ -644,6 +729,7 @@ void FiguresGallery::Render(
                                 ph.add_int(entry->previewScene.hasCustomSeriesPalette ? 1 : 0);
                                 ph.add_int(keel::round_i64(canvasW));
                                 ph.add_int(keel::round_i64(canvasH));
+                                ph.add_int(m_resizeActive ? 1 : 0);
                                 Response previewRes{};
                                 if (auto previewWell = Box(ui, {
                                     .gap = 0.0f,
@@ -667,7 +753,14 @@ void FiguresGallery::Render(
                                             .width = SizeMode::Stretch,
                                             .height = SizeMode::Stretch
                                         },
-                                        [entry, instId = m_layerInstanceId, epoch = m_layerEpoch](ICanvas& canvas, Rect bounds, const Response& /*state*/, const UiTheme& th) {
+                                        [self = this, uiPtr = &ui, entry, instId = m_layerInstanceId, epoch = m_layerEpoch, scrollBounds, hasScrollClip, settledThisFrame, logVp](ICanvas& canvas, Rect bounds, const Response& /*state*/, const UiTheme& th) {
+                                            const Rect clipR = hasScrollClip ? scrollBounds : Rect(0.0f, 0.0f, logVp.x, logVp.y);
+                                            if (clipR.w > 8.0f && clipR.h > 8.0f) {
+                                                if (bounds.Bottom() < clipR.y - 2.0f || bounds.y > clipR.Bottom() + 2.0f ||
+                                                    bounds.Right() < clipR.x - 2.0f || bounds.x > clipR.Right() + 2.0f) {
+                                                    return;
+                                                }
+                                            }
                                             if (!entry->hasData) {
                                                 canvas.DrawRect(bounds, th.palette.surface);
                                                 canvas.DrawTextBox(
@@ -680,18 +773,31 @@ void FiguresGallery::Render(
                                                 );
                                                 return;
                                             }
+                                            bool localResizeActive = self->m_resizeActive;
+                                            if (entry->lastDrawnBounds.w <= 4.0f || entry->lastDrawnBounds.h <= 4.0f) {
+                                                entry->lastDrawnBounds = bounds;
+                                            } else if (keel::abs(bounds.w - entry->lastDrawnBounds.w) > 0.5f ||
+                                                       keel::abs(bounds.h - entry->lastDrawnBounds.h) > 0.5f) {
+                                                entry->lastDrawnBounds = bounds;
+                                                if (!settledThisFrame) {
+                                                    self->m_lastResizeSec = self->m_frameTimeSec;
+                                                    self->m_lastResizeFrame = self->m_frameIndex;
+                                                    self->m_resizeActive = true;
+                                                    localResizeActive = true;
+                                                    uiPtr->RequestRepaint(2);
+                                                }
+                                            }
                                             const FigureSceneView& pscene = entry->previewScene;
                                             keel::Fnv1aHasher h;
                                             h.add_int(entry->figNodeId);
                                             h.add_int(pscene.sceneGeneration);
+                                            h.add_int(entry->finalizedWidthBucket);
                                             h.add_int(pscene.bgColor.r);
                                             h.add_int(pscene.bgColor.g);
                                             h.add_int(pscene.bgColor.b);
                                             h.add_int(keel::to_underlying(pscene.canvasTheme));
                                             h.add_int(keel::to_underlying(pscene.seriesPalette));
                                             h.add_int(pscene.hasCustomSeriesPalette ? 1 : 0);
-                                            h.add_int(keel::round_i64(bounds.w));
-                                            h.add_int(keel::round_i64(bounds.h));
                                             h.add_int(keel::round_i64(keel::as<keel::f64>(canvas.GetScale()) * 100.0));
                                             const keel::u64 cacheHash = h.state;
 
@@ -705,7 +811,10 @@ void FiguresGallery::Render(
                                                 );
                                                 if (gpuLayer->DrawCachedLayer(layerKey, cacheHash, bounds)) {
                                                     restored = true;
+                                                } else if (localResizeActive && gpuLayer->DrawCachedLayerScaled(layerKey, cacheHash, bounds, 1.75f)) {
+                                                    restored = true;
                                                 } else {
+                                                    entry->surfaceCache.allowScaledLayerReuse = false;
                                                     DrawList localList;
                                                     DrawListRecorder localRec(localList, &canvas);
                                                     localRec.Begin(

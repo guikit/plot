@@ -472,9 +472,12 @@ void drawImageOrHeatmap(
                         s.nodeId,
                         seriesSlot
                     );
-                    const keel::u64 layerHash = keel::hash_args(pixelDecodeHash, spanPxW, spanPxH, opacity);
+                    const keel::u64 layerHash = keel::hash_args(pixelDecodeHash, opacity);
                     const Rect bakedDest(dest_rect.x, dest_rect.y, bakedW, bakedH);
                     if (gpuLayer->DrawCachedLayer(layerKey, layerHash, bakedDest)) {
+                        drewImage = true;
+                    } else if (surfaceCache->allowScaledLayerReuse &&
+                               gpuLayer->DrawCachedLayerScaled(layerKey, layerHash, dest_rect, 1.75f)) {
                         drewImage = true;
                     } else {
                         DrawList localList;
@@ -1114,7 +1117,8 @@ void drawSurface2D(
                     }
                     const keel::i64 totalPxW = spanPxW + 2 * padPx;
                     const keel::i64 totalPxH = spanPxH + 2 * padPx;
-                    if (spanPxW >= 2 && spanPxH >= 2 && totalPxW <= 4096 && totalPxH <= 4096) {
+                    const bool inFboCap = (totalPxW <= 4096 && totalPxH <= 4096);
+                    if (spanPxW >= 2 && spanPxH >= 2 && (inFboCap || surfaceCache->allowScaledLayerReuse)) {
                         surfaceCache->EnsureLayerInstanceId();
                         const keel::f32 padLogical = keel::as<keel::f32>(padPx) / effScale;
                         const keel::f32 innerW = keel::as<keel::f32>(spanPxW) / effScale;
@@ -1136,8 +1140,6 @@ void drawSurface2D(
                         lh.add_int(s.nodeId);
                         lh.add_int(rows);
                         lh.add_int(cols);
-                        lh.add_int(totalPxW);
-                        lh.add_int(totalPxH);
                         lh.add_int(draw_fill ? 1 : 0);
                         lh.add_int(draw_edge ? 1 : 0);
                         lh.add_int(keel::to_underlying(s.faceMode));
@@ -1167,14 +1169,33 @@ void drawSurface2D(
                             seriesSlot
                         );
                         const keel::u64 layerHash = lh.state;
-                        if (gpuLayer->DrawCachedLayer(layerKey, layerHash, destRect)) {
+                        if (inFboCap && gpuLayer->DrawCachedLayer(layerKey, layerHash, destRect)) {
                             drewGpu = true;
-                        } else {
+                        } else if (surfaceCache->allowScaledLayerReuse &&
+                                   ce != nullptr && ce->bakedInnerPxW > 0 && ce->bakedInnerPxH > 0) {
+                            const keel::f32 sPadW = (keel::as<keel::f32>(ce->bakedPadPx) / keel::as<keel::f32>(ce->bakedInnerPxW)) * innerW;
+                            const keel::f32 sPadH = (keel::as<keel::f32>(ce->bakedPadPx) / keel::as<keel::f32>(ce->bakedInnerPxH)) * innerH;
+                            const Rect scaledDest(
+                                pr.x + keel::as<keel::f32>(fx) * pr.w - sPadW,
+                                pr.y + keel::as<keel::f32>(fy) * pr.h - sPadH,
+                                innerW + 2.0f * sPadW,
+                                innerH + 2.0f * sPadH
+                            );
+                            if (gpuLayer->DrawCachedLayerScaled(layerKey, layerHash, scaledDest, 1.75f)) {
+                                drewGpu = true;
+                            }
+                        }
+                        if (!drewGpu && inFboCap) {
                             DrawList localList;
                             DrawListRecorder localRec(localList, &canvas);
                             localRec.Begin(keel::as<keel::u32>(totalPxW), keel::as<keel::u32>(totalPxH), effScale);
                             emitSurfaceGpu(localRec, padLogical, padLogical, innerW, innerH, uMin, uDataSpan, vMin, vDataSpan, false);
                             if (gpuLayer->BakeCachedLayer(layerKey, layerHash, Vec2{bakedW, bakedH}, localList)) {
+                                if (ce != nullptr) {
+                                    ce->bakedInnerPxW = spanPxW;
+                                    ce->bakedInnerPxH = spanPxH;
+                                    ce->bakedPadPx = padPx;
+                                }
                                 drewGpu = gpuLayer->DrawCachedLayer(layerKey, layerHash, destRect);
                             }
                         }
@@ -1780,6 +1801,7 @@ void drawContour2D(
                 const keel::f64 vDataSpan = vMax - vMin;
                 keel::i64 spanPxW = keel::round_i64((uDataSpan / uAxisSpan) * keel::as<keel::f64>(pr.w * effScale));
                 keel::i64 spanPxH = keel::round_i64((vDataSpan / vAxisSpan) * keel::as<keel::f64>(pr.h * effScale));
+                PlotSurfaceCacheEntry* ce = nullptr;
                 if (spanPxW >= 2 && spanPxH >= 2) {
                     const keel::u64 domainKey = keel::hash_args(
                         0x434E5432445F444BULL,
@@ -1791,7 +1813,7 @@ void drawContour2D(
                         yLog ? 1 : 0,
                         keel::round_i64(keel::as<keel::f64>(effScale) * 100.0)
                     );
-                    PlotSurfaceCacheEntry* ce = surfaceCache->FindOrAllocEntry(ax.nodeId, cacheSeriesId, seriesSlot);
+                    ce = surfaceCache->FindOrAllocEntry(ax.nodeId, cacheSeriesId, seriesSlot);
                     if (ce != nullptr) {
                         if (ce->layerDomainKey == domainKey) {
                             if (ce->lastSpanPxW >= 2 && keel::abs(spanPxW - ce->lastSpanPxW) <= 1) {
@@ -1809,7 +1831,8 @@ void drawContour2D(
                 }
                 const keel::i64 totalPxW = spanPxW + 2 * padPx;
                 const keel::i64 totalPxH = spanPxH + 2 * padPx;
-                if (spanPxW >= 2 && spanPxH >= 2 && totalPxW <= 4096 && totalPxH <= 4096) {
+                const bool inFboCap = (totalPxW <= 4096 && totalPxH <= 4096);
+                if (spanPxW >= 2 && spanPxH >= 2 && (inFboCap || surfaceCache->allowScaledLayerReuse)) {
                     surfaceCache->EnsureLayerInstanceId();
                     const keel::f32 padLogical = keel::as<keel::f32>(padPx) / effScale;
                     const keel::f32 innerW = keel::as<keel::f32>(spanPxW) / effScale;
@@ -1831,8 +1854,6 @@ void drawContour2D(
                     lh.add_int(s.nodeId);
                     lh.add_int(rows);
                     lh.add_int(cols);
-                    lh.add_int(totalPxW);
-                    lh.add_int(totalPxH);
                     lh.add_int(s.contourFilled ? 1 : 0);
                     lh.add_int(keel::to_underlying(s.faceMode));
                     lh.add_int(s.faceColor.r); lh.add_int(s.faceColor.g); lh.add_int(s.faceColor.b);
@@ -1863,16 +1884,37 @@ void drawContour2D(
                         seriesSlot
                     );
                     const keel::u64 layerHash = lh.state;
-                    if (gpuLayer->DrawCachedLayer(layerKey, layerHash, destRect)) {
+                    if (inFboCap && gpuLayer->DrawCachedLayer(layerKey, layerHash, destRect)) {
                         return;
                     }
-                    DrawList localList;
-                    DrawListRecorder localRec(localList, &canvas);
-                    localRec.Begin(keel::as<keel::u32>(totalPxW), keel::as<keel::u32>(totalPxH), effScale);
-                    emitContourGeometry(localRec, padLogical, padLogical, innerW, innerH, uMin, uDataSpan, vMin, vDataSpan, false);
-                    if (gpuLayer->BakeCachedLayer(layerKey, layerHash, Vec2{bakedW, bakedH}, localList)) {
-                        keel::discard(gpuLayer->DrawCachedLayer(layerKey, layerHash, destRect));
-                        return;
+                    if (surfaceCache->allowScaledLayerReuse &&
+                        ce != nullptr && ce->bakedInnerPxW > 0 && ce->bakedInnerPxH > 0) {
+                        const keel::f32 sPadW = (keel::as<keel::f32>(ce->bakedPadPx) / keel::as<keel::f32>(ce->bakedInnerPxW)) * innerW;
+                        const keel::f32 sPadH = (keel::as<keel::f32>(ce->bakedPadPx) / keel::as<keel::f32>(ce->bakedInnerPxH)) * innerH;
+                        const Rect scaledDest(
+                            pr.x + keel::as<keel::f32>(fx) * pr.w - sPadW,
+                            pr.y + keel::as<keel::f32>(fy) * pr.h - sPadH,
+                            innerW + 2.0f * sPadW,
+                            innerH + 2.0f * sPadH
+                        );
+                        if (gpuLayer->DrawCachedLayerScaled(layerKey, layerHash, scaledDest, 1.75f)) {
+                            return;
+                        }
+                    }
+                    if (inFboCap) {
+                        DrawList localList;
+                        DrawListRecorder localRec(localList, &canvas);
+                        localRec.Begin(keel::as<keel::u32>(totalPxW), keel::as<keel::u32>(totalPxH), effScale);
+                        emitContourGeometry(localRec, padLogical, padLogical, innerW, innerH, uMin, uDataSpan, vMin, vDataSpan, false);
+                        if (gpuLayer->BakeCachedLayer(layerKey, layerHash, Vec2{bakedW, bakedH}, localList)) {
+                            if (ce != nullptr) {
+                                ce->bakedInnerPxW = spanPxW;
+                                ce->bakedInnerPxH = spanPxH;
+                                ce->bakedPadPx = padPx;
+                            }
+                            keel::discard(gpuLayer->DrawCachedLayer(layerKey, layerHash, destRect));
+                            return;
+                        }
                     }
                 }
             }
@@ -1887,7 +1929,10 @@ void drawPatch2D(
     const AxesSceneView& ax,
     const AxesInteractiveState& state,
     const ResolvedAxesBox& box,
-    const SeriesSceneView& s
+    const SeriesSceneView& s,
+    PlotSurfaceCache* surfaceCache,
+    keel::u64 sceneGeneration,
+    keel::usize seriesSlot
 ) {
     const Rect pr = box.plotRect;
     const keel::usize vpf = keel::max<keel::usize>(1u, keel::as<keel::usize>(s.gridRows));
@@ -1907,55 +1952,327 @@ void drawPatch2D(
     const Color stroke_col = render_stroke ? WithPlotAlpha(s.edgeColor, 235u) : Color(0u, 0u, 0u, 0u);
     const keel::f64 clo = ax.cLo;
     const keel::f64 chi = (ax.cHi > ax.cLo) ? ax.cHi : (clo + 1.0);
+    const keel::f32 strokeW = keel::max(0.75f, s.lineWidth);
 
-    VectorPath path;
-    keel::Array<Vec2> ring;
-    ring.reserve(vpf);
+    auto emitPatches = [&](ICanvas& dst, Rect targetRect, keel::f64 refXLo, keel::f64 refXHi, keel::f64 refYLo, keel::f64 refYHi) {
+        const keel::f64 xVisLo = keel::min(refXLo, refXHi);
+        const keel::f64 xVisHi = keel::max(refXLo, refXHi);
+        const keel::f64 yVisLo = keel::min(refYLo, refYHi);
+        const keel::f64 yVisHi = keel::max(refYLo, refYHi);
 
-    for (keel::usize f = 0u; f < nf; ++f) {
-        ring.clear();
-        const keel::usize base = f * vpf;
-        for (keel::usize k = 0u; k < vpf && (base + k) < s.x.size() && (base + k) < s.y.size(); ++k) {
-            const keel::f64 xv = s.x[base + k];
-            const keel::f64 yv = s.y[base + k];
-            if (!keel::is_finite(xv) || !keel::is_finite(yv)) continue;
-            const keel::f32 sx = TickEngine::DataToScreenX(xv, state.xLo, state.xHi, ax.xLog, ax.xReverse, pr);
-            const keel::f32 sy = TickEngine::DataToScreenY(yv, yLo, yHi, yLog, ax.yReverse, pr);
-            if (keel::is_finite(sx) && keel::is_finite(sy)) {
-                ring.push_back({sx, sy});
+        VectorPath path;
+        keel::Array<Vec2> ring;
+        ring.reserve(vpf);
+
+        for (keel::usize f = 0u; f < nf; ++f) {
+            ring.clear();
+            const keel::usize base = f * vpf;
+            bool hasBounds = false;
+            keel::f64 fxMin = 0.0, fxMax = 0.0, fyMin = 0.0, fyMax = 0.0;
+            for (keel::usize k = 0u; k < vpf && (base + k) < s.x.size() && (base + k) < s.y.size(); ++k) {
+                const keel::f64 xv = s.x[base + k];
+                const keel::f64 yv = s.y[base + k];
+                if (!keel::is_finite(xv) || !keel::is_finite(yv)) continue;
+                if ((ax.xLog && xv <= 0.0) || (yLog && yv <= 0.0)) continue;
+                if (!hasBounds) {
+                    fxMin = fxMax = xv;
+                    fyMin = fyMax = yv;
+                    hasBounds = true;
+                } else {
+                    fxMin = keel::min(fxMin, xv);
+                    fxMax = keel::max(fxMax, xv);
+                    fyMin = keel::min(fyMin, yv);
+                    fyMax = keel::max(fyMax, yv);
+                }
+            }
+            if (!hasBounds) continue;
+            if (fxMax < xVisLo || fxMin > xVisHi || fyMax < yVisLo || fyMin > yVisHi) continue;
+
+            for (keel::usize k = 0u; k < vpf && (base + k) < s.x.size() && (base + k) < s.y.size(); ++k) {
+                const keel::f64 xv = s.x[base + k];
+                const keel::f64 yv = s.y[base + k];
+                if (!keel::is_finite(xv) || !keel::is_finite(yv)) continue;
+                if ((ax.xLog && xv <= 0.0) || (yLog && yv <= 0.0)) continue;
+                const keel::f32 sx = TickEngine::DataToScreenX(xv, refXLo, refXHi, ax.xLog, ax.xReverse, targetRect);
+                const keel::f32 sy = TickEngine::DataToScreenY(yv, refYLo, refYHi, yLog, ax.yReverse, targetRect);
+                if (keel::is_finite(sx) && keel::is_finite(sy)) {
+                    ring.push_back({sx, sy});
+                }
+            }
+            if (ring.size() < 2u) continue;
+
+            Color fc(0u, 0u, 0u, 0u);
+            if (render_fill) {
+                if (s.faceMode == ColorMode::Fixed || s.cdata.empty()) {
+                    fc = WithPlotAlpha(s.faceColor, alpha);
+                } else {
+                    const keel::f64 cv = (f < s.cdata.size()) ? s.cdata[f] : s.cdata[0u];
+                    fc = SampleColormapLut(ax.colormapLut, cv, clo, chi, alpha);
+                }
+            }
+
+            if (ring.size() == 2u) {
+                if (render_stroke) {
+                    MarkerPainter::DrawStyledSegment(dst, ring[0u], ring[1u], s.lineStyle, stroke_col, strokeW);
+                }
+                continue;
+            }
+
+            path.Clear();
+            path.AddClosedRing(ring);
+            dst.DrawPath(path, PathPaint{
+                .fillColor = fc,
+                .strokeColor = stroke_col,
+                .strokeWidthPx = strokeW,
+                .renderFill = render_fill,
+                .renderStroke = render_stroke,
+                .dashed = (s.lineStyle == LineStyle::Dashed || s.lineStyle == LineStyle::Dotted || s.lineStyle == LineStyle::DashDot),
+                .dashOnPx = (s.lineStyle == LineStyle::Dotted) ? 2.0f : 5.5f,
+                .dashOffPx = 3.5f
+            });
+        }
+    };
+
+    bool drewGpu = false;
+    if (nf >= 64u && surfaceCache != nullptr && !canvas.UsesCpuFramebuffer() &&
+        keel::is_finite(state.xLo) && keel::is_finite(state.xHi) && (state.xHi > state.xLo) &&
+        keel::is_finite(yLo) && keel::is_finite(yHi) && (yHi > yLo)) {
+        if (auto* gpuLayer = canvas.QueryRetainedLayerCanvas()) {
+            const keel::f64 uLo = ax.xLog ? keel::log10(keel::max(1e-300, state.xLo)) : state.xLo;
+            const keel::f64 uHi = ax.xLog ? keel::log10(keel::max(1e-300, state.xHi)) : state.xHi;
+            const keel::f64 vLo = yLog ? keel::log10(keel::max(1e-300, yLo)) : yLo;
+            const keel::f64 vHi = yLog ? keel::log10(keel::max(1e-300, yHi)) : yHi;
+            const keel::f64 uAxisSpan = uHi - uLo;
+            const keel::f64 vAxisSpan = vHi - vLo;
+            if (uAxisSpan > 0.0 && vAxisSpan > 0.0 &&
+                keel::is_finite(uLo) && keel::is_finite(uHi) &&
+                keel::is_finite(vLo) && keel::is_finite(vHi)) {
+                surfaceCache->EnsureLayerInstanceId();
+                const keel::i32 cacheSeriesId = (s.nodeId >= 0)
+                    ? s.nodeId
+                    : -(keel::as<keel::i32>(ax.nodeId >= 0 ? ax.nodeId : 0) * 1024 + keel::as<keel::i32>(seriesSlot) + 2);
+                PlotSurfaceCacheEntry* ce = surfaceCache->FindOrAllocEntry(ax.nodeId, cacheSeriesId, seriesSlot);
+                if (ce != nullptr) ce->lastUsedTick = ++surfaceCache->tick;
+
+                keel::Fnv1aHasher bh;
+                bh.add_int(0x5054434842424F58ULL);
+                bh.add_int(sceneGeneration);
+                bh.add_int(vpf);
+                bh.add_int(nf);
+                bh.add_int(ax.xLog ? 1 : 0);
+                bh.add_int(yLog ? 1 : 0);
+                hashArrayFast(bh, s.x, sceneGeneration);
+                hashArrayFast(bh, s.y, sceneGeneration);
+                const keel::u64 bboxHash = bh.state;
+
+                keel::f64 uMin = 0.0, uMax = 0.0, vMin = 0.0, vMax = 0.0;
+                bool bboxOk = false;
+                if (ce != nullptr && ce->bboxHash == bboxHash) {
+                    uMin = ce->uMin; uMax = ce->uMax;
+                    vMin = ce->vMin; vMax = ce->vMax;
+                    bboxOk = ce->bboxValid;
+                } else {
+                    const keel::usize vertCount = keel::min(nf * vpf, keel::min(s.x.size(), s.y.size()));
+                    bool uHas = false, vHas = false;
+                    for (keel::usize i = 0u; i < vertCount; ++i) {
+                        const keel::f64 xv = s.x[i];
+                        const keel::f64 yv = s.y[i];
+                        if (!keel::is_finite(xv) || !keel::is_finite(yv)) continue;
+                        if ((ax.xLog && xv <= 0.0) || (yLog && yv <= 0.0)) continue;
+                        const keel::f64 u = ax.xLog ? keel::log10(xv) : xv;
+                        const keel::f64 v = yLog ? keel::log10(yv) : yv;
+                        if (!keel::is_finite(u) || !keel::is_finite(v)) continue;
+                        if (!uHas) { uMin = uMax = u; uHas = true; }
+                        else { uMin = keel::min(uMin, u); uMax = keel::max(uMax, u); }
+                        if (!vHas) { vMin = vMax = v; vHas = true; }
+                        else { vMin = keel::min(vMin, v); vMax = keel::max(vMax, v); }
+                    }
+                    bboxOk = uHas && vHas;
+                    if (bboxOk) {
+                        if ((uMax - uMin) < 1e-12) {
+                            const keel::f64 pad = 0.5 * keel::max(1e-9, uAxisSpan * 0.01);
+                            uMin -= pad; uMax += pad;
+                        }
+                        if ((vMax - vMin) < 1e-12) {
+                            const keel::f64 pad = 0.5 * keel::max(1e-9, vAxisSpan * 0.01);
+                            vMin -= pad; vMax += pad;
+                        }
+                    }
+                    if (ce != nullptr) {
+                        ce->bboxHash = bboxHash;
+                        ce->uMin = uMin; ce->uMax = uMax;
+                        ce->vMin = vMin; ce->vMax = vMax;
+                        ce->bboxValid = bboxOk;
+                    }
+                }
+
+                if (bboxOk) {
+                    const keel::f32 effScale = keel::max(0.25f, canvas.GetScale());
+                    const keel::i64 padPx = keel::max<keel::i64>(
+                        4,
+                        keel::as<keel::i64>(keel::ceil(keel::as<keel::f64>(strokeW * effScale))) + 2
+                    );
+                    const BakedAxisSubWindow winX = ComputeBakedAxisSubWindow(
+                        uMin, uMax, uLo, uHi, keel::as<keel::f64>(pr.w * effScale), padPx
+                    );
+                    const BakedAxisSubWindow winY = ComputeBakedAxisSubWindow(
+                        vMin, vMax, vLo, vHi, keel::as<keel::f64>(pr.h * effScale), padPx
+                    );
+                    if (!winX.visible || !winY.visible) return;
+
+                    if (winX.canBake && winY.canBake) {
+                        keel::i64 spanPxW = winX.spanPx;
+                        keel::i64 spanPxH = winY.spanPx;
+                        const keel::u64 domainKey = keel::hash_args(
+                            0x5054434832445F44ULL,
+                            hashDoubleBits(winX.bakeLo),
+                            hashDoubleBits(winX.bakeHi),
+                            hashDoubleBits(winY.bakeLo),
+                            hashDoubleBits(winY.bakeHi),
+                            ax.xLog ? 1 : 0,
+                            yLog ? 1 : 0,
+                            keel::round_i64(keel::as<keel::f64>(effScale) * 100.0)
+                        );
+                        if (ce != nullptr) {
+                            if (ce->layerDomainKey == domainKey) {
+                                if (ce->lastSpanPxW >= 2 && keel::abs(spanPxW - ce->lastSpanPxW) <= 1) {
+                                    spanPxW = ce->lastSpanPxW;
+                                }
+                                if (ce->lastSpanPxH >= 2 && keel::abs(spanPxH - ce->lastSpanPxH) <= 1) {
+                                    spanPxH = ce->lastSpanPxH;
+                                }
+                            }
+                            ce->layerDomainKey = domainKey;
+                            ce->lastSpanPxW = spanPxW;
+                            ce->lastSpanPxH = spanPxH;
+                        }
+                        const keel::i64 totalPxW = spanPxW + 2 * padPx;
+                        const keel::i64 totalPxH = spanPxH + 2 * padPx;
+                        const bool inFboCap = (totalPxW <= 4096 && totalPxH <= 4096);
+                        if (spanPxW >= 2 && spanPxH >= 2 && (inFboCap || surfaceCache->allowScaledLayerReuse)) {
+                            const keel::f32 padLogical = keel::as<keel::f32>(padPx) / effScale;
+                            const keel::f32 innerW = keel::as<keel::f32>(spanPxW) / effScale;
+                            const keel::f32 innerH = keel::as<keel::f32>(spanPxH) / effScale;
+                            const keel::f32 bakedW = keel::as<keel::f32>(totalPxW) / effScale;
+                            const keel::f32 bakedH = keel::as<keel::f32>(totalPxH) / effScale;
+                            const keel::f64 fx = ax.xReverse ? ((uHi - winX.bakeHi) / uAxisSpan) : ((winX.bakeLo - uLo) / uAxisSpan);
+                            const keel::f64 fy = ax.yReverse ? ((winY.bakeLo - vLo) / vAxisSpan) : ((vHi - winY.bakeHi) / vAxisSpan);
+                            const Rect destRect(
+                                pr.x + keel::as<keel::f32>(fx) * pr.w - padLogical,
+                                pr.y + keel::as<keel::f32>(fy) * pr.h - padLogical,
+                                bakedW,
+                                bakedH
+                            );
+
+                            keel::Fnv1aHasher lh;
+                            lh.add_int(0x5054434832445F4CULL);
+                            lh.add_int(sceneGeneration);
+                            lh.add_int(ax.nodeId);
+                            lh.add_int(s.nodeId);
+                            lh.add_int(vpf);
+                            lh.add_int(nf);
+                            lh.add_int(alpha);
+                            lh.add_int(render_fill ? 1 : 0);
+                            lh.add_int(render_stroke ? 1 : 0);
+                            lh.add_int(keel::to_underlying(s.faceMode));
+                            lh.add_int(s.faceColor.r); lh.add_int(s.faceColor.g); lh.add_int(s.faceColor.b);
+                            lh.add_int(keel::to_underlying(s.edgeMode));
+                            lh.add_int(s.edgeColor.r); lh.add_int(s.edgeColor.g); lh.add_int(s.edgeColor.b);
+                            lh.add_int(keel::to_underlying(s.lineStyle));
+                            lh.add_int(keel::round_i64(keel::as<keel::f64>(strokeW) * 100.0));
+                            lh.add_int(hashDoubleBits(clo));
+                            lh.add_int(hashDoubleBits(chi));
+                            lh.add_int(ax.xLog ? 1 : 0);
+                            lh.add_int(yLog ? 1 : 0);
+                            lh.add_int(ax.xReverse ? 1 : 0);
+                            lh.add_int(ax.yReverse ? 1 : 0);
+                            hashArrayFast(lh, s.x, sceneGeneration);
+                            hashArrayFast(lh, s.y, sceneGeneration);
+                            hashArrayFast(lh, s.cdata, sceneGeneration);
+                            hashColormapLutDigest(lh, ax.colormapLut);
+                            const keel::u64 baseLayerHash = lh.state;
+                            if (winX.subWindowed || winY.subWindowed) {
+                                lh.add_int(1);
+                                lh.add_int(hashDoubleBits(winX.bakeLo));
+                                lh.add_int(hashDoubleBits(winX.bakeHi));
+                                lh.add_int(hashDoubleBits(winY.bakeLo));
+                                lh.add_int(hashDoubleBits(winY.bakeHi));
+                            }
+                            const keel::u64 layerKey = keel::hash_args(
+                                0x5054434832445F4CULL,
+                                surfaceCache->layerInstanceId,
+                                surfaceCache->layerEpoch,
+                                ax.nodeId,
+                                s.nodeId,
+                                seriesSlot
+                            );
+                            const keel::u64 layerHash = lh.state;
+                            if (inFboCap && gpuLayer->DrawCachedLayer(layerKey, layerHash, destRect)) {
+                                drewGpu = true;
+                            } else if (surfaceCache->allowScaledLayerReuse && ce != nullptr &&
+                                       ce->hasBakedWindow && ce->bakedBaseHash == baseLayerHash &&
+                                       ce->bakedInnerPxW > 0 && ce->bakedInnerPxH > 0) {
+                                const keel::f64 visLoU = keel::max(uMin, uLo);
+                                const keel::f64 visHiU = keel::min(uMax, uHi);
+                                const keel::f64 visLoV = keel::max(vMin, vLo);
+                                const keel::f64 visHiV = keel::min(vMax, vHi);
+                                const keel::f64 epsU = uAxisSpan * 1e-6;
+                                const keel::f64 epsV = vAxisSpan * 1e-6;
+                                const bool bakedCoversView =
+                                    (visHiU < visLoU || (ce->bakedLoU <= visLoU + epsU && ce->bakedHiU >= visHiU - epsU)) &&
+                                    (visHiV < visLoV || (ce->bakedLoV <= visLoV + epsV && ce->bakedHiV >= visHiV - epsV));
+                                if (bakedCoversView) {
+                                    const keel::f32 bInnerW = keel::as<keel::f32>((ce->bakedHiU - ce->bakedLoU) / uAxisSpan) * pr.w;
+                                    const keel::f32 bInnerH = keel::as<keel::f32>((ce->bakedHiV - ce->bakedLoV) / vAxisSpan) * pr.h;
+                                    const keel::f64 bFx = ax.xReverse ? ((uHi - ce->bakedHiU) / uAxisSpan) : ((ce->bakedLoU - uLo) / uAxisSpan);
+                                    const keel::f64 bFy = ax.yReverse ? ((ce->bakedLoV - vLo) / vAxisSpan) : ((vHi - ce->bakedHiV) / vAxisSpan);
+                                    const keel::f32 sPadW = (keel::as<keel::f32>(ce->bakedPadPx) / keel::as<keel::f32>(ce->bakedInnerPxW)) * bInnerW;
+                                    const keel::f32 sPadH = (keel::as<keel::f32>(ce->bakedPadPx) / keel::as<keel::f32>(ce->bakedInnerPxH)) * bInnerH;
+                                    const Rect scaledDest(
+                                        pr.x + keel::as<keel::f32>(bFx) * pr.w - sPadW,
+                                        pr.y + keel::as<keel::f32>(bFy) * pr.h - sPadH,
+                                        bInnerW + 2.0f * sPadW,
+                                        bInnerH + 2.0f * sPadH
+                                    );
+                                    if (gpuLayer->DrawCachedLayerScaled(layerKey, ce->bakedLayerHash, scaledDest, 1.75f)) {
+                                        drewGpu = true;
+                                    }
+                                }
+                            }
+                            if (!drewGpu && inFboCap) {
+                                const keel::f64 bakeXLo = ax.xLog ? keel::pow(10.0, winX.bakeLo) : winX.bakeLo;
+                                const keel::f64 bakeXHi = ax.xLog ? keel::pow(10.0, winX.bakeHi) : winX.bakeHi;
+                                const keel::f64 bakeYLo = yLog ? keel::pow(10.0, winY.bakeLo) : winY.bakeLo;
+                                const keel::f64 bakeYHi = yLog ? keel::pow(10.0, winY.bakeHi) : winY.bakeHi;
+                                DrawList localList;
+                                DrawListRecorder localRec(localList, &canvas);
+                                localRec.Begin(keel::as<keel::u32>(totalPxW), keel::as<keel::u32>(totalPxH), effScale);
+                                emitPatches(localRec, Rect(padLogical, padLogical, innerW, innerH), bakeXLo, bakeXHi, bakeYLo, bakeYHi);
+                                if (gpuLayer->BakeCachedLayer(layerKey, layerHash, Vec2{bakedW, bakedH}, localList)) {
+                                    if (ce != nullptr) {
+                                        ce->bakedInnerPxW = spanPxW;
+                                        ce->bakedInnerPxH = spanPxH;
+                                        ce->bakedPadPx = padPx;
+                                        ce->bakedBaseHash = baseLayerHash;
+                                        ce->bakedLayerHash = layerHash;
+                                        ce->bakedLoU = winX.bakeLo;
+                                        ce->bakedHiU = winX.bakeHi;
+                                        ce->bakedLoV = winY.bakeLo;
+                                        ce->bakedHiV = winY.bakeHi;
+                                        ce->hasBakedWindow = true;
+                                    }
+                                    drewGpu = gpuLayer->DrawCachedLayer(layerKey, layerHash, destRect);
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
-        if (ring.size() < 2u) continue;
+    }
 
-        Color fc(0u, 0u, 0u, 0u);
-        if (render_fill) {
-            if (s.faceMode == ColorMode::Fixed || s.cdata.empty()) {
-                fc = WithPlotAlpha(s.faceColor, alpha);
-            } else {
-                const keel::f64 cv = (f < s.cdata.size()) ? s.cdata[f] : s.cdata[0u];
-                fc = SampleColormapLut(ax.colormapLut, cv, clo, chi, alpha);
-            }
-        }
-
-        if (ring.size() == 2u) {
-            if (render_stroke) {
-                MarkerPainter::DrawStyledSegment(canvas, ring[0u], ring[1u], s.lineStyle, stroke_col, keel::max(0.75f, s.lineWidth));
-            }
-            continue;
-        }
-
-        path.Clear();
-        path.AddClosedRing(ring);
-        canvas.DrawPath(path, PathPaint{
-            .fillColor = fc,
-            .strokeColor = stroke_col,
-            .strokeWidthPx = keel::max(0.75f, s.lineWidth),
-            .renderFill = render_fill,
-            .renderStroke = render_stroke,
-            .dashed = (s.lineStyle == LineStyle::Dashed || s.lineStyle == LineStyle::Dotted || s.lineStyle == LineStyle::DashDot),
-            .dashOnPx = (s.lineStyle == LineStyle::Dotted) ? 2.0f : 5.5f,
-            .dashOffPx = 3.5f
-        });
+    if (!drewGpu) {
+        emitPatches(canvas, pr, state.xLo, state.xHi, yLo, yHi);
     }
 }
 
@@ -2067,7 +2384,7 @@ void MatrixContourRenderer::DrawMatrixAndContourSeries(
             break;
         case ChartKind::Patch:
             if (!s.is3D && !ax.is3D) {
-                drawPatch2D(canvas, ax, state, box, s);
+                drawPatch2D(canvas, ax, state, box, s, surfaceCache, sceneGeneration, si);
             }
             break;
         case ChartKind::Rectangle:
@@ -2085,7 +2402,9 @@ void MatrixContourRenderer::DrawScatterAndQuiverSeries(
     ICanvas& canvas,
     const AxesSceneView& ax,
     const AxesInteractiveState& state,
-    const ResolvedAxesBox& box
+    const ResolvedAxesBox& box,
+    PlotSurfaceCache* surfaceCache,
+    keel::u64 sceneGeneration
 ) {
     const Rect pr = box.plotRect;
     if (pr.w <= 2.0f || pr.h <= 2.0f) return;
@@ -2113,51 +2432,301 @@ void MatrixContourRenderer::DrawScatterAndQuiverSeries(
             const keel::f64 clo = ax.cLo;
             const keel::f64 chi = (ax.cHi > ax.cLo) ? ax.cHi : (clo + 1.0);
             const keel::f32 base_diam = keel::clamp(s.markerSize, 2.5f, 40.0f);
+            const keel::f32 lw = keel::max(1.0f, s.lineWidth);
 
-            for (keel::usize i = 0u; i < n; ++i) {
-                const keel::f32 sx = TickEngine::DataToScreenX(s.x[i], state.xLo, state.xHi, ax.xLog, ax.xReverse, pr);
-                const keel::f32 sy = TickEngine::DataToScreenY(s.y[i], yLo, yHi, yLog, ax.yReverse, pr);
-                if (!keel::is_finite(sx) || !keel::is_finite(sy)) continue;
-                if (sx < pr.x - 24.0f || sx > pr.Right() + 24.0f || sy < pr.y - 24.0f || sy > pr.Bottom() + 24.0f) {
-                    continue;
+            auto emitScatter = [&](ICanvas& target, Rect mapRect,
+                                   keel::f64 mapXLo, keel::f64 mapXHi,
+                                   keel::f64 mapYLo, keel::f64 mapYHi) {
+                for (keel::usize i = 0u; i < n; ++i) {
+                    const keel::f32 sx = TickEngine::DataToScreenX(s.x[i], mapXLo, mapXHi, ax.xLog, ax.xReverse, mapRect);
+                    const keel::f32 sy = TickEngine::DataToScreenY(s.y[i], mapYLo, mapYHi, yLog, ax.yReverse, mapRect);
+                    if (!keel::is_finite(sx) || !keel::is_finite(sy)) continue;
+                    if (sx < mapRect.x - 24.0f || sx > mapRect.Right() + 24.0f ||
+                        sy < mapRect.y - 24.0f || sy > mapRect.Bottom() + 24.0f) {
+                        continue;
+                    }
+
+                    // SizeData is marker area in points^2 (default 36 -> sqrt(36) = 6 px diameter)
+                    keel::f32 diam = base_diam;
+                    if (i < s.sizes.size() && keel::is_finite(s.sizes[i]) && s.sizes[i] > 0.0) {
+                        diam = keel::clamp(keel::as<keel::f32>(keel::sqrt(s.sizes[i])) * 1.15f, 2.0f, 64.0f);
+                    }
+
+                    Color pt_col = WithPlotAlpha(s.color, alpha);
+                    if (s.cdataCols == 3u && (i * 3u + 2u) < s.cdata.size()) {
+                        const keel::u8 r8 = keel::as<keel::u8>(keel::clamp(keel::round_i64(s.cdata[i * 3u + 0u] * 255.0), keel::i64(0), keel::i64(255)));
+                        const keel::u8 g8 = keel::as<keel::u8>(keel::clamp(keel::round_i64(s.cdata[i * 3u + 1u] * 255.0), keel::i64(0), keel::i64(255)));
+                        const keel::u8 b8 = keel::as<keel::u8>(keel::clamp(keel::round_i64(s.cdata[i * 3u + 2u] * 255.0), keel::i64(0), keel::i64(255)));
+                        pt_col = Color(r8, g8, b8, alpha);
+                    } else if (s.cdataCols == 1u && i < s.cdata.size()) {
+                        pt_col = SampleColormapLut(ax.colormapLut, s.cdata[i], clo, chi, alpha);
+                    } else if (s.markerEdgeMode == ColorMode::Fixed) {
+                        pt_col = WithPlotAlpha(s.markerEdgeColor, alpha);
+                    }
+
+                    const Color edge_col = (s.markerEdgeMode == ColorMode::Fixed)
+                        ? WithPlotAlpha(s.markerEdgeColor, alpha)
+                        : pt_col;
+                    const Color face_col = (s.markerFaceMode == ColorMode::Fixed)
+                        ? WithPlotAlpha(s.markerFaceColor, alpha)
+                        : Color(pt_col.r, pt_col.g, pt_col.b, keel::as<keel::u8>((keel::as<keel::u32>(alpha) * 190u) / 255u));
+
+                    MarkerPainter::DrawMarker(
+                        target,
+                        {sx, sy},
+                        mk,
+                        0.5f * diam,
+                        edge_col,
+                        s.markerEdgeMode != ColorMode::None,
+                        face_col,
+                        fill_marker,
+                        lw
+                    );
                 }
+            };
 
-                // MATLAB `SizeData` is marker area in points^2 (default 36 -> sqrt(36) = 6 px diameter)
-                keel::f32 diam = base_diam;
-                if (i < s.sizes.size() && keel::is_finite(s.sizes[i]) && s.sizes[i] > 0.0) {
-                    diam = keel::clamp(keel::as<keel::f32>(keel::sqrt(s.sizes[i])) * 1.15f, 2.0f, 64.0f);
+            bool drewGpu = false;
+            if (!canvas.UsesCpuFramebuffer() && surfaceCache != nullptr && n >= 256u &&
+                keel::is_finite(state.xLo) && keel::is_finite(state.xHi) && (state.xHi > state.xLo) &&
+                keel::is_finite(yLo) && keel::is_finite(yHi) && (yHi > yLo)) {
+                if (auto* gpuLayer = canvas.QueryRetainedLayerCanvas()) {
+                    const keel::f64 uLo = ax.xLog ? keel::log10(keel::max(1e-300, state.xLo)) : state.xLo;
+                    const keel::f64 uHi = ax.xLog ? keel::log10(keel::max(1e-300, state.xHi)) : state.xHi;
+                    const keel::f64 vLo = yLog ? keel::log10(keel::max(1e-300, yLo)) : yLo;
+                    const keel::f64 vHi = yLog ? keel::log10(keel::max(1e-300, yHi)) : yHi;
+                    const keel::f64 uAxisSpan = uHi - uLo;
+                    const keel::f64 vAxisSpan = vHi - vLo;
+                    if (uAxisSpan > 0.0 && vAxisSpan > 0.0 &&
+                        keel::is_finite(uLo) && keel::is_finite(uHi) &&
+                        keel::is_finite(vLo) && keel::is_finite(vHi)) {
+                        surfaceCache->EnsureLayerInstanceId();
+                        const keel::i32 cacheSeriesId = (s.nodeId >= 0)
+                            ? s.nodeId
+                            : -(keel::as<keel::i32>(ax.nodeId >= 0 ? ax.nodeId : 0) * 1024 + keel::as<keel::i32>(si) + 2);
+                        PlotSurfaceCacheEntry* ce = surfaceCache->FindOrAllocEntry(ax.nodeId, cacheSeriesId, si);
+                        if (ce != nullptr) ce->lastUsedTick = ++surfaceCache->tick;
+
+                        keel::Fnv1aHasher bh;
+                        bh.add_int(0x53435442424F5831ULL);
+                        bh.add_int(sceneGeneration);
+                        bh.add_int(ax.nodeId);
+                        bh.add_int(cacheSeriesId);
+                        bh.add_int(ax.xLog ? 1 : 0);
+                        bh.add_int(yLog ? 1 : 0);
+                        hashArrayFast(bh, s.x, sceneGeneration);
+                        hashArrayFast(bh, s.y, sceneGeneration);
+                        const keel::u64 bboxHash = bh.state;
+
+                        keel::f64 uMin = 0.0, uMax = 0.0, vMin = 0.0, vMax = 0.0;
+                        bool bboxOk = false;
+                        if (ce != nullptr && ce->bboxHash == bboxHash) {
+                            uMin = ce->uMin;
+                            uMax = ce->uMax;
+                            vMin = ce->vMin;
+                            vMax = ce->vMax;
+                            bboxOk = ce->bboxValid;
+                        } else {
+                            bool uHas = false, vHas = false;
+                            for (keel::usize i = 0u; i < n; ++i) {
+                                const keel::f64 xv = s.x[i];
+                                const keel::f64 yv = s.y[i];
+                                if (!keel::is_finite(xv) || !keel::is_finite(yv)) continue;
+                                if ((ax.xLog && xv <= 0.0) || (yLog && yv <= 0.0)) continue;
+                                const keel::f64 u = ax.xLog ? keel::log10(xv) : xv;
+                                const keel::f64 v = yLog ? keel::log10(yv) : yv;
+                                if (!keel::is_finite(u) || !keel::is_finite(v)) continue;
+                                if (!uHas) { uMin = uMax = u; uHas = true; }
+                                else { uMin = keel::min(uMin, u); uMax = keel::max(uMax, u); }
+                                if (!vHas) { vMin = vMax = v; vHas = true; }
+                                else { vMin = keel::min(vMin, v); vMax = keel::max(vMax, v); }
+                            }
+                            bboxOk = uHas && vHas;
+                            if (bboxOk) {
+                                if ((uMax - uMin) < 1e-12) {
+                                    const keel::f64 pad = 0.5 * keel::max(1e-9, uAxisSpan * 0.01);
+                                    uMin -= pad; uMax += pad;
+                                }
+                                if ((vMax - vMin) < 1e-12) {
+                                    const keel::f64 pad = 0.5 * keel::max(1e-9, vAxisSpan * 0.01);
+                                    vMin -= pad; vMax += pad;
+                                }
+                            }
+                            if (ce != nullptr) {
+                                ce->bboxHash = bboxHash;
+                                ce->uMin = uMin; ce->uMax = uMax;
+                                ce->vMin = vMin; ce->vMax = vMax;
+                                ce->bboxValid = bboxOk;
+                            }
+                        }
+
+                        if (bboxOk) {
+                            const keel::f32 effScale = keel::max(0.25f, canvas.GetScale());
+                            const keel::f32 maxDiam = s.sizes.empty() ? base_diam : 64.0f;
+                            const keel::i64 padPx = keel::as<keel::i64>(keel::ceil(
+                                keel::as<keel::f64>((0.55f * maxDiam + lw + 2.0f) * effScale)
+                            ));
+                            const BakedAxisSubWindow winX = ComputeBakedAxisSubWindow(
+                                uMin, uMax, uLo, uHi, keel::as<keel::f64>(pr.w * effScale), padPx
+                            );
+                            const BakedAxisSubWindow winY = ComputeBakedAxisSubWindow(
+                                vMin, vMax, vLo, vHi, keel::as<keel::f64>(pr.h * effScale), padPx
+                            );
+                            if (!winX.visible || !winY.visible) {
+                                continue;
+                            }
+                            if (winX.canBake && winY.canBake) {
+                                keel::i64 spanPxW = winX.spanPx;
+                                keel::i64 spanPxH = winY.spanPx;
+                                const keel::u64 domainKey = keel::hash_args(
+                                    0x53435432445F444BULL,
+                                    hashDoubleBits(winX.bakeLo),
+                                    hashDoubleBits(winX.bakeHi),
+                                    hashDoubleBits(winY.bakeLo),
+                                    hashDoubleBits(winY.bakeHi),
+                                    ax.xLog ? 1 : 0,
+                                    yLog ? 1 : 0,
+                                    keel::round_i64(keel::as<keel::f64>(effScale) * 100.0)
+                                );
+                                if (ce != nullptr) {
+                                    if (ce->layerDomainKey == domainKey) {
+                                        if (ce->lastSpanPxW >= 2 && keel::abs(spanPxW - ce->lastSpanPxW) <= 1) {
+                                            spanPxW = ce->lastSpanPxW;
+                                        }
+                                        if (ce->lastSpanPxH >= 2 && keel::abs(spanPxH - ce->lastSpanPxH) <= 1) {
+                                            spanPxH = ce->lastSpanPxH;
+                                        }
+                                    }
+                                    ce->layerDomainKey = domainKey;
+                                    ce->lastSpanPxW = spanPxW;
+                                    ce->lastSpanPxH = spanPxH;
+                                }
+                                const keel::i64 totalPxW = spanPxW + 2 * padPx;
+                                const keel::i64 totalPxH = spanPxH + 2 * padPx;
+                                const bool inFboCap = (totalPxW <= 4096 && totalPxH <= 4096);
+                                if (spanPxW >= 2 && spanPxH >= 2 && (inFboCap || surfaceCache->allowScaledLayerReuse)) {
+                                    const keel::f32 padLogical = keel::as<keel::f32>(padPx) / effScale;
+                                    const keel::f32 innerW = keel::as<keel::f32>(spanPxW) / effScale;
+                                    const keel::f32 innerH = keel::as<keel::f32>(spanPxH) / effScale;
+                                    const keel::f32 bakedW = keel::as<keel::f32>(totalPxW) / effScale;
+                                    const keel::f32 bakedH = keel::as<keel::f32>(totalPxH) / effScale;
+                                    const keel::f64 fx = ax.xReverse ? ((uHi - winX.bakeHi) / uAxisSpan) : ((winX.bakeLo - uLo) / uAxisSpan);
+                                    const keel::f64 fy = ax.yReverse ? ((winY.bakeLo - vLo) / vAxisSpan) : ((vHi - winY.bakeHi) / vAxisSpan);
+                                    const Rect destRect(
+                                        pr.x + keel::as<keel::f32>(fx) * pr.w - padLogical,
+                                        pr.y + keel::as<keel::f32>(fy) * pr.h - padLogical,
+                                        bakedW,
+                                        bakedH
+                                    );
+
+                                    keel::Fnv1aHasher lh;
+                                    lh.add_int(0x53435432445F4C59ULL);
+                                    lh.add_int(sceneGeneration);
+                                    lh.add_int(ax.nodeId);
+                                    lh.add_int(s.nodeId);
+                                    lh.add_bytes(mk.data(), mk.size());
+                                    lh.add_int(keel::round_i64(keel::as<keel::f64>(base_diam) * 100.0));
+                                    lh.add_int(alpha);
+                                    lh.add_int(fill_marker ? 1 : 0);
+                                    lh.add_int(s.color.r); lh.add_int(s.color.g); lh.add_int(s.color.b);
+                                    lh.add_int(keel::to_underlying(s.markerEdgeMode));
+                                    lh.add_int(s.markerEdgeColor.r); lh.add_int(s.markerEdgeColor.g); lh.add_int(s.markerEdgeColor.b);
+                                    lh.add_int(keel::to_underlying(s.markerFaceMode));
+                                    lh.add_int(s.markerFaceColor.r); lh.add_int(s.markerFaceColor.g); lh.add_int(s.markerFaceColor.b);
+                                    lh.add_int(keel::round_i64(keel::as<keel::f64>(lw) * 100.0));
+                                    lh.add_int(s.cdataCols);
+                                    lh.add_int(hashDoubleBits(clo));
+                                    lh.add_int(hashDoubleBits(chi));
+                                    lh.add_int(ax.xLog ? 1 : 0);
+                                    lh.add_int(yLog ? 1 : 0);
+                                    lh.add_int(ax.xReverse ? 1 : 0);
+                                    lh.add_int(ax.yReverse ? 1 : 0);
+                                    hashArrayFast(lh, s.x, sceneGeneration);
+                                    hashArrayFast(lh, s.y, sceneGeneration);
+                                    hashArrayFast(lh, s.sizes, sceneGeneration);
+                                    hashArrayFast(lh, s.cdata, sceneGeneration);
+                                    hashColormapLutDigest(lh, ax.colormapLut);
+                                    const keel::u64 baseLayerHash = lh.state;
+                                    if (winX.subWindowed || winY.subWindowed) {
+                                        lh.add_int(1);
+                                        lh.add_int(hashDoubleBits(winX.bakeLo));
+                                        lh.add_int(hashDoubleBits(winX.bakeHi));
+                                        lh.add_int(hashDoubleBits(winY.bakeLo));
+                                        lh.add_int(hashDoubleBits(winY.bakeHi));
+                                    }
+                                    const keel::u64 layerKey = keel::hash_args(
+                                        0x53435432445F4C59ULL,
+                                        surfaceCache->layerInstanceId,
+                                        surfaceCache->layerEpoch,
+                                        ax.nodeId,
+                                        s.nodeId,
+                                        si
+                                    );
+                                    const keel::u64 layerHash = lh.state;
+                                    if (inFboCap && gpuLayer->DrawCachedLayer(layerKey, layerHash, destRect)) {
+                                        drewGpu = true;
+                                    } else if (surfaceCache->allowScaledLayerReuse && ce != nullptr &&
+                                               ce->hasBakedWindow && ce->bakedBaseHash == baseLayerHash &&
+                                               ce->bakedInnerPxW > 0 && ce->bakedInnerPxH > 0) {
+                                        const keel::f64 visLoU = keel::max(uMin, uLo);
+                                        const keel::f64 visHiU = keel::min(uMax, uHi);
+                                        const keel::f64 visLoV = keel::max(vMin, vLo);
+                                        const keel::f64 visHiV = keel::min(vMax, vHi);
+                                        const keel::f64 epsU = uAxisSpan * 1e-6;
+                                        const keel::f64 epsV = vAxisSpan * 1e-6;
+                                        const bool bakedCoversView =
+                                            (visHiU < visLoU || (ce->bakedLoU <= visLoU + epsU && ce->bakedHiU >= visHiU - epsU)) &&
+                                            (visHiV < visLoV || (ce->bakedLoV <= visLoV + epsV && ce->bakedHiV >= visHiV - epsV));
+                                        if (bakedCoversView) {
+                                            const keel::f32 bInnerW = keel::as<keel::f32>((ce->bakedHiU - ce->bakedLoU) / uAxisSpan) * pr.w;
+                                            const keel::f32 bInnerH = keel::as<keel::f32>((ce->bakedHiV - ce->bakedLoV) / vAxisSpan) * pr.h;
+                                            const keel::f64 bFx = ax.xReverse ? ((uHi - ce->bakedHiU) / uAxisSpan) : ((ce->bakedLoU - uLo) / uAxisSpan);
+                                            const keel::f64 bFy = ax.yReverse ? ((ce->bakedLoV - vLo) / vAxisSpan) : ((vHi - ce->bakedHiV) / vAxisSpan);
+                                            const keel::f32 sPadW = (keel::as<keel::f32>(ce->bakedPadPx) / keel::as<keel::f32>(ce->bakedInnerPxW)) * bInnerW;
+                                            const keel::f32 sPadH = (keel::as<keel::f32>(ce->bakedPadPx) / keel::as<keel::f32>(ce->bakedInnerPxH)) * bInnerH;
+                                            const Rect scaledDest(
+                                                pr.x + keel::as<keel::f32>(bFx) * pr.w - sPadW,
+                                                pr.y + keel::as<keel::f32>(bFy) * pr.h - sPadH,
+                                                bInnerW + 2.0f * sPadW,
+                                                bInnerH + 2.0f * sPadH
+                                            );
+                                            if (gpuLayer->DrawCachedLayerScaled(layerKey, ce->bakedLayerHash, scaledDest, 1.75f)) {
+                                                drewGpu = true;
+                                            }
+                                        }
+                                    }
+                                    if (!drewGpu && inFboCap) {
+                                        const keel::f64 bakeXLo = ax.xLog ? keel::pow(10.0, winX.bakeLo) : winX.bakeLo;
+                                        const keel::f64 bakeXHi = ax.xLog ? keel::pow(10.0, winX.bakeHi) : winX.bakeHi;
+                                        const keel::f64 bakeYLo = yLog ? keel::pow(10.0, winY.bakeLo) : winY.bakeLo;
+                                        const keel::f64 bakeYHi = yLog ? keel::pow(10.0, winY.bakeHi) : winY.bakeHi;
+                                        DrawList localList;
+                                        DrawListRecorder localRec(localList, &canvas);
+                                        localRec.Begin(keel::as<keel::u32>(totalPxW), keel::as<keel::u32>(totalPxH), effScale);
+                                        emitScatter(localRec, Rect(padLogical, padLogical, innerW, innerH), bakeXLo, bakeXHi, bakeYLo, bakeYHi);
+                                        if (gpuLayer->BakeCachedLayer(layerKey, layerHash, Vec2{bakedW, bakedH}, localList)) {
+                                            if (ce != nullptr) {
+                                                ce->bakedInnerPxW = spanPxW;
+                                                ce->bakedInnerPxH = spanPxH;
+                                                ce->bakedPadPx = padPx;
+                                                ce->bakedBaseHash = baseLayerHash;
+                                                ce->bakedLayerHash = layerHash;
+                                                ce->bakedLoU = winX.bakeLo;
+                                                ce->bakedHiU = winX.bakeHi;
+                                                ce->bakedLoV = winY.bakeLo;
+                                                ce->bakedHiV = winY.bakeHi;
+                                                ce->hasBakedWindow = true;
+                                            }
+                                            drewGpu = gpuLayer->DrawCachedLayer(layerKey, layerHash, destRect);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
-
-                Color pt_col = WithPlotAlpha(s.color, alpha);
-                if (s.cdataCols == 3u && (i * 3u + 2u) < s.cdata.size()) {
-                    const keel::u8 r8 = keel::as<keel::u8>(keel::clamp(keel::round_i64(s.cdata[i * 3u + 0u] * 255.0), keel::i64(0), keel::i64(255)));
-                    const keel::u8 g8 = keel::as<keel::u8>(keel::clamp(keel::round_i64(s.cdata[i * 3u + 1u] * 255.0), keel::i64(0), keel::i64(255)));
-                    const keel::u8 b8 = keel::as<keel::u8>(keel::clamp(keel::round_i64(s.cdata[i * 3u + 2u] * 255.0), keel::i64(0), keel::i64(255)));
-                    pt_col = Color(r8, g8, b8, alpha);
-                } else if (s.cdataCols == 1u && i < s.cdata.size()) {
-                    pt_col = SampleColormapLut(ax.colormapLut, s.cdata[i], clo, chi, alpha);
-                } else if (s.markerEdgeMode == ColorMode::Fixed) {
-                    pt_col = WithPlotAlpha(s.markerEdgeColor, alpha);
-                }
-
-                const Color edge_col = (s.markerEdgeMode == ColorMode::Fixed)
-                    ? WithPlotAlpha(s.markerEdgeColor, alpha)
-                    : pt_col;
-                const Color face_col = (s.markerFaceMode == ColorMode::Fixed)
-                    ? WithPlotAlpha(s.markerFaceColor, alpha)
-                    : Color(pt_col.r, pt_col.g, pt_col.b, keel::as<keel::u8>((keel::as<keel::u32>(alpha) * 190u) / 255u));
-
-                MarkerPainter::DrawMarker(
-                    canvas,
-                    {sx, sy},
-                    mk,
-                    0.5f * diam,
-                    edge_col,
-                    s.markerEdgeMode != ColorMode::None,
-                    face_col,
-                    fill_marker,
-                    keel::max(1.0f, s.lineWidth)
-                );
+            }
+            if (!drewGpu) {
+                emitScatter(canvas, pr, state.xLo, state.xHi, yLo, yHi);
             }
         } else if (s.kind == ChartKind::Quiver) {
             const keel::usize n = keel::min(keel::min(s.x.size(), s.y.size()), keel::min(s.aux1.size(), s.aux2.size()));

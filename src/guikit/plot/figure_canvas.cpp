@@ -751,52 +751,52 @@ void HashAxesStateForCache(keel::Fnv1aHasher& h, const AxesInteractiveState& s) 
     h.add_bytes(s.colormapOverride.data(), s.colormapOverride.size());
 }
 
-[[nodiscard]] keel::u64 ComputeSingleAxesCacheHash(
+[[nodiscard]] bool AxesHasWidthDependentClientLod(const AxesSceneView& ax) noexcept {
+    if (ax.is3D || ax.polar) return false;
+    for (keel::usize i = 0u; i < ax.series.size(); ++i) {
+        const SeriesSceneView& sd = ax.series[i];
+        if (!sd.visible || sd.isPreDecimated || sd.is3D) continue;
+        if ((sd.kind == ChartKind::Line || sd.kind == ChartKind::Stairs || sd.kind == ChartKind::Area) &&
+            keel::min(sd.x.size(), sd.y.size()) > 800u) {
+            return true;
+        }
+    }
+    return false;
+}
+
+[[nodiscard]] keel::u64 ComputeSingleAxesContentHash(
     const FigureSceneView& fig,
     const AxesSceneView& ax,
     const AxesInteractiveState& st,
-    const ResolvedAxesBox& localBox,
-    Rect tileRect,
-    keel::f32 scale
+    keel::ArrayRef<AxesInteractiveState> allStates,
+    keel::i32 focusedAxesId,
+    keel::f32 scale,
+    keel::u32 finalizedWidthBucket,
+    bool opaqueTileBg = true
 ) noexcept {
     keel::Fnv1aHasher h;
+    h.add_int(0x4158434E543031ULL);
     h.add_int(fig.figNodeId);
     h.add_int(fig.sceneGeneration);
+    if (AxesHasWidthDependentClientLod(ax)) {
+        h.add_int(finalizedWidthBucket);
+    }
+    h.add_int(opaqueTileBg ? 1 : 0);
+    h.add_int(focusedAxesId);
     h.add_int(keel::to_underlying(fig.canvasTheme));
     h.add_int(keel::to_underlying(fig.seriesPalette));
     h.add_int(fig.hasCustomSeriesPalette ? 1 : 0);
     h.add_int(fig.bgColor.r); h.add_int(fig.bgColor.g); h.add_int(fig.bgColor.b);
-    h.add_int(keel::round_i64(tileRect.w));
-    h.add_int(keel::round_i64(tileRect.h));
     h.add_int(keel::round_i64(keel::as<keel::f64>(scale) * 100.0));
-    auto hashRect = [&](Rect r) noexcept {
-        h.add_int(keel::round_i64(keel::as<keel::f64>(r.x) * 4.0));
-        h.add_int(keel::round_i64(keel::as<keel::f64>(r.y) * 4.0));
-        h.add_int(keel::round_i64(keel::as<keel::f64>(r.w) * 4.0));
-        h.add_int(keel::round_i64(keel::as<keel::f64>(r.h) * 4.0));
-    };
-    hashRect(localBox.cellBoundRect);
-    hashRect(localBox.cardRect);
-    hashRect(localBox.plotRect);
-    hashRect(localBox.colorbarRect);
-    hashRect(localBox.legendRect);
-    h.add_int(keel::round_i64(keel::as<keel::f64>(localBox.tickFontSize) * 100.0));
-    h.add_int(keel::round_i64(keel::as<keel::f64>(localBox.labelFontSize) * 100.0));
-    h.add_int(keel::round_i64(keel::as<keel::f64>(localBox.titleFontSize) * 100.0));
-    h.add_int(keel::round_i64(keel::as<keel::f64>(localBox.subtitleFontSize) * 100.0));
-    h.add_int(keel::round_i64(keel::as<keel::f64>(localBox.colorbarFontSize) * 100.0));
-    h.add_int(keel::round_i64(keel::as<keel::f64>(localBox.legendFontSize) * 100.0));
-    h.add_int(localBox.hasColorbar ? 1 : 0);
-    h.add_int(localBox.colorbarHorizontal ? 1 : 0);
-    h.add_int(localBox.hasLegend ? 1 : 0);
-    h.add_int(localBox.showTitle ? 1 : 0);
-    h.add_int(localBox.showSubtitle ? 1 : 0);
-    h.add_int(localBox.showAxisLabels ? 1 : 0);
-    h.add_int(localBox.showTickLabels ? 1 : 0);
-    h.add_int(localBox.showColorbarTicks ? 1 : 0);
-    h.add_int(localBox.showColorbarLabel ? 1 : 0);
     HashSingleAxesForCache(h, ax);
     HashAxesStateForCache(h, st);
+    for (keel::usize i = 0u; i < allStates.size(); ++i) {
+        h.add_int(allStates[i].axesNodeId);
+        h.add_int(allStates[i].hasColorbarOverride ? 1 : 0);
+        h.add_int(allStates[i].overrideColorbarVisible ? 1 : 0);
+        h.add_int(allStates[i].hasLegendOverride ? 1 : 0);
+        h.add_int(allStates[i].overrideLegendVisible ? 1 : 0);
+    }
     return h.state;
 }
 
@@ -1014,11 +1014,18 @@ void HashQuantizedTileAxis(keel::Fnv1aHasher& h, keel::f64 limLo, keel::f64 limH
     keel::ArrayRef<AxesInteractiveState> states,
     Rect bounds,
     keel::i32 focusedAxesId,
-    keel::f32 scale
+    keel::f32 scale,
+    keel::u32 finalizedWidthBucket
 ) noexcept {
     keel::Fnv1aHasher h;
     h.add_int(fig.figNodeId);
     h.add_int(fig.sceneGeneration);
+    for (keel::usize a = 0u; a < fig.axes.size(); ++a) {
+        if (AxesHasWidthDependentClientLod(fig.axes[a])) {
+            h.add_int(finalizedWidthBucket);
+            break;
+        }
+    }
     h.add_int(focusedAxesId);
     h.add_int(fig.superTitleVisible ? 1 : 0);
     h.add_bytes(fig.superTitle.data(), fig.superTitle.size());
@@ -1070,6 +1077,16 @@ void FigureCanvas::Reset() noexcept {
     m_frameArena.reset();
     m_lastNotifiedViewportW = 0u;
     m_lastNotifiedViewportH = 0u;
+    m_axesBakedGeoms.clear();
+    m_prevObservedBounds = {};
+    m_prevUiViewport = {};
+    m_prevOptFixedW = -1.0f;
+    m_prevOptFixedH = -1.0f;
+    m_lastResizeSec = -100.0;
+    m_lastResizeFrame = 0u;
+    m_frozenFinalizeApproxW = 0u;
+    m_resizeActive = false;
+    m_pendingResizeViewportNotify = false;
     m_hasHoverReadout = false;
     m_hoveredSubplotId = -1;
     m_hasHoverTip = false;
@@ -1784,6 +1801,16 @@ FigureCanvasResponse FigureCanvas::Render(
         m_lastNotifiedViewportW = 0u;
         m_lastNotifiedViewportH = 0u;
         m_lastEmittedHostLodHash = 0u;
+        m_axesBakedGeoms.clear();
+        m_prevObservedBounds = {};
+        m_prevUiViewport = {};
+        m_prevOptFixedW = -1.0f;
+        m_prevOptFixedH = -1.0f;
+        m_lastResizeSec = -100.0;
+        m_lastResizeFrame = 0u;
+        m_frozenFinalizeApproxW = 0u;
+        m_resizeActive = false;
+        m_pendingResizeViewportNotify = false;
         m_hasHoverTip = false;
         m_hoveredSubplotId = -1;
         m_dragMoved = false;
@@ -1851,7 +1878,46 @@ FigureCanvasResponse FigureCanvas::Render(
         }
     }
 
-    const keel::u32 approxW = keel::max<keel::u32>(200u, keel::as<keel::u32>(m_lastCanvasBounds.w > 10.0f ? m_lastCanvasBounds.w : 800.0f));
+    const keel::f64 nowSec = ui.GetCurrentTimeSec();
+    const keel::u64 frameIdx = ui.GetFrameIndex();
+    m_frameTimeSec = nowSec;
+    m_frameIndex = frameIdx;
+    const Vec2 curUiVp = ui.GetLogicalViewport();
+    const keel::f32 curOptW = opts.width.IsFixed() ? opts.width.Dp() : -1.0f;
+    const keel::f32 curOptH = opts.height.IsFixed() ? opts.height.Dp() : -1.0f;
+    if (m_prevUiViewport.x <= 4.0f) {
+        m_prevUiViewport = curUiVp;
+        m_prevOptFixedW = curOptW;
+        m_prevOptFixedH = curOptH;
+    } else if (keel::abs(curUiVp.x - m_prevUiViewport.x) > 0.5f ||
+               keel::abs(curUiVp.y - m_prevUiViewport.y) > 0.5f ||
+               keel::abs(curOptW - m_prevOptFixedW) > 0.5f ||
+               keel::abs(curOptH - m_prevOptFixedH) > 0.5f) {
+        m_prevUiViewport = curUiVp;
+        m_prevOptFixedW = curOptW;
+        m_prevOptFixedH = curOptH;
+        if (m_prevObservedBounds.w > 4.0f) {
+            m_lastResizeSec = nowSec;
+            m_lastResizeFrame = frameIdx;
+            m_resizeActive = true;
+        }
+    }
+    if (m_resizeActive) {
+        const bool settledByTime = (nowSec - m_lastResizeSec) >= 0.09;
+        const bool settledByIdleFrames = (nowSec == m_lastResizeSec) && (frameIdx >= m_lastResizeFrame + 3u);
+        if (settledByTime || settledByIdleFrames) {
+            m_resizeActive = false;
+        } else {
+            ui.RequestRepaint(2);
+        }
+    }
+
+    const keel::u32 rawApproxW = keel::max<keel::u32>(200u, keel::as<keel::u32>(m_lastCanvasBounds.w > 10.0f ? m_lastCanvasBounds.w : 800.0f));
+    if (!m_resizeActive || m_frozenFinalizeApproxW == 0u) {
+        m_frozenFinalizeApproxW = rawApproxW;
+    }
+    const keel::u32 approxW = m_resizeActive ? m_frozenFinalizeApproxW : rawApproxW;
+    m_frameFinalizedBucket = approxW / 32u;
     const bool curIdeDark = ui.GetTheme().palette.background.IsDarkSurface();
     if (rawScene.ok && rawScene.canvasTheme == FigureCanvasTheme::FollowIde && opts.host != nullptr) {
         const Color expectedBg = curIdeDark ? Color(20u, 24u, 32u, 255u) : Color(255u, 255u, 255u, 255u);
@@ -2466,7 +2532,7 @@ FigureCanvasResponse FigureCanvas::Render(
 
     const keel::f32 curScale = (ui.GetCanvas() != nullptr) ? ui.GetCanvas()->GetScale() : 1.0f;
     keel::Fnv1aHasher dmgH;
-    dmgH.state = ComputeSceneCacheHash(scene, m_axesStates.as_ref(), m_lastCanvasBounds, effectiveFocusedId, curScale);
+    dmgH.state = ComputeSceneCacheHash(scene, m_axesStates.as_ref(), m_lastCanvasBounds, effectiveFocusedId, curScale, m_frameFinalizedBucket);
     dmgH.add_int(m_hoveredSubplotId);
     dmgH.add_int(m_hoveredRulerAxesId);
     dmgH.add_int(keel::to_underlying(m_hoveredRulerZone));
@@ -2475,6 +2541,7 @@ FigureCanvasResponse FigureCanvas::Render(
     dmgH.add_int(m_pinnedTips.size());
     dmgH.add_int(m_hasHoverTip ? 1 : 0);
     dmgH.add_int(keel::to_underlying(m_dragMode));
+    dmgH.add_int(m_resizeActive ? 1 : 0);
     if (m_dragMode == DragMode::BoxZoom) {
         const KeyModifiers km = ui.GetKeyModifiers();
         dmgH.add_int(km.ctrl ? 1 : 0);
@@ -2512,9 +2579,19 @@ FigureCanvasResponse FigureCanvas::Render(
                 .width = fitW ? AxisSize(SizeMode::Fit) : AxisSize(SizeMode::Stretch),
                 .height = fitH ? AxisSize(SizeMode::Fit) : AxisSize(SizeMode::Stretch),
             },
-            [self](ICanvas& canvas, Rect bounds, const Response& state, const UiTheme& /*th*/) {
+            [self, uiPtr = &ui](ICanvas& canvas, Rect bounds, const Response& state, const UiTheme& /*th*/) {
                 if (bounds.w < 4.0f || bounds.h < 4.0f) return;
                 self->m_lastCanvasBounds = bounds;
+                if (self->m_prevObservedBounds.w <= 4.0f || self->m_prevObservedBounds.h <= 4.0f) {
+                    self->m_prevObservedBounds = bounds;
+                } else if (keel::abs(bounds.w - self->m_prevObservedBounds.w) > 0.5f ||
+                           keel::abs(bounds.h - self->m_prevObservedBounds.h) > 0.5f) {
+                    self->m_prevObservedBounds = bounds;
+                    self->m_lastResizeSec = self->m_frameTimeSec;
+                    self->m_lastResizeFrame = self->m_frameIndex;
+                    self->m_resizeActive = true;
+                    uiPtr->RequestRepaint(2);
+                }
 
                 const FigureSceneView& fscene = self->m_frameScene;
                 const keel::i32 focusedId = self->m_frameFocusedId;
@@ -2525,19 +2602,19 @@ FigureCanvasResponse FigureCanvas::Render(
                 );
 
                 const keel::u64 curHash = ComputeSceneCacheHash(
-                    fscene, self->m_axesStates.as_ref(), bounds, focusedId, canvas.GetScale()
+                    fscene, self->m_axesStates.as_ref(), bounds, focusedId, canvas.GetScale(), self->m_frameFinalizedBucket
                 );
                 const bool interactiveDrag =
                     (self->m_dragMode == DragMode::Orbit3D || self->m_dragMode == DragMode::Pan);
                 bool restored = false;
                 if (auto* gpuLayer = canvas.QueryRetainedLayerCanvas()) {
-                    const bool isMultiSubplot =
-                        (focusedId < 0 && fscene.axes.size() > 1u &&
-                         fscene.axes.size() == self->m_layoutBoxes.size());
+                    const bool hasAxes =
+                        (!fscene.axes.empty() && fscene.axes.size() == self->m_layoutBoxes.size());
+                    const bool isMultiSubplot = (focusedId < 0 && fscene.axes.size() > 1u && hasAxes);
                     bool usePerAxes = false;
                     keel::Array<Rect> tiles;
                     keel::Array<keel::u8> overlapsOther;
-                    if (isMultiSubplot) {
+                    if (hasAxes) {
                         const bool hasSuperTitle =
                             fscene.superTitleVisible && !fscene.superTitle.empty() && self->m_superTitleRect.h > 4.0f;
                         const keel::usize nAx = fscene.axes.size();
@@ -2547,26 +2624,28 @@ FigureCanvasResponse FigureCanvas::Render(
                             tiles.push_back(ComputeAxesCacheTile(bounds, self->m_superTitleRect, hasSuperTitle, fscene.axes[i], self->m_layoutBoxes[i]));
                         }
                         bool anyOverlaps = false;
-                        for (keel::usize i = 0u; i < nAx; ++i) {
-                            if (self->m_layoutBoxes[i].plotRect.w < 4.0f || self->m_layoutBoxes[i].plotRect.h < 4.0f) continue;
-                            const Rect ti = tiles[i];
-                            if (ti.w < 8.0f || ti.h < 8.0f) continue;
-                            for (keel::usize j = i + 1u; j < nAx; ++j) {
-                                if (self->m_layoutBoxes[j].plotRect.w < 4.0f || self->m_layoutBoxes[j].plotRect.h < 4.0f) continue;
-                                const Rect tj = tiles[j];
-                                if (tj.w < 8.0f || tj.h < 8.0f) continue;
-                                const keel::f32 ovX = keel::min(ti.Right(), tj.Right()) - keel::max(ti.x, tj.x);
-                                const keel::f32 ovY = keel::min(ti.Bottom(), tj.Bottom()) - keel::max(ti.y, tj.y);
-                                if (ovX > 0.25f && ovY > 0.25f) {
-                                    overlapsOther[i] = 1u;
-                                    overlapsOther[j] = 1u;
-                                    anyOverlaps = true;
+                        if (isMultiSubplot) {
+                            for (keel::usize i = 0u; i < nAx; ++i) {
+                                if (self->m_layoutBoxes[i].plotRect.w < 4.0f || self->m_layoutBoxes[i].plotRect.h < 4.0f) continue;
+                                const Rect ti = tiles[i];
+                                if (ti.w < 8.0f || ti.h < 8.0f) continue;
+                                for (keel::usize j = i + 1u; j < nAx; ++j) {
+                                    if (self->m_layoutBoxes[j].plotRect.w < 4.0f || self->m_layoutBoxes[j].plotRect.h < 4.0f) continue;
+                                    const Rect tj = tiles[j];
+                                    if (tj.w < 8.0f || tj.h < 8.0f) continue;
+                                    const keel::f32 ovX = keel::min(ti.Right(), tj.Right()) - keel::max(ti.x, tj.x);
+                                    const keel::f32 ovY = keel::min(ti.Bottom(), tj.Bottom()) - keel::max(ti.y, tj.y);
+                                    if (ovX > 2.0f && ovY > 2.0f) {
+                                        overlapsOther[i] = 1u;
+                                        overlapsOther[j] = 1u;
+                                        anyOverlaps = true;
+                                    }
                                 }
                             }
                         }
-                        // Use unified per-axes layers in Idle, Hover, BoxZoom, Wheel, Orbit3D, and Pan;
+                        // Use unified per-axes layers in Idle, Hover, BoxZoom, Wheel, Orbit3D, Pan, and Live Resize;
                         // only fall back to whole-figure FBO when idle with overlapping custom inset axes.
-                        usePerAxes = (!anyOverlaps || interactiveDrag || self->m_wheelLodPending);
+                        usePerAxes = (!anyOverlaps || interactiveDrag || self->m_wheelLodPending || self->m_resizeActive);
                     }
 
                     if (usePerAxes) {
@@ -2577,6 +2656,19 @@ FigureCanvasResponse FigureCanvas::Render(
                         canvas.PushClip(bounds);
                         FigurePainter::PaintFigureBackdropAndSuperTitle(canvas, bounds, fscene, self->m_superTitleRect);
 
+                        auto findOrAddGeom = [&](keel::i32 axId) -> FigureCanvas::AxesBakedGeom* {
+                            for (keel::usize g = 0u; g < self->m_axesBakedGeoms.size(); ++g) {
+                                if (self->m_axesBakedGeoms[g].axesNodeId == axId) {
+                                    return &self->m_axesBakedGeoms[g];
+                                }
+                            }
+                            FigureCanvas::AxesBakedGeom ng{};
+                            ng.axesNodeId = axId;
+                            self->m_axesBakedGeoms.push_back(ng);
+                            return &self->m_axesBakedGeoms.back();
+                        };
+
+                        self->m_surfaceCache.allowScaledLayerReuse = self->m_resizeActive;
                         for (keel::usize i = 0u; i < nAx; ++i) {
                             const AxesSceneView& ax = fscene.axes[i];
                             const ResolvedAxesBox& box = self->m_layoutBoxes[i];
@@ -2602,11 +2694,93 @@ FigureCanvasResponse FigureCanvas::Render(
                             const Rect tile = tiles[i];
                             const keel::i32 pw = keel::max(1, keel::round_i32(tile.w * scale));
                             const keel::i32 ph = keel::max(1, keel::round_i32(tile.h * scale));
-                            const bool useAxesLayer =
+                            const bool canUseAxesLayer =
                                 !isActivelyDragged && (overlapsOther[i] == 0u) &&
                                 tile.w >= 8.0f && tile.h >= 8.0f && pw <= 4096 && ph <= 4096;
 
-                            if (useAxesLayer) {
+                            if (self->m_resizeActive && !isActivelyDragged) {
+                                if ((ax.is3D || ax.polar) && tile.w >= 8.0f && tile.h >= 8.0f) {
+                                    const bool opaqueBg = (overlapsOther[i] == 0u);
+                                    const Rect isoClip = (!opaqueBg && box.cellBoundRect.w > 8.0f && box.cellBoundRect.h > 8.0f)
+                                        ? box.cellBoundRect
+                                        : tile;
+                                    FigureCanvas::AxesBakedGeom* geom = findOrAddGeom(ax.nodeId);
+                                    const ResolvedAxesBox localBox = OffsetResolvedAxesBox(box, -tile.x, -tile.y);
+                                    const keel::u64 axesLayerKey = keel::hash_args(
+                                        0x4641584C5F4C5952ULL,
+                                        self->m_layerInstanceId,
+                                        self->m_layerEpoch,
+                                        state.id.value,
+                                        fscene.figNodeId,
+                                        ax.nodeId
+                                    );
+                                    const keel::u64 axesContentHash = ComputeSingleAxesContentHash(
+                                        fscene, ax, *stPtr, self->m_axesStates.as_ref(), focusedId, scale, self->m_frameFinalizedBucket, opaqueBg
+                                    );
+                                    bool drewIso = false;
+                                    if (geom != nullptr && geom->contentHash == axesContentHash &&
+                                        keel::abs(geom->localPlotRect.w - localBox.plotRect.w) < 0.5f &&
+                                        keel::abs(geom->localPlotRect.h - localBox.plotRect.h) < 0.5f &&
+                                        gpuLayer->DrawCachedLayer(axesLayerKey, axesContentHash, tile)) {
+                                        drewIso = true;
+                                    } else if (geom != nullptr && geom->tileSize.x >= 8.0f && geom->tileSize.y >= 8.0f &&
+                                               geom->localPlotRect.w >= 4.0f && geom->localPlotRect.h >= 4.0f) {
+                                        const keel::f32 sIso = keel::min(
+                                            box.plotRect.w / geom->localPlotRect.w,
+                                            box.plotRect.h / geom->localPlotRect.h
+                                        );
+                                        const Vec2 oldC = geom->localPlotRect.Center();
+                                        const Vec2 newC = box.plotRect.Center();
+                                        const Rect isoDest(
+                                            newC.x - oldC.x * sIso,
+                                            newC.y - oldC.y * sIso,
+                                            geom->tileSize.x * sIso,
+                                            geom->tileSize.y * sIso
+                                        );
+                                        canvas.PushClip(isoClip);
+                                        if (opaqueBg) {
+                                            canvas.DrawRect(isoClip, fscene.bgColor);
+                                        }
+                                        drewIso = gpuLayer->DrawCachedLayerScaled(axesLayerKey, axesContentHash, isoDest, 1.75f);
+                                        canvas.PopClip();
+                                    }
+                                    if (!drewIso) {
+                                        if (pw <= 4096 && ph <= 4096) {
+                                            DrawList localList;
+                                            DrawListRecorder localRec(localList, &canvas);
+                                            localRec.Begin(keel::as<keel::u32>(pw), keel::as<keel::u32>(ph), scale);
+                                            if (opaqueBg) {
+                                                localRec.DrawRect(Rect(0.0f, 0.0f, tile.w, tile.h), fscene.bgColor);
+                                            }
+                                            FigurePainter::PaintSingleAxes(
+                                                localRec, fscene, ax, *stPtr, localBox, fscene.bgColor, false, accent, &self->m_surfaceCache
+                                            );
+                                            if (gpuLayer->BakeCachedLayer(axesLayerKey, axesContentHash, Vec2{tile.w, tile.h}, localList)) {
+                                                if (geom != nullptr) {
+                                                    geom->contentHash = axesContentHash;
+                                                    geom->tileSize = Vec2{tile.w, tile.h};
+                                                    geom->localPlotRect = localBox.plotRect;
+                                                }
+                                                keel::discard(gpuLayer->DrawCachedLayer(axesLayerKey, axesContentHash, tile));
+                                            } else {
+                                                FigurePainter::PaintSingleAxes(
+                                                    canvas, fscene, ax, *stPtr, box, fscene.bgColor, false, accent, &self->m_surfaceCache
+                                                );
+                                            }
+                                        } else {
+                                            FigurePainter::PaintSingleAxes(
+                                                canvas, fscene, ax, *stPtr, box, fscene.bgColor, false, accent, &self->m_surfaceCache
+                                            );
+                                        }
+                                    }
+                                } else {
+                                    // 2D Cartesian axes render razor-sharp chrome/text live while dense data layers blit scaled
+                                    FigurePainter::PaintSingleAxes(
+                                        canvas, fscene, ax, *stPtr, box, fscene.bgColor, false, accent, &self->m_surfaceCache
+                                    );
+                                }
+                            } else if (canUseAxesLayer) {
+                                FigureCanvas::AxesBakedGeom* geom = findOrAddGeom(ax.nodeId);
                                 const ResolvedAxesBox localBox = OffsetResolvedAxesBox(box, -tile.x, -tile.y);
                                 const keel::u64 axesLayerKey = keel::hash_args(
                                     0x4641584C5F4C5952ULL,
@@ -2616,8 +2790,15 @@ FigureCanvasResponse FigureCanvas::Render(
                                     fscene.figNodeId,
                                     ax.nodeId
                                 );
-                                const keel::u64 axesHash = ComputeSingleAxesCacheHash(fscene, ax, *stPtr, localBox, tile, scale);
-                                if (!gpuLayer->DrawCachedLayer(axesLayerKey, axesHash, tile)) {
+                                const keel::u64 axesContentHash = ComputeSingleAxesContentHash(
+                                    fscene, ax, *stPtr, self->m_axesStates.as_ref(), focusedId, scale, self->m_frameFinalizedBucket, true
+                                );
+                                const bool plotRectMatches = (geom != nullptr &&
+                                    geom->contentHash == axesContentHash &&
+                                    keel::abs(geom->localPlotRect.w - localBox.plotRect.w) < 0.5f &&
+                                    keel::abs(geom->localPlotRect.h - localBox.plotRect.h) < 0.5f);
+                                if (!(plotRectMatches && gpuLayer->DrawCachedLayer(axesLayerKey, axesContentHash, tile))) {
+                                    self->m_surfaceCache.allowScaledLayerReuse = false;
                                     DrawList localList;
                                     DrawListRecorder localRec(localList, &canvas);
                                     localRec.Begin(keel::as<keel::u32>(pw), keel::as<keel::u32>(ph), scale);
@@ -2625,13 +2806,19 @@ FigureCanvasResponse FigureCanvas::Render(
                                     FigurePainter::PaintSingleAxes(
                                         localRec, fscene, ax, *stPtr, localBox, fscene.bgColor, false, accent, &self->m_surfaceCache
                                     );
-                                    if (gpuLayer->BakeCachedLayer(axesLayerKey, axesHash, Vec2{tile.w, tile.h}, localList)) {
-                                        keel::discard(gpuLayer->DrawCachedLayer(axesLayerKey, axesHash, tile));
+                                    if (gpuLayer->BakeCachedLayer(axesLayerKey, axesContentHash, Vec2{tile.w, tile.h}, localList)) {
+                                        if (geom != nullptr) {
+                                            geom->contentHash = axesContentHash;
+                                            geom->tileSize = Vec2{tile.w, tile.h};
+                                            geom->localPlotRect = localBox.plotRect;
+                                        }
+                                        keel::discard(gpuLayer->DrawCachedLayer(axesLayerKey, axesContentHash, tile));
                                     } else {
                                         FigurePainter::PaintSingleAxes(
                                             canvas, fscene, ax, *stPtr, box, fscene.bgColor, false, accent, &self->m_surfaceCache
                                         );
                                     }
+                                    self->m_surfaceCache.allowScaledLayerReuse = self->m_resizeActive;
                                 }
                             } else {
                                 FigurePainter::PaintSingleAxes(
@@ -2639,6 +2826,7 @@ FigureCanvasResponse FigureCanvas::Render(
                                 );
                             }
                         }
+                        self->m_surfaceCache.allowScaledLayerReuse = false;
 
                         FigurePainter::PaintFigureAnnotations(canvas, bounds, fscene);
                         canvas.PopClip();
@@ -2861,9 +3049,21 @@ FigureCanvasResponse FigureCanvas::Render(
                 if (curVw > 1140u || curVh > 780u) {
                     EmitViewportOverrides(scene, opts.host);
                 }
-            } else if (keel::abs(keel::as<keel::i32>(curVw) - keel::as<keel::i32>(m_lastNotifiedViewportW)) > 180 ||
-                       keel::abs(keel::as<keel::i32>(curVh) - keel::as<keel::i32>(m_lastNotifiedViewportH)) > 140) {
-                EmitViewportOverrides(scene, opts.host);
+            } else {
+                const bool vpShifted =
+                    keel::abs(keel::as<keel::i32>(curVw) - keel::as<keel::i32>(m_lastNotifiedViewportW)) > 180 ||
+                    keel::abs(keel::as<keel::i32>(curVh) - keel::as<keel::i32>(m_lastNotifiedViewportH)) > 140;
+                if (vpShifted) {
+                    if (m_resizeActive) {
+                        m_pendingResizeViewportNotify = true;
+                    } else {
+                        m_pendingResizeViewportNotify = false;
+                        EmitViewportOverrides(scene, opts.host);
+                    }
+                } else if (!m_resizeActive && m_pendingResizeViewportNotify) {
+                    m_pendingResizeViewportNotify = false;
+                    EmitViewportOverrides(scene, opts.host);
+                }
             }
         }
     }

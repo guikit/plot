@@ -13,7 +13,9 @@ public:
         const AxesSceneView& ax,
         const AxesInteractiveState& state,
         const ResolvedAxesBox& box,
-        Color figBg = Color::DefaultLightInk()
+        Color figBg = Color::DefaultLightInk(),
+        PlotSurfaceCache* surfaceCache = nullptr,
+        keel::u64 sceneGeneration = 0u
     );
 };
 
