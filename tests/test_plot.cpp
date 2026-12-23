@@ -1017,8 +1017,8 @@ void TestFigureCanvasManipulationCursors() {
     using namespace guikit::plot;
     keel::Arena arena(64u * 1024u);
 
-    auto renderFrame = [](Context& ui, FigureCanvas& fc, const FigureSceneView& scene, Vec2 mouse, bool leftDown) {
-        NullCanvas nullCanvas;
+    NullCanvas sharedNullCanvas;
+    auto renderFrame = [&sharedNullCanvas](Context& ui, FigureCanvas& fc, const FigureSceneView& scene, Vec2 mouse, bool leftDown) {
         ui.BeginFrame({480.0f, 360.0f});
         ui.OnMouseMove(mouse);
         if (leftDown) {
@@ -1029,7 +1029,7 @@ void TestFigureCanvasManipulationCursors() {
         FigureCanvasOptions opts;
         opts.showToolbar = false;
         keel::discard(fc.Render(ui, scene, opts));
-        ui.EndFrame(nullCanvas);
+        ui.EndFrame(sharedNullCanvas);
     };
 
     // 1. 2D axes: Default at rest, Grabbing during pan drag, Crosshair for BoxZoom & DataCursor inside plotRect
@@ -8585,6 +8585,124 @@ int main(int argc, char** argv) { // keel-lint: ignore
             Check(seed3D == 1u && iSpy.drawScene3DCount == 0u && iSpy.saw3DScaled,
                   "Overlapping 3D inset axes seeds layer once on resize start and reuses isotropically with zero rebuilds");
         }
+    }
+
+    // FiguresGallery toolbar Collapse All / Expand All compact buttons & C++ API
+    {
+        using namespace guikit;
+        using namespace guikit::plot;
+
+        InMemoryFigureHost host;
+        auto& f1 = host.AddFigure("One");
+        auto& f2 = host.AddFigure("Two");
+        auto& f3 = host.AddFigure("Three");
+        const keel::f64 xs[2] = {0.0, 1.0};
+        const keel::f64 ys[2] = {0.0, 1.0};
+        f1.AddAxes().AddLine("l1", keel::ArrayRef<keel::f64>(xs, 2u), keel::ArrayRef<keel::f64>(ys, 2u));
+        f2.AddAxes().AddLine("l2", keel::ArrayRef<keel::f64>(xs, 2u), keel::ArrayRef<keel::f64>(ys, 2u));
+        f3.AddAxes().AddLine("l3", keel::ArrayRef<keel::f64>(xs, 2u), keel::ArrayRef<keel::f64>(ys, 2u));
+        const keel::i32 id1 = f1.figNodeId;
+        const keel::i32 id2 = f2.figNodeId;
+        const keel::i32 id3 = f3.figNodeId;
+
+        FiguresGallery gallery(1u);
+        FiguresGalleryOptions opts;
+        opts.compactLayout = true;
+        opts.allowCloseFigure = true;
+        opts.collapsibleSingleColumn = true;
+
+        TestDriver drv({320.0f, 700.0f});
+        drv.Mount([&](Context& ui) {
+            gallery.Render(ui, host, opts);
+        });
+        drv.Settle(4u);
+
+        const Rect aspectR = drv.GetBounds("16:9");
+        const Rect closeAllR = drv.GetBounds("Close All");
+        const Rect collapseR = gallery.CollapseAllButtonRect();
+        const Rect expandR = gallery.ExpandAllButtonRect();
+        Check(collapseR.w >= 20.0f && collapseR.h >= 20.0f &&
+                  expandR.w >= 20.0f && expandR.h >= 20.0f,
+              "FiguresGallery renders both Collapse All and Expand All compact buttons in 1x mode");
+        Check(collapseR.x > aspectR.Right() &&
+                  expandR.x >= collapseR.Right() &&
+                  expandR.Right() < closeAllR.x,
+              "Collapse All and Expand All buttons sit between aspect selector and Close All");
+
+        // All expanded initially: Expand All is disabled no-op, Collapse All tooltip & action collapse all 3
+        drv.Click(expandR.Center());
+        drv.Settle(2u);
+        Check(gallery.IsFigureExpanded(id1) && gallery.IsFigureExpanded(id2) && gallery.IsFigureExpanded(id3),
+              "Expand All click is a no-op when all figures are already expanded");
+
+        drv.MoveTo(collapseR.Center());
+        drv.Settle(1u);
+        Check(drv.Ui().GetActiveTooltip().text == "Collapse all figures",
+              "Hovering Collapse All shows 'Collapse all figures' tooltip");
+
+        drv.Click(collapseR.Center());
+        drv.Settle(3u);
+        Check(!gallery.IsFigureExpanded(id1) && !gallery.IsFigureExpanded(id2) && !gallery.IsFigureExpanded(id3),
+              "Clicking Collapse All collapses all visible figures");
+        Check(gallery.PreviewRect(id1).h < 1.0f && gallery.PreviewRect(id2).h < 1.0f && gallery.PreviewRect(id3).h < 1.0f,
+              "Collapsed figure previews have zero height after Collapse All");
+        Check(!gallery.IsLayoutAtDefaults(),
+              "Gallery reports non-default layout after Collapse All");
+
+        // All collapsed: Collapse All is disabled no-op, Expand All tooltip & action expand all 3
+        drv.Click(collapseR.Center());
+        drv.Settle(2u);
+        Check(!gallery.IsFigureExpanded(id1) && !gallery.IsFigureExpanded(id2) && !gallery.IsFigureExpanded(id3),
+              "Collapse All click is a no-op when all figures are already collapsed");
+
+        drv.MoveTo(expandR.Center());
+        drv.Settle(1u);
+        Check(drv.Ui().GetActiveTooltip().text == "Expand all figures",
+              "Hovering Expand All shows 'Expand all figures' tooltip");
+
+        drv.Click(expandR.Center());
+        drv.Settle(3u);
+        Check(gallery.IsFigureExpanded(id1) && gallery.IsFigureExpanded(id2) && gallery.IsFigureExpanded(id3),
+              "Clicking Expand All expands all visible figures");
+        Check(gallery.PreviewRect(id1).h > 40.0f && gallery.PreviewRect(id2).h > 40.0f && gallery.PreviewRect(id3).h > 40.0f,
+              "Expanded figure previews restore non-zero height after Expand All");
+        Check(gallery.IsLayoutAtDefaults(),
+              "Gallery returns to default layout after Expand All");
+
+        // Mixed state: collapse figure 1 individually -> both buttons active
+        gallery.SetFigureExpanded(id1, false);
+        drv.Settle(2u);
+        drv.Click(collapseR.Center());
+        drv.Settle(2u);
+        Check(!gallery.IsFigureExpanded(id1) && !gallery.IsFigureExpanded(id2) && !gallery.IsFigureExpanded(id3),
+              "Collapse All works from mixed state and collapses remaining expanded cards");
+
+        gallery.SetFigureExpanded(id2, true);
+        drv.Settle(2u);
+        drv.Click(expandR.Center());
+        drv.Settle(2u);
+        Check(gallery.IsFigureExpanded(id1) && gallery.IsFigureExpanded(id2) && gallery.IsFigureExpanded(id3),
+              "Expand All works from mixed state and expands remaining collapsed cards");
+
+        // Programmatic API & Reset Layout
+        gallery.CollapseAll();
+        drv.Settle(2u);
+        Check(!gallery.IsFigureExpanded(id1) && !gallery.IsFigureExpanded(id2) && !gallery.IsFigureExpanded(id3),
+              "FiguresGallery::CollapseAll() collapses all entries programmatically");
+        gallery.ResetLayout();
+        drv.Settle(2u);
+        Check(gallery.IsFigureExpanded(id1) && gallery.IsFigureExpanded(id2) && gallery.IsFigureExpanded(id3),
+              "FiguresGallery::ResetLayout() restores expanded state after CollapseAll()");
+        gallery.CollapseAll();
+        gallery.ExpandAll();
+        Check(gallery.IsFigureExpanded(id1) && gallery.IsFigureExpanded(id2) && gallery.IsFigureExpanded(id3),
+              "FiguresGallery::ExpandAll() expands all entries programmatically");
+
+        // 2x multi-column grid hides both accordion toolbar buttons
+        gallery.SetColumns(2u);
+        drv.Settle(2u);
+        Check(gallery.CollapseAllButtonRect().w == 0.0f && gallery.ExpandAllButtonRect().w == 0.0f,
+              "Collapse All and Expand All buttons are hidden in 2x multi-column mode");
     }
 
     Check(keel::validate_heap(), "Keel heap validation passes with zero canary or quarantine corruption");

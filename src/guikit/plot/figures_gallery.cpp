@@ -92,10 +92,19 @@ bool FiguresGallery::IsFigureExpanded(keel::i32 figId) const noexcept {
 }
 
 void FiguresGallery::SetFigureExpanded(keel::i32 figId, bool expanded) noexcept {
+    if (figId <= 0) return;
+    PreviewEntry* entry = FindOrCreateEntry(figId);
+    if (entry->expanded != expanded) {
+        entry->expanded = expanded;
+        entry->lastDrawnBounds = {};
+    }
+}
+
+void FiguresGallery::SetAllFiguresExpanded(bool expanded) noexcept {
     for (keel::usize i = 0u; i < m_entries.size(); ++i) {
-        if (m_entries[i]->figNodeId == figId) {
+        if (m_entries[i]->expanded != expanded) {
             m_entries[i]->expanded = expanded;
-            return;
+            m_entries[i]->lastDrawnBounds = {};
         }
     }
 }
@@ -180,6 +189,8 @@ void FiguresGallery::ClearTransientState() noexcept {
     m_lastResizeFrame = 0u;
     m_resizeActive = false;
     m_skipBoundsRead = true;
+    m_lastCollapseAllRect = {};
+    m_lastExpandAllRect = {};
     ResetEntryDrawnBounds();
 }
 
@@ -208,6 +219,8 @@ void FiguresGallery::Clear() noexcept {
     m_lastResizeFrame = 0u;
     m_resizeActive = false;
     m_skipBoundsRead = true;
+    m_lastCollapseAllRect = {};
+    m_lastExpandAllRect = {};
     ++m_layerEpoch;
 }
 
@@ -327,6 +340,23 @@ void FiguresGallery::Render(
 
     bool pendingCloseAll = false;
 
+    auto trimmedFilter = [&]() noexcept -> keel::StringRef {
+        keel::StringRef q = m_filter.as_ref();
+        while (!q.empty() && (q.front() == ' ' || q.front() == '\t' || q.front() == '\r' || q.front() == '\n')) {
+            q = q.substr(1u);
+        }
+        while (!q.empty() && (q.back() == ' ' || q.back() == '\t' || q.back() == '\r' || q.back() == '\n')) {
+            q = q.substr(0u, q.size() - 1u);
+        }
+        return q;
+    };
+    auto matchesFigureFilter = [&](const FigureSummary& fs, keel::StringRef q) noexcept -> bool {
+        if (!fs.visible) return false;
+        if (q.empty()) return true;
+        return ContainsIgnoreCase(fs.displayTitle.as_ref(), q) ||
+               ContainsIgnoreCase(fs.name.as_ref(), q);
+    };
+
     auto emitControls = [&]() {
         Response filterRes{};
         if (!opts.compactLayout) {
@@ -400,6 +430,62 @@ void FiguresGallery::Render(
             SetAspectRatio(keel::from_underlying<PreviewAspect>(keel::as<keel::u8>(aspIdx)));
         }
 
+        const bool showAccordionControls = (m_columns == 1u) && opts.collapsibleSingleColumn;
+        if (showAccordionControls) {
+            const keel::StringRef curQ = trimmedFilter();
+            bool hasMatchingFigures = false;
+            bool anyExpanded = false;
+            bool anyCollapsed = false;
+            for (keel::usize i = 0u; i < allFigs.size(); ++i) {
+                if (!matchesFigureFilter(allFigs[i], curQ)) continue;
+                hasMatchingFigures = true;
+                if (IsFigureExpanded(allFigs[i].nodeId)) {
+                    anyExpanded = true;
+                } else {
+                    anyCollapsed = true;
+                }
+            }
+
+            const Response collapseRes = Button(ui, {
+                .icon = Icon::CollapseAll(),
+                .square = true,
+                .tooltip = "Collapse all figures",
+                .disabled = !connected || !hasMatchingFigures || !anyExpanded,
+                .size = UiSize::Sm,
+                .style = ButtonStyle::Default
+            });
+            m_lastCollapseAllRect = collapseRes.rect;
+            if (collapseRes) {
+                for (keel::usize i = 0u; i < allFigs.size(); ++i) {
+                    if (matchesFigureFilter(allFigs[i], curQ)) {
+                        SetFigureExpanded(allFigs[i].nodeId, false);
+                    }
+                }
+                ui.RequestRepaint(2);
+            }
+
+            const Response expandRes = Button(ui, {
+                .icon = Icon::ExpandAll(),
+                .square = true,
+                .tooltip = "Expand all figures",
+                .disabled = !connected || !hasMatchingFigures || !anyCollapsed,
+                .size = UiSize::Sm,
+                .style = ButtonStyle::Default
+            });
+            m_lastExpandAllRect = expandRes.rect;
+            if (expandRes) {
+                for (keel::usize i = 0u; i < allFigs.size(); ++i) {
+                    if (matchesFigureFilter(allFigs[i], curQ)) {
+                        SetFigureExpanded(allFigs[i].nodeId, true);
+                    }
+                }
+                ui.RequestRepaint(2);
+            }
+        } else {
+            m_lastCollapseAllRect = {};
+            m_lastExpandAllRect = {};
+        }
+
         Spacer(ui);
 
         if (opts.showCreateButton) {
@@ -435,22 +521,9 @@ void FiguresGallery::Render(
     // ── Filtered figure list ───────────────────────────────────────────────
     keel::Array<keel::usize> visIndices;
     visIndices.reserve(allFigs.size());
-    keel::StringRef filterQ = m_filter.as_ref();
-    while (!filterQ.empty() && (filterQ.front() == ' ' || filterQ.front() == '\t' || filterQ.front() == '\r' || filterQ.front() == '\n')) {
-        filterQ = filterQ.substr(1u);
-    }
-    while (!filterQ.empty() && (filterQ.back() == ' ' || filterQ.back() == '\t' || filterQ.back() == '\r' || filterQ.back() == '\n')) {
-        filterQ = filterQ.substr(0u, filterQ.size() - 1u);
-    }
+    const keel::StringRef filterQ = trimmedFilter();
     for (keel::usize i = 0u; i < allFigs.size(); ++i) {
-        if (!allFigs[i].visible) continue;
-        if (!filterQ.empty()) {
-            const keel::StringRef dt = allFigs[i].displayTitle.as_ref();
-            const keel::StringRef nm = allFigs[i].name.as_ref();
-            if (!ContainsIgnoreCase(dt, filterQ) && !ContainsIgnoreCase(nm, filterQ)) {
-                continue;
-            }
-        }
+        if (!matchesFigureFilter(allFigs[i], filterQ)) continue;
         visIndices.push_back(i);
     }
 
@@ -902,7 +975,11 @@ void FiguresGallery::Render(
                                     aopts.border = Border{.width = 0.0f, .radius = 0.0f};
                                     aopts.size = UiSize::Sm;
 
+                                    const bool wasExpanded = entry->expanded;
                                     auto acc = Accordion(ui, entry->expanded, aopts);
+                                    if (entry->expanded != wasExpanded) {
+                                        entry->lastDrawnBounds = {};
+                                    }
                                     if (acc.closeClicked) {
                                         pendingClose = sum.nodeId;
                                     }

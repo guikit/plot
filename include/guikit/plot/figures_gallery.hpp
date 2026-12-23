@@ -67,6 +67,11 @@ public:
     [[nodiscard]] keel::usize CachedPreviewCount() const noexcept { return m_entries.size(); }
     [[nodiscard]] bool IsFigureExpanded(keel::i32 figId) const noexcept;
     void SetFigureExpanded(keel::i32 figId, bool expanded) noexcept;
+    void SetAllFiguresExpanded(bool expanded) noexcept;
+    void CollapseAll() noexcept { SetAllFiguresExpanded(false); }
+    void ExpandAll() noexcept { SetAllFiguresExpanded(true); }
+    [[nodiscard]] Rect CollapseAllButtonRect() const noexcept { return m_lastCollapseAllRect; }
+    [[nodiscard]] Rect ExpandAllButtonRect() const noexcept { return m_lastExpandAllRect; }
     [[nodiscard]] Rect CardRect(keel::i32 figId) const noexcept;
     [[nodiscard]] Rect HeaderRect(keel::i32 figId) const noexcept;
     [[nodiscard]] Rect PreviewRect(keel::i32 figId) const noexcept;
@@ -116,6 +121,8 @@ private:
     keel::i32 m_contextMenuFigId = -1;
     bool m_clearFilterEditBuffer = false;
     bool m_skipBoundsRead = false;
+    Rect m_lastCollapseAllRect{};
+    Rect m_lastExpandAllRect{};
     keel::String m_filter{};
     keel::Arena m_scratchArena{32u * 1024u};
     keel::Array<keel::UniquePtr<PreviewEntry>> m_entries{};
