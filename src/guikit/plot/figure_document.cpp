@@ -603,7 +603,9 @@ SeriesDocument& AxesDocument::AddMesh(
     keel::u32 cols
 ) {
     SeriesDocument& s = AddSurface(xVec, yVec, zRowMajor, rows, cols);
-    s.faceMode = ColorMode::None;
+    s.faceMode = ColorMode::Fixed;
+    s.faceColor = Color(255u, 255u, 255u, 255u);
+    s.faceAlpha = 1.0f;
     s.edgeMode = ColorMode::Flat;
     s.lineWidth = 0.9f;
     return s;

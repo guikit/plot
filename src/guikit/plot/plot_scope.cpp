@@ -623,7 +623,10 @@ void AxesScope::Mesh(keel::ArrayRef<keel::f64> xVec, keel::ArrayRef<keel::f64> y
     s.z = zRowMajor;
     s.cdata = zRowMajor;
     ApplySeriesOptions(s, opts);
-    s.faceMode = ColorMode::None;
+    s.faceMode = ColorMode::Fixed;
+    if (!opts.hasFaceColor) {
+        s.faceColor = Color(255u, 255u, 255u, 255u);
+    }
     s.edgeMode = opts.hasEdgeColor ? ColorMode::Fixed : ColorMode::Flat;
     PushSeries(s);
 }

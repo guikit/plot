@@ -176,8 +176,8 @@ struct Camera3D {
 
     const keel::f64 span_u = keel::max(0.25, u_max - u_min);
     const keel::f64 span_v = keel::max(0.25, v_max - v_min);
-    const keel::f32 pad_x = keel::min(44.0f, pr.w * 0.16f);
-    const keel::f32 pad_y = keel::min(38.0f, pr.h * 0.15f);
+    const keel::f32 pad_x = keel::min(78.0f, keel::min(keel::max(44.0f, pr.w * 0.085f), pr.w * 0.16f));
+    const keel::f32 pad_y = keel::min(56.0f, keel::min(keel::max(38.0f, pr.h * 0.08f), pr.h * 0.15f));
     const keel::f32 avail_w = keel::max(24.0f, pr.w - 2.0f * pad_x);
     const keel::f32 avail_h = keel::max(24.0f, pr.h - 2.0f * pad_y);
 
@@ -804,6 +804,13 @@ void Surface3DRenderer::DrawAxes3D(
     const Camera3D cam = buildCamera3D(ax, state, pr);
     const bool dark = IsDarkFigureSurface(fig_bg);
     const Color wall_bg_xy = dark ? Color(24u, 28u, 36u, 255u) : Color(250u, 251u, 253u, 255u);
+    auto resolveFixed3DFaceColor = [&](const SeriesSceneView& ser, keel::u8 a) noexcept -> Color {
+        if ((ser.edgeMode == ColorMode::Flat || ser.edgeMode == ColorMode::Interp) &&
+            ser.faceColor.r >= 250u && ser.faceColor.g >= 250u && ser.faceColor.b >= 250u) {
+            return WithPlotAlpha(wall_bg_xy, a);
+        }
+        return WithPlotAlpha(ser.faceColor, a);
+    };
     const Color wall_bg_side = dark ? Color(28u, 33u, 42u, 255u) : Color(244u, 246u, 249u, 255u);
     const Color box_edge_col = dark ? Color(150u, 160u, 178u, 210u) : Color(60u, 66u, 76u, 200u);
     const Color grid_col = ResolveFigureSubtleStroke(wall_bg_xy, ResolveGridMajorAlphaByte(ax.gridAlpha, dark));
@@ -979,6 +986,8 @@ void Surface3DRenderer::DrawAxes3D(
     keel::Array<Vertex3D> patch_ring;
     keel::Array<Vec3> patch_cube;
     keel::Array<Color> patch_col;
+    keel::Array<keel::f64> patch_cval;
+    keel::Array<keel::f64> patch_raw_z;
     keel::Array<keel::usize> ear_idx;
 
     for (keel::usize si = 0u; si < ax.series.size(); ++si) {
@@ -1163,7 +1172,7 @@ void Surface3DRenderer::DrawAxes3D(
                             } else {
                                 const keel::f64 cv = has_cdata ? s.cdata[i00] : (0.25 * (s.z[i00] + s.z[i01] + s.z[i11] + s.z[i10]));
                                 Color fc = (s.faceMode == ColorMode::Fixed)
-                                    ? WithPlotAlpha(s.faceColor, alpha)
+                                    ? resolveFixed3DFaceColor(s, alpha)
                                     : SampleColormapLut(ax.colormapLut, cv, clo, chi, alpha);
                                 if (is_shaded) {
                                     fc = applyBlinnPhong(fc, nrm, light_dir, cam.view_dir);
@@ -1340,12 +1349,15 @@ void Surface3DRenderer::DrawAxes3D(
             const bool has_edge = (s.edgeMode != ColorMode::None) && (s.lineStyle != LineStyle::None);
             const bool per_vertex_c = (s.cdataCols <= 1u && !s.cdata.empty() && s.cdata.size() == s.x.size());
             const bool per_face_c = (!per_vertex_c && !s.cdata.empty() && s.cdata.size() >= nf);
-            const bool fallback_z_c = (s.cdata.empty() && (s.faceMode == ColorMode::Interp || s.faceMode == ColorMode::Flat) && !s.z.empty());
+            const bool color_face_by_data = (s.faceMode == ColorMode::Interp || s.faceMode == ColorMode::Flat);
+            const bool flat_edge = (s.edgeMode == ColorMode::Flat || s.edgeMode == ColorMode::Interp);
 
             for (keel::usize f = 0u; f < nf; ++f) {
                 patch_ring.clear();
                 patch_cube.clear();
                 patch_col.clear();
+                patch_cval.clear();
+                patch_raw_z.clear();
                 const keel::usize base = f * vpf;
                 Vec3 face_p0{}, face_p1{}, face_p2{};
                 keel::usize valid_cnt = 0u;
@@ -1367,23 +1379,34 @@ void Surface3DRenderer::DrawAxes3D(
                     faceOcOr |= oc;
                     faceOcAnd &= oc;
 
-                    Color vc = WithPlotAlpha(s.faceColor, alpha);
+                    Color vc = resolveFixed3DFaceColor(s, alpha);
+                    if (color_face_by_data) {
+                        if (per_vertex_c) {
+                            const keel::f64 cv = keel::is_finite(s.cdata[base + k]) ? s.cdata[base + k] : zv;
+                            vc = SampleColormapLut(ax.colormapLut, cv, clo, chi, alpha);
+                        } else if (per_face_c) {
+                            vc = SampleColormapLut(ax.colormapLut, s.cdata[f], clo, chi, alpha);
+                        } else if (!s.z.empty()) {
+                            vc = SampleColormapLut(ax.colormapLut, zv, clo, chi, alpha);
+                        } else if (!s.cdata.empty()) {
+                            vc = SampleColormapLut(ax.colormapLut, s.cdata[0u], clo, chi, alpha);
+                        }
+                    }
+                    keel::f64 ev = zv;
                     if (per_vertex_c) {
-                        vc = SampleColormapLut(ax.colormapLut, s.cdata[base + k], clo, chi, alpha);
+                        ev = s.cdata[base + k];
                     } else if (per_face_c) {
-                        vc = SampleColormapLut(ax.colormapLut, s.cdata[f], clo, chi, alpha);
-                    } else if (fallback_z_c) {
-                        vc = SampleColormapLut(ax.colormapLut, zv, clo, chi, alpha);
-                    } else if (s.faceMode != ColorMode::Fixed && !s.cdata.empty()) {
-                        vc = SampleColormapLut(ax.colormapLut, s.cdata[0u], clo, chi, alpha);
+                        ev = s.cdata[f];
                     }
                     patch_cube.push_back(cp);
                     patch_col.push_back(vc);
+                    patch_cval.push_back(ev);
+                    patch_raw_z.push_back(zv);
                 }
                 if (patch_cube.size() < 3u || faceOcAnd != 0u) continue;
 
-                // Subtle face shading for non-curtain 3D patches
-                if (has_fill && valid_cnt >= 3u && vpf <= 4u) {
+                // Subtle face shading only for data-colored 3D patch faces (never tint hidden-line curtains)
+                if (has_fill && color_face_by_data && valid_cnt >= 3u && vpf <= 4u) {
                     const Vec3 nrm = cross3(sub3(face_p1, face_p0), sub3(face_p2, face_p0));
                     for (keel::usize k = 0u; k < patch_col.size(); ++k) {
                         patch_col[k] = applyBlinnPhong(patch_col[k], nrm, light_dir, cam.view_dir);
@@ -1402,13 +1425,17 @@ void Surface3DRenderer::DrawAxes3D(
                     if (has_edge) {
                         const keel::f32 ew = keel::max(0.75f, s.lineWidth);
                         const keel::f32 bias = has_fill ? 0.0025f : 0.0f;
-                        const bool flat_edge = (s.edgeMode == ColorMode::Flat || s.edgeMode == ColorMode::Interp);
                         for (keel::usize k = 0u; k < patch_ring.size(); ++k) {
+                            const keel::usize kn = (k + 1u) % patch_ring.size();
+                            Color ec = WithPlotAlpha(s.edgeColor, 225u);
+                            if (flat_edge) {
+                                const keel::f64 c0 = patch_cval[k];
+                                if (!keel::is_finite(c0)) continue;
+                                const keel::f64 c1 = keel::is_finite(patch_cval[kn]) ? patch_cval[kn] : patch_raw_z[kn];
+                                ec = SampleColormapLut(ax.colormapLut, 0.5 * (c0 + c1), clo, chi, 245u);
+                            }
                             const Vertex3D& a = patch_ring[k];
-                            const Vertex3D& b = patch_ring[(k + 1u) % patch_ring.size()];
-                            const Color ec = flat_edge
-                                ? Color::Lerp(a.color, b.color, 0.5f).WithAlpha(240u)
-                                : WithPlotAlpha(s.edgeColor, 225u);
+                            const Vertex3D& b = patch_ring[kn];
                             emitStyledLine3D(a.pos, b.pos, a.depth + bias, b.depth + bias, s.lineStyle, ec, ew, lines_3d);
                         }
                     }
@@ -1439,12 +1466,15 @@ void Surface3DRenderer::DrawAxes3D(
                     if (has_edge) {
                         const keel::f32 ew = keel::max(0.75f, s.lineWidth);
                         const keel::f32 bias = has_fill ? 0.0025f : 0.0f;
-                        const bool flat_edge = (s.edgeMode == ColorMode::Flat || s.edgeMode == ColorMode::Interp);
                         for (keel::usize k = 0u; k < patch_cube.size(); ++k) {
                             const keel::usize kn = (k + 1u) % patch_cube.size();
-                            const Color ec = flat_edge
-                                ? Color::Lerp(patch_col[k], patch_col[kn], 0.5f).WithAlpha(240u)
-                                : WithPlotAlpha(s.edgeColor, 225u);
+                            Color ec = WithPlotAlpha(s.edgeColor, 225u);
+                            if (flat_edge) {
+                                const keel::f64 c0 = patch_cval[k];
+                                if (!keel::is_finite(c0)) continue;
+                                const keel::f64 c1 = keel::is_finite(patch_cval[kn]) ? patch_cval[kn] : patch_raw_z[kn];
+                                ec = SampleColormapLut(ax.colormapLut, 0.5 * (c0 + c1), clo, chi, 245u);
+                            }
                             emitClippedLine3D(cam, patch_cube[k], patch_cube[kn], bias, s.lineStyle, ec, ew, lines_3d);
                         }
                     }
@@ -1674,6 +1704,8 @@ void Surface3DRenderer::DrawAxes3D(
                                    keel::f64 lo, keel::f64 hi, bool is_log, bool is_rev, keel::f64 half_ext,
                                    keel::i32 vary_axis, keel::StringRef axis_title) {
             canvas.DrawLine(cam.projectCube(p_start), cam.projectCube(p_end), box_edge_col, 1.1f);
+            keel::f32 max_tick_w = 0.0f;
+            keel::f32 max_tick_h = 0.0f;
             for (keel::usize i = 0u; i < ticks.majorValues.size() && i < ticks.majorLabels.size(); ++i) {
                 const keel::f64 c_val = Camera3D::normCoord(ticks.majorValues[i], lo, hi, is_log, is_rev, half_ext);
                 if (!keel::is_finite(c_val)) continue;
@@ -1700,6 +1732,8 @@ void Surface3DRenderer::DrawAxes3D(
                     const keel::f32 tfs = fs * 0.88f;
                     const keel::f32 ttw = canvas.MeasureText(tlbl, tfs).x;
                     const keel::f32 tbh = keel::max(12.0f, tfs * 1.25f);
+                    max_tick_w = keel::max(max_tick_w, ttw);
+                    max_tick_h = keel::max(max_tick_h, tbh);
                     canvas.DrawTextBox(tlbl, Rect(lp.x - ttw * 0.5f - 1.0f, lp.y - tbh * 0.5f, ttw + 2.0f, tbh), tfs, txt_col, 0.5f, 0.5f);
                 }
             }
@@ -1728,11 +1762,18 @@ void Surface3DRenderer::DrawAxes3D(
                 if (!trunc_at.empty()) {
                     const keel::f32 atw = canvas.MeasureText(trunc_at.as_ref(), afs).x;
                     const keel::f32 abh = keel::max(14.0f, afs * 1.3f);
-                    const keel::f32 extraW = (vary_axis == 2)
-                        ? (0.35f * atw * keel::abs(dir.x))
-                        : (0.18f * atw * keel::abs(dir.x));
-                    const Vec2 mp{sMid1.x + dir.x * (28.0f + extraW), sMid1.y + dir.y * 22.0f};
-                    canvas.DrawTextBoxStyled(trunc_at.as_ref(), Rect(mp.x - atw * 0.5f - 1.0f, mp.y - abh * 0.5f, atw + 2.0f, abh), afs, txt_col, FontStyle::Regular, 0.5f, 0.5f);
+                    const keel::f32 ax_dx = keel::abs(dir.x);
+                    const keel::f32 ax_dy = keel::abs(dir.y);
+                    const keel::f32 tick_reach = (box.showTickLabels && max_tick_w > 0.0f)
+                        ? (12.0f * ax_dx + 8.0f * ax_dy + 0.5f * max_tick_w * ax_dx + 0.5f * max_tick_h * ax_dy)
+                        : 2.0f;
+                    const keel::f32 title_half = 0.5f * atw * ax_dx + 0.5f * abh * ax_dy;
+                    const keel::f32 dist = keel::max(24.0f, tick_reach + 7.0f + title_half);
+                    const Vec2 mp{sMid1.x + dir.x * dist, sMid1.y + dir.y * dist};
+                    Rect lrect(mp.x - atw * 0.5f - 1.0f, mp.y - abh * 0.5f, atw + 2.0f, abh);
+                    lrect.x = keel::clamp(lrect.x, clipRect3D.x + 2.0f, keel::max(clipRect3D.x + 2.0f, clipRect3D.Right() - 2.0f - lrect.w));
+                    lrect.y = keel::clamp(lrect.y, clipRect3D.y + 2.0f, keel::max(clipRect3D.y + 2.0f, clipRect3D.Bottom() - 2.0f - lrect.h));
+                    canvas.DrawTextBoxStyled(trunc_at.as_ref(), lrect, afs, txt_col, FontStyle::Regular, 0.5f, 0.5f);
                 }
             }
         };

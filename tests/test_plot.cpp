@@ -5071,6 +5071,68 @@ int main(int argc, char** argv) { // keel-lint: ignore
             }
             Check(ok && blueHits == 0u, "3D ChartKind::Text with textClip=true outside limits is culled");
         }
+
+        // 7. Waterfall uses hidden-line-removal white curtain faces + flat colormap edges + NaN floor-closing cdata
+        {
+            FigureDocument docWf;
+            auto& ax = docWf.AddAxes("3D Spectral Waterfall");
+            ax.SetView3D(-32.0, 34.0);
+            ax.colormapName = keel::String::from("turbo");
+            ax.xLabel = keel::String::from("Frequency (kHz)");
+            ax.yLabel = keel::String::from("Time (s)");
+            ax.zLabel = keel::String::from("Magnitude");
+            constexpr keel::u32 kR = 14u, kC = 48u;
+            keel::Array<keel::f64> fw, tw, zw;
+            for (keel::u32 c = 0u; c < kC; ++c) fw.push_back(10.0 * keel::as<keel::f64>(c) / (kC - 1u));
+            for (keel::u32 r = 0u; r < kR; ++r) tw.push_back(6.0 * keel::as<keel::f64>(r) / (kR - 1u));
+            for (keel::u32 r = 0u; r < kR; ++r) {
+                const keel::f64 fc = 2.2 + 0.85 * tw[r];
+                for (keel::u32 c = 0u; c < kC; ++c) {
+                    const keel::f64 d1 = (fw[c] - fc) / 0.85;
+                    const keel::f64 d2 = (fw[c] - 7.5) / 0.55;
+                    zw.push_back(keel::exp(-(d1 * d1)) * (1.0 - 0.08 * tw[r]) + 0.35 * keel::exp(-(d2 * d2)));
+                }
+            }
+            const auto& wf = ax.AddWaterfall(fw.as_ref(), tw.as_ref(), zw.as_ref(), kR, kC);
+            Check(wf.faceMode == ColorMode::Fixed &&
+                  wf.faceColor.r == 255u && wf.faceColor.g == 255u && wf.faceColor.b == 255u &&
+                  wf.faceAlpha >= 0.99f &&
+                  wf.edgeMode == ColorMode::Flat,
+                  "AddWaterfall configures hidden-line white curtain face and flat colormap edges");
+            const keel::usize vpf = kC + 2u;
+            Check(wf.cdata.size() == kR * vpf && !keel::is_finite(wf.cdata[vpf - 1u]) && !keel::is_finite(wf.cdata[kR * vpf - 1u]),
+                  "AddWaterfall marks final closing vertex cdata as NaN to omit bottom floor edge");
+
+            keel::Arena arena(512u * 1024u);
+            const FigureSceneView view = docWf.BuildView(arena);
+            keel::Array<keel::u32> pixels;
+            constexpr keel::u32 kW = 960u, kH = 640u;
+            const bool okPng = FigureExporter::RenderPngPixels(view, kW, kH, pixels);
+            Check(okPng && pixels.size() == keel::as<keel::usize>(kW) * keel::as<keel::usize>(kH),
+                  "Focused 3D waterfall renders PNG pixels");
+
+            keel::usize neutralCount = 0u;
+            keel::usize coloredCount = 0u;
+            for (keel::u32 y = kH / 4u; y < (kH * 3u) / 4u; y += 2u) {
+                for (keel::u32 x = kW / 4u; x < (kW * 3u) / 4u; x += 2u) {
+                    const keel::u32 px = pixels[keel::as<keel::usize>(y) * kW + x];
+                    const keel::i32 r = keel::as<keel::i32>(px & 0xFFu);
+                    const keel::i32 g = keel::as<keel::i32>((px >> 8u) & 0xFFu);
+                    const keel::i32 b = keel::as<keel::i32>((px >> 16u) & 0xFFu);
+                    const keel::i32 spread = keel::max(r, keel::max(g, b)) - keel::min(r, keel::min(g, b));
+                    if (spread > 40) ++coloredCount;
+                    else if (r >= 238 && g >= 238 && b >= 238) ++neutralCount;
+                }
+            }
+            Check(coloredCount > 100u && neutralCount > coloredCount * 2u,
+                  "Focused waterfall renders colored slice edges over predominantly neutral hidden-line curtains");
+
+            if (!showcaseDir.empty()) {
+                const keel::String wfPath = keel::format("{}/waterfall_focused.png", showcaseDir);
+                Check(FigureExporter::SaveAbgrPixelsToPng(pixels.as_ref(), kW, kH, wfPath.as_ref()),
+                      keel::format("Focused waterfall saved to {}", wfPath));
+            }
+        }
     }
 
     keel::println("test_plot: {} passed, {} failed", g_pass, g_fail);

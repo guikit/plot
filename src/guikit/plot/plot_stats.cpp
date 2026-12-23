@@ -424,7 +424,7 @@ void BuildWaterfallSeries(
         zMin = 0.0;
         zMax = 1.0;
     }
-    const keel::f64 baseZ = zMin - 0.06 * ((zMax > zMin) ? (zMax - zMin) : 1.0);
+    const keel::f64 baseZ = (zMax > zMin) ? zMin : (zMin - 1.0);
 
     const keel::u32 vpf = cols + 2u;
     const keel::usize totalVerts = keel::as<keel::usize>(rows) * keel::as<keel::usize>(vpf);
@@ -437,10 +437,11 @@ void BuildWaterfallSeries(
     outPatch.z.reserve(totalVerts);
     outPatch.cdata.reserve(totalVerts);
     outPatch.cdataCols = 1u;
-    outPatch.faceMode = ColorMode::Interp;
+    outPatch.faceMode = ColorMode::Fixed;
+    outPatch.faceColor = Color(255u, 255u, 255u, 255u);
+    outPatch.faceAlpha = 1.0f;
     outPatch.edgeMode = ColorMode::Flat;
-    outPatch.faceAlpha = 0.82f;
-    outPatch.lineWidth = 1.2f;
+    outPatch.lineWidth = 1.25f;
     outPatch.cMin = zMin;
     outPatch.cMax = (zMax > zMin) ? zMax : (zMin + 1.0);
 
@@ -467,7 +468,8 @@ void BuildWaterfallSeries(
         outPatch.x.push_back(xL);
         outPatch.y.push_back(yL);
         outPatch.z.push_back(baseZ);
-        outPatch.cdata.push_back(baseZ);
+        // NaN marks the bottom horizontal floor-closing edge to be skipped while keeping the curtain polygon finite.
+        outPatch.cdata.push_back(keel::Limits<keel::f64>::quiet_nan());
     }
 }
 
@@ -643,7 +645,9 @@ void BuildWaterfallSeriesView(
     outPatch.cdata = ArenaCopyF64(arena, doc.cdata.as_ref());
     outPatch.cdataCols = doc.cdataCols;
     outPatch.faceMode = doc.faceMode;
+    outPatch.faceColor = doc.faceColor;
     outPatch.edgeMode = doc.edgeMode;
+    outPatch.edgeColor = doc.edgeColor;
     outPatch.faceAlpha = doc.faceAlpha;
     outPatch.lineWidth = doc.lineWidth;
     outPatch.cMin = doc.cMin;
