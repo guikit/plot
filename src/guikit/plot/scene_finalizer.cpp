@@ -94,6 +94,49 @@ template <typename T>
     return keel::ArrayRef<T>(dst.data(), src.size());
 }
 
+template <typename T>
+[[nodiscard]] bool AliasesSlice(keel::ArrayRef<T> cur, keel::ArrayRef<T> orig) noexcept {
+    if (cur.empty() || orig.empty()) return false;
+    const T* c = cur.data();
+    const T* o = orig.data();
+    return (c >= o) && (c < (o + orig.size()));
+}
+
+[[nodiscard]] bool AliasesStr(keel::StringRef cur, keel::StringRef orig) noexcept {
+    if (cur.empty() || orig.empty()) return false;
+    const char* c = cur.data();
+    const char* o = orig.data();
+    return (c >= o) && (c < (o + orig.size()));
+}
+
+[[nodiscard]] bool AliasesAnyAxesStr(keel::StringRef s, const AxesSceneView& raw) noexcept {
+    if (s.empty()) return false;
+    return AliasesStr(s, raw.title) ||
+           AliasesStr(s, raw.subtitle) ||
+           AliasesStr(s, raw.xLabel) ||
+           AliasesStr(s, raw.yLabel) ||
+           AliasesStr(s, raw.yLabel2) ||
+           AliasesStr(s, raw.zLabel) ||
+           AliasesStr(s, raw.thetaZeroLoc) ||
+           AliasesStr(s, raw.colormapName) ||
+           AliasesStr(s, raw.colorbarLocation) ||
+           AliasesStr(s, raw.colorbarLabel) ||
+           AliasesStr(s, raw.legendLocation);
+}
+
+[[nodiscard]] bool AliasesStringRefSlice(
+    keel::ArrayRef<keel::StringRef> cur,
+    keel::ArrayRef<keel::StringRef> orig
+) noexcept {
+    if (AliasesSlice(cur, orig)) return true;
+    for (keel::usize i = 0u; i < cur.size(); ++i) {
+        for (keel::usize j = 0u; j < orig.size(); ++j) {
+            if (AliasesStr(cur[i], orig[j])) return true;
+        }
+    }
+    return false;
+}
+
 [[nodiscard]] keel::ArrayRef<keel::StringRef> CloneStringRefs(
     keel::Arena& arena,
     keel::ArrayRef<keel::StringRef> src
@@ -127,7 +170,8 @@ AxesSceneView SceneFinalizer::FinalizeAxes(
     keel::Arena& arena,
     keel::u32 approxPlotWidthPx,
     bool runDecimation,
-    const AxesInteractiveState* interactiveState
+    const AxesInteractiveState* interactiveState,
+    bool retainInArena
 ) {
     AxesSceneView ax = raw;
     const bool legacyMinorAll = raw.gridMinor && !raw.xMinorGrid && !raw.yMinorGrid && !raw.zMinorGrid;
@@ -173,11 +217,16 @@ AxesSceneView SceneFinalizer::FinalizeAxes(
     keel::usize cycleIdx = 0u;
     keel::u32 legendCount = 0u;
 
-    const bool needAutoX = !ax.hasExplicitXLim;
-    const bool needAutoY = !ax.hasExplicitYLim;
-    const bool needAutoY2 = ax.yyEnabled && !ax.hasExplicitY2Lim;
-    const bool needAutoZ = !ax.hasExplicitZLim && ax.is3D;
-    const bool needAutoR = ax.polar && !ax.hasExplicitRLim;
+    const bool hasCallerAutoX = (raw.autoXLo != 0.0 || raw.autoXHi != 1.0);
+    const bool hasCallerAutoY = (raw.autoYLo != 0.0 || raw.autoYHi != 1.0);
+    const bool hasCallerAutoY2 = (raw.autoY2Lo != 0.0 || raw.autoY2Hi != 1.0);
+    const bool hasCallerAutoZ = (raw.autoZLo != 0.0 || raw.autoZHi != 1.0);
+    const bool hasCallerAutoR = (raw.autoRLo != 0.0 || raw.autoRHi != 1.0);
+    const bool needAutoX = !ax.hasExplicitXLim || !hasCallerAutoX;
+    const bool needAutoY = !ax.hasExplicitYLim || !hasCallerAutoY;
+    const bool needAutoY2 = ax.yyEnabled && (!ax.hasExplicitY2Lim || !hasCallerAutoY2);
+    const bool needAutoZ = ax.is3D && (!ax.hasExplicitZLim || !hasCallerAutoZ);
+    const bool needAutoR = ax.polar && (!ax.hasExplicitRLim || !hasCallerAutoR);
     const bool needAutoC = !ax.hasExplicitCLim;
 
     for (keel::usize i = 0u; i < nSeries; ++i) {
@@ -505,21 +554,29 @@ AxesSceneView SceneFinalizer::FinalizeAxes(
         FinalizeRange(rx, ax.xLog, !hasBarLike && usePad, ax.autoXLo, ax.autoXHi);
         ax.xLo = ax.autoXLo;
         ax.xHi = ax.autoXHi;
+    } else if (!hasCallerAutoX) {
+        FinalizeRange(rx, ax.xLog, !hasBarLike && usePad, ax.autoXLo, ax.autoXHi);
     }
     if (!ax.hasExplicitYLim) {
         FinalizeRange(ry, ax.yLog, usePad, ax.autoYLo, ax.autoYHi);
         ax.yLo = ax.autoYLo;
         ax.yHi = ax.autoYHi;
+    } else if (!hasCallerAutoY) {
+        FinalizeRange(ry, ax.yLog, usePad, ax.autoYLo, ax.autoYHi);
     }
     if (!ax.hasExplicitY2Lim && ax.yyEnabled) {
         FinalizeRange(ry2, ax.y2Log, !ax.tightLimits, ax.autoY2Lo, ax.autoY2Hi);
         ax.y2Lo = ax.autoY2Lo;
         ax.y2Hi = ax.autoY2Hi;
+    } else if (ax.yyEnabled && !hasCallerAutoY2) {
+        FinalizeRange(ry2, ax.y2Log, !ax.tightLimits, ax.autoY2Lo, ax.autoY2Hi);
     }
     if (!ax.hasExplicitZLim && (ax.is3D || rz.valid)) {
         FinalizeRange(rz, ax.zLog, !ax.tightLimits, ax.autoZLo, ax.autoZHi);
         ax.zLo = ax.autoZLo;
         ax.zHi = ax.autoZHi;
+    } else if (ax.is3D && !hasCallerAutoZ) {
+        FinalizeRange(rz, ax.zLog, !ax.tightLimits, ax.autoZLo, ax.autoZHi);
     }
     if (!ax.hasExplicitRLim && ax.polar) {
         RangeAccum rrPos = rr;
@@ -528,6 +585,11 @@ AxesSceneView SceneFinalizer::FinalizeAxes(
         ax.autoRLo = 0.0;
         ax.rLo = 0.0;
         ax.rHi = ax.autoRHi;
+    } else if (ax.polar && !hasCallerAutoR) {
+        RangeAccum rrPos = rr;
+        rrPos.Include(0.0, false);
+        FinalizeRange(rrPos, false, !ax.tightLimits, ax.autoRLo, ax.autoRHi);
+        ax.autoRLo = 0.0;
     }
     if (!ax.hasExplicitCLim && rc.valid) {
         ax.cLo = rc.lo;
@@ -714,12 +776,8 @@ AxesSceneView SceneFinalizer::FinalizeAxes(
     constexpr keel::usize kMaxInlineSeriesElems = 16384u;
     constexpr keel::usize kMaxInlineImageBytes = 65536u;
     for (keel::usize i = 0u; i < nSeries; ++i) {
+        const SeriesSceneView& rawS = raw.series[i];
         SeriesSceneView& s = outSeries[i];
-        bool xDecimated = false;
-        bool yDecimated = false;
-        bool zDecimated = false;
-        bool cDecimated = false;
-        bool sDecimated = false;
         if (runDecimation && !s.isPreDecimated && s.visible) {
             const keel::u32 max1D = keel::clamp<keel::u32>(approxPlotWidthPx * 4u, 800u, 8192u);
             if ((s.kind == ChartKind::Line || s.kind == ChartKind::Stairs || s.kind == ChartKind::Area) &&
@@ -736,8 +794,6 @@ AxesSceneView SceneFinalizer::FinalizeAxes(
                     s.x = dx;
                     s.y = dy;
                     s.isPreDecimated = true;
-                    xDecimated = true;
-                    yDecimated = true;
                 }
             } else if (s.kind == ChartKind::Line && ax.polar && !s.is3D) {
                 keel::ArrayRef<keel::f64> dx{};
@@ -746,8 +802,6 @@ AxesSceneView SceneFinalizer::FinalizeAxes(
                     s.x = dx;
                     s.y = dy;
                     s.isPreDecimated = true;
-                    xDecimated = true;
-                    yDecimated = true;
                 }
             } else if (s.kind == ChartKind::Line && s.is3D) {
                 const keel::usize n3 = keel::min(s.x.size(), keel::min(s.y.size(), s.z.size()));
@@ -768,9 +822,6 @@ AxesSceneView SceneFinalizer::FinalizeAxes(
                     s.y = keel::ArrayRef<keel::f64>(dy.data(), w);
                     s.z = keel::ArrayRef<keel::f64>(dz.data(), w);
                     s.isPreDecimated = true;
-                    xDecimated = true;
-                    yDecimated = true;
-                    zDecimated = true;
                 }
             } else if (s.kind == ChartKind::Scatter) {
                 const bool clip2D = !s.is3D && !ax.polar;
@@ -786,21 +837,12 @@ AxesSceneView SceneFinalizer::FinalizeAxes(
                 SeriesSceneView dec{};
                 if (Decimator::Decimate2DScatter(s, clip2D, decXLo, decXHi, decYLo, decYHi, arena, dec)) {
                     s = dec;
-                    xDecimated = true;
-                    yDecimated = true;
-                    zDecimated = s.is3D;
-                    sDecimated = true;
-                    cDecimated = true;
                 }
             } else if (s.kind == ChartKind::Surface || s.kind == ChartKind::Contour) {
                 const keel::u32 maxGridCells = (!s.is3D && !ax.is3D && s.kind == ChartKind::Surface) ? 131072u : 14400u;
                 SeriesSceneView dec{};
                 if (Decimator::Decimate2DSurface(s, maxGridCells, arena, dec)) {
                     s = dec;
-                    xDecimated = true;
-                    yDecimated = true;
-                    zDecimated = true;
-                    cDecimated = true;
                 }
             }
         }
@@ -808,30 +850,33 @@ AxesSceneView SceneFinalizer::FinalizeAxes(
         s.label = CloneStr(arena, s.label);
         s.marker = CloneStr(arena, s.marker);
         s.boxes = CloneBoxes(arena, s.boxes);
-        const bool cloneAll = runDecimation;
-        if (!xDecimated && !s.x.empty() && (cloneAll || s.x.size() <= kMaxInlineSeriesElems)) {
+        const bool cloneAll = retainInArena;
+        if (!s.x.empty() && AliasesSlice(s.x, rawS.x) && (cloneAll || s.x.size() <= kMaxInlineSeriesElems)) {
             s.x = CloneSlice(arena, s.x);
         }
-        if (!yDecimated && !s.y.empty() && (cloneAll || s.y.size() <= kMaxInlineSeriesElems)) {
+        if (!s.y.empty() && AliasesSlice(s.y, rawS.y) && (cloneAll || s.y.size() <= kMaxInlineSeriesElems)) {
             s.y = CloneSlice(arena, s.y);
         }
-        if (!zDecimated && !s.z.empty() && (cloneAll || s.z.size() <= kMaxInlineSeriesElems)) {
+        if (!s.z.empty() && AliasesSlice(s.z, rawS.z) && (cloneAll || s.z.size() <= kMaxInlineSeriesElems)) {
             s.z = CloneSlice(arena, s.z);
         }
-        if (!s.aux1.empty() && (cloneAll || s.aux1.size() <= kMaxInlineSeriesElems)) {
+        if (!s.aux1.empty() && AliasesSlice(s.aux1, rawS.aux1) && (cloneAll || s.aux1.size() <= kMaxInlineSeriesElems)) {
             s.aux1 = CloneSlice(arena, s.aux1);
         }
-        if (!s.aux2.empty() && (cloneAll || s.aux2.size() <= kMaxInlineSeriesElems)) {
+        if (!s.aux2.empty() && AliasesSlice(s.aux2, rawS.aux2) && (cloneAll || s.aux2.size() <= kMaxInlineSeriesElems)) {
             s.aux2 = CloneSlice(arena, s.aux2);
         }
-        if (!sDecimated && !s.sizes.empty() && (cloneAll || s.sizes.size() <= kMaxInlineSeriesElems)) {
+        if (!s.sizes.empty() && AliasesSlice(s.sizes, rawS.sizes) && (cloneAll || s.sizes.size() <= kMaxInlineSeriesElems)) {
             s.sizes = CloneSlice(arena, s.sizes);
         }
-        if (!cDecimated && !s.cdata.empty() && (cloneAll || s.cdata.size() <= kMaxInlineSeriesElems)) {
+        if (!s.cdata.empty() && AliasesSlice(s.cdata, rawS.cdata) && (cloneAll || s.cdata.size() <= kMaxInlineSeriesElems)) {
             s.cdata = CloneSlice(arena, s.cdata);
         }
-        const keel::usize maxImgBytes = cloneAll ? (16u * 1024u * 1024u) : kMaxInlineImageBytes;
-        if (!s.imagePixels.empty() && s.imagePixels.size() <= maxImgBytes) {
+        if (!s.z.empty() && AliasesSlice(s.z, rawS.cdata) && (cloneAll || s.z.size() <= kMaxInlineSeriesElems)) {
+            s.z = CloneSlice(arena, s.z);
+        }
+        if (!s.imagePixels.empty() && AliasesSlice(s.imagePixels, rawS.imagePixels) &&
+            (cloneAll || s.imagePixels.size() <= kMaxInlineImageBytes)) {
             s.imagePixels = CloneSlice(arena, s.imagePixels);
         }
     }
@@ -839,7 +884,116 @@ AxesSceneView SceneFinalizer::FinalizeAxes(
     if (nSeries > 0u) {
         ax.series = keel::ArrayRef<SeriesSceneView>(outSeries.data(), nSeries);
     }
+    if (retainInArena) {
+        KEEL_ASSERT(!AliasesRawAxes(ax, raw));
+    }
     return ax;
+}
+
+bool SceneFinalizer::AliasesRawAxes(const AxesSceneView& ax, const AxesSceneView& raw) noexcept {
+    if (AliasesAnyAxesStr(ax.title, raw) ||
+        AliasesAnyAxesStr(ax.subtitle, raw) ||
+        AliasesAnyAxesStr(ax.xLabel, raw) ||
+        AliasesAnyAxesStr(ax.yLabel, raw) ||
+        AliasesAnyAxesStr(ax.yLabel2, raw) ||
+        AliasesAnyAxesStr(ax.zLabel, raw) ||
+        AliasesAnyAxesStr(ax.thetaZeroLoc, raw) ||
+        AliasesAnyAxesStr(ax.colormapName, raw) ||
+        AliasesAnyAxesStr(ax.colorbarLocation, raw) ||
+        AliasesAnyAxesStr(ax.colorbarLabel, raw) ||
+        AliasesAnyAxesStr(ax.legendLocation, raw)) {
+        return true;
+    }
+
+    if (AliasesSlice(ax.xTicks, raw.xTicks) ||
+        AliasesSlice(ax.yTicks, raw.yTicks) ||
+        AliasesSlice(ax.zTicks, raw.zTicks) ||
+        AliasesSlice(ax.rTicks, raw.rTicks) ||
+        AliasesSlice(ax.thetaTicks, raw.thetaTicks) ||
+        AliasesStringRefSlice(ax.xTickLabels, raw.xTickLabels) ||
+        AliasesStringRefSlice(ax.yTickLabels, raw.yTickLabels) ||
+        AliasesStringRefSlice(ax.zTickLabels, raw.zTickLabels) ||
+        AliasesStringRefSlice(ax.thetaTickLabels, raw.thetaTickLabels) ||
+        AliasesSlice(ax.colormapLut, raw.colormapLut) ||
+        AliasesSlice(ax.legendEntries, raw.legendEntries) ||
+        AliasesSlice(ax.series, raw.series)) {
+        return true;
+    }
+
+    for (keel::usize i = 0u; i < ax.legendEntries.size(); ++i) {
+        const LegendEntryView& le = ax.legendEntries[i];
+        for (keel::usize j = 0u; j < raw.legendEntries.size(); ++j) {
+            const LegendEntryView& rle = raw.legendEntries[j];
+            if (AliasesStr(le.marker, rle.marker) || AliasesStr(le.label, rle.label)) {
+                return true;
+            }
+        }
+        for (keel::usize j = 0u; j < raw.series.size(); ++j) {
+            const SeriesSceneView& rs = raw.series[j];
+            if (AliasesStr(le.marker, rs.marker) || AliasesStr(le.label, rs.label)) {
+                return true;
+            }
+        }
+    }
+
+    for (keel::usize i = 0u; i < ax.series.size(); ++i) {
+        const SeriesSceneView& s = ax.series[i];
+        for (keel::usize j = 0u; j < raw.series.size(); ++j) {
+            const SeriesSceneView& rs = raw.series[j];
+            if (AliasesStr(s.label, rs.label) ||
+                AliasesStr(s.marker, rs.marker) ||
+                AliasesSlice(s.x, rs.x) ||
+                AliasesSlice(s.y, rs.y) ||
+                AliasesSlice(s.z, rs.z) ||
+                AliasesSlice(s.z, rs.cdata) ||
+                AliasesSlice(s.aux1, rs.aux1) ||
+                AliasesSlice(s.aux2, rs.aux2) ||
+                AliasesSlice(s.sizes, rs.sizes) ||
+                AliasesSlice(s.cdata, rs.cdata) ||
+                AliasesSlice(s.imagePixels, rs.imagePixels) ||
+                AliasesSlice(s.boxes, rs.boxes)) {
+                return true;
+            }
+            for (keel::usize b = 0u; b < s.boxes.size(); ++b) {
+                for (keel::usize rb = 0u; rb < rs.boxes.size(); ++rb) {
+                    if (AliasesSlice(s.boxes[b].outliers, rs.boxes[rb].outliers)) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    return false;
+}
+
+bool SceneFinalizer::AliasesRawScene(const FigureSceneView& scene, const FigureSceneView& raw) noexcept {
+    if (AliasesStr(scene.errorMsg, raw.errorMsg) ||
+        AliasesStr(scene.name, raw.name) ||
+        AliasesStr(scene.displayTitle, raw.displayTitle) ||
+        AliasesStr(scene.superTitle, raw.superTitle) ||
+        AliasesSlice(scene.axes, raw.axes) ||
+        AliasesSlice(scene.annotations, raw.annotations)) {
+        return true;
+    }
+
+    for (keel::usize i = 0u; i < scene.annotations.size(); ++i) {
+        const AnnotationSceneView& an = scene.annotations[i];
+        for (keel::usize j = 0u; j < raw.annotations.size(); ++j) {
+            const AnnotationSceneView& ran = raw.annotations[j];
+            if (AliasesStr(an.shapeType, ran.shapeType) || AliasesStr(an.text, ran.text)) {
+                return true;
+            }
+        }
+    }
+
+    for (keel::usize i = 0u; i < scene.axes.size(); ++i) {
+        for (keel::usize j = 0u; j < raw.axes.size(); ++j) {
+            if (AliasesRawAxes(scene.axes[i], raw.axes[j])) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 FigureSceneView SceneFinalizer::FinalizeFigure(
@@ -847,7 +1001,8 @@ FigureSceneView SceneFinalizer::FinalizeFigure(
     keel::Arena& arena,
     keel::u32 approxPlotWidthPx,
     bool runDecimation,
-    keel::ArrayRef<AxesInteractiveState> interactiveStates
+    keel::ArrayRef<AxesInteractiveState> interactiveStates,
+    bool retainInArena
 ) {
     FigureSceneView out = raw;
     out.errorMsg = CloneStr(arena, raw.errorMsg);
@@ -867,7 +1022,7 @@ FigureSceneView SceneFinalizer::FinalizeFigure(
                     break;
                 }
             }
-            finalized[i] = FinalizeAxes(raw.axes[i], arena, approxPlotWidthPx, runDecimation, stPtr);
+            finalized[i] = FinalizeAxes(raw.axes[i], arena, approxPlotWidthPx, runDecimation, stPtr, retainInArena);
             if (raw.hasCustomSeriesPalette) {
                 const bool darkBg = IsDarkFigureSurface(raw.bgColor);
                 const keel::ArrayRef<Color> palCols = SeriesPaletteColors(raw.seriesPalette, darkBg);
@@ -952,6 +1107,9 @@ FigureSceneView SceneFinalizer::FinalizeFigure(
             anns[i] = a;
         }
         out.annotations = keel::ArrayRef<AnnotationSceneView>(anns.data(), nAnn);
+    }
+    if (retainInArena) {
+        KEEL_ASSERT(!AliasesRawScene(out, raw));
     }
     return out;
 }

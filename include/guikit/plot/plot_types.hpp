@@ -557,6 +557,8 @@ struct AxesViewSnapshot {
     keel::f64 pan3DY = 0.0;
     bool hasLocalLimits = false;
     bool hasLocalView = false;
+    keel::u8 autoFitMask = 0u;
+    keel::u8 localLimitMask = 0u;
 };
 
 /// Pinned or hovered data-cursor callout card anchored in data space.
@@ -640,6 +642,11 @@ struct ResolvedAxesBox {
     Rect plotRect{};
     Rect colorbarRect{};
     Rect legendRect{};
+    Rect xRulerRect{};
+    Rect yLeftRulerRect{};
+    Rect yRightRulerRect{};
+    Rect yLeftAutoBadgeRect{};
+    Rect yRightAutoBadgeRect{};
     keel::f32 tickFontSize = 10.5f;
     keel::f32 labelFontSize = 11.5f;
     keel::f32 titleFontSize = 12.6f;
@@ -665,6 +672,26 @@ struct AxesInteractiveState {
     bool hasLocalLimits = false;
     bool hasLocalView = false;
     bool lodRefreshNeeded = false;
+    keel::u8 autoFitMask = 0u;
+    keel::u8 localLimitMask = 0u;
+
+    [[nodiscard]] keel::u8 EffectiveLocalLimitMask() const noexcept {
+        return (localLimitMask != 0u) ? localLimitMask : (hasLocalLimits ? kAxisMaskAll : 0u);
+    }
+    void MarkLocalLimitAxes(keel::u8 mask) noexcept {
+        if (hasLocalLimits && localLimitMask == 0u) localLimitMask = kAxisMaskAll;
+        localLimitMask = keel::as<keel::u8>(localLimitMask | mask);
+        hasLocalLimits = (localLimitMask != 0u);
+    }
+    void ClearLocalLimitAxes(keel::u8 mask) noexcept {
+        if (hasLocalLimits && localLimitMask == 0u) localLimitMask = kAxisMaskAll;
+        localLimitMask = keel::as<keel::u8>(localLimitMask & ~mask);
+        hasLocalLimits = (localLimitMask != 0u);
+    }
+    void ClearAllLocalLimits() noexcept {
+        localLimitMask = 0u;
+        hasLocalLimits = false;
+    }
 
     keel::f64 xLo = 0.0;
     keel::f64 xHi = 1.0;
@@ -753,17 +780,29 @@ struct AxesInteractiveState {
     }
 
     void SyncFromSceneIfIdle(const AxesSceneView& ax) noexcept {
-        if (!hasLocalLimits) {
+        const keel::u8 locked = keel::as<keel::u8>(EffectiveLocalLimitMask() | autoFitMask);
+        if ((locked & kAxisMaskX) == 0u) {
             xLo = ax.xLo;
             xHi = ax.xHi;
+        }
+        if ((locked & kAxisMaskY) == 0u) {
             yLo = ax.yLo;
             yHi = ax.yHi;
+        }
+        if ((locked & kAxisMaskY2) == 0u) {
             y2Lo = ax.y2Lo;
             y2Hi = ax.y2Hi;
+        }
+        if ((locked & kAxisMaskZ) == 0u) {
             zLo = ax.zLo;
             zHi = ax.zHi;
+        }
+        if ((locked & kAxisMaskR) == 0u) {
             rLo = ax.rLo;
             rHi = ax.rHi;
+        }
+        if (localLimitMask != 0u) {
+            hasLocalLimits = (locked != 0u);
         }
         if (!hasLocalView) {
             viewAz = ax.viewAz;
@@ -780,7 +819,7 @@ struct AxesInteractiveState {
 
     [[nodiscard]] AxesViewSnapshot CurrentSnapshot() const noexcept {
         return AxesViewSnapshot{
-            xLo, xHi, yLo, yHi, y2Lo, y2Hi, zLo, zHi, rLo, rHi, viewAz, viewEl, zoom3D, pan3DX, pan3DY, hasLocalLimits, hasLocalView
+            xLo, xHi, yLo, yHi, y2Lo, y2Hi, zLo, zHi, rLo, rHi, viewAz, viewEl, zoom3D, pan3DX, pan3DY, hasLocalLimits, hasLocalView, autoFitMask, localLimitMask
         };
     }
 
@@ -793,10 +832,13 @@ struct AxesInteractiveState {
             const AxesViewSnapshot& prev = history.back();
             if (prev.xLo == snap.xLo && prev.xHi == snap.xHi &&
                 prev.yLo == snap.yLo && prev.yHi == snap.yHi &&
+                prev.y2Lo == snap.y2Lo && prev.y2Hi == snap.y2Hi &&
                 prev.zLo == snap.zLo && prev.zHi == snap.zHi &&
                 prev.rLo == snap.rLo && prev.rHi == snap.rHi &&
                 prev.viewAz == snap.viewAz && prev.viewEl == snap.viewEl &&
-                prev.zoom3D == snap.zoom3D && prev.pan3DX == snap.pan3DX && prev.pan3DY == snap.pan3DY) {
+                prev.zoom3D == snap.zoom3D && prev.pan3DX == snap.pan3DX && prev.pan3DY == snap.pan3DY &&
+                prev.autoFitMask == snap.autoFitMask &&
+                prev.localLimitMask == snap.localLimitMask) {
                 return;
             }
         }
@@ -808,12 +850,12 @@ struct AxesInteractiveState {
     }
 
     void ApplySnapshotFrom(const AxesViewSnapshot& prev, const AxesViewSnapshot& s) noexcept {
-        const bool limitsChanged =
-            (prev.xLo != s.xLo || prev.xHi != s.xHi ||
-             prev.yLo != s.yLo || prev.yHi != s.yHi ||
-             prev.y2Lo != s.y2Lo || prev.y2Hi != s.y2Hi ||
-             prev.zLo != s.zLo || prev.zHi != s.zHi ||
-             prev.rLo != s.rLo || prev.rHi != s.rHi);
+        keel::u8 diffMask = 0u;
+        if (prev.xLo != s.xLo || prev.xHi != s.xHi) diffMask |= kAxisMaskX;
+        if (prev.yLo != s.yLo || prev.yHi != s.yHi) diffMask |= kAxisMaskY;
+        if (prev.y2Lo != s.y2Lo || prev.y2Hi != s.y2Hi) diffMask |= kAxisMaskY2;
+        if (prev.zLo != s.zLo || prev.zHi != s.zHi) diffMask |= kAxisMaskZ;
+        if (prev.rLo != s.rLo || prev.rHi != s.rHi) diffMask |= kAxisMaskR;
         const bool viewChanged =
             (prev.viewAz != s.viewAz || prev.viewEl != s.viewEl ||
              prev.zoom3D != s.zoom3D || prev.pan3DX != s.pan3DX || prev.pan3DY != s.pan3DY);
@@ -832,7 +874,12 @@ struct AxesInteractiveState {
         zoom3D = s.zoom3D;
         pan3DX = s.pan3DX;
         pan3DY = s.pan3DY;
-        hasLocalLimits = s.hasLocalLimits || limitsChanged;
+        localLimitMask = s.localLimitMask;
+        autoFitMask = s.autoFitMask;
+        if (s.localLimitMask == 0u && s.hasLocalLimits) {
+            localLimitMask = (diffMask != 0u) ? diffMask : kAxisMaskAll;
+        }
+        hasLocalLimits = (localLimitMask != 0u) || s.hasLocalLimits;
         hasLocalView = s.hasLocalView || viewChanged;
         lodRefreshNeeded = hasLocalLimits;
     }

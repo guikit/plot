@@ -166,11 +166,11 @@ void RenderToolGroup(
         }
     };
 
-    toolBtn(Icon::Swap(), PlotTool::Pan, "Pan axes (Mouse wheel zooms)");
+    toolBtn(Icon::Swap(), PlotTool::Pan, "Pan axes (Wheel zooms; Ctrl=X, Alt=Y)");
     if (show3DOrbit) {
         toolBtn(Icon::Refresh(), PlotTool::Orbit3D, "Orbit 3D camera (Drag to rotate)");
     }
-    toolBtn(Icon::Search(), PlotTool::BoxZoom, "Box Zoom (Drag rectangle to zoom)");
+    toolBtn(Icon::Search(), PlotTool::BoxZoom, "Box Zoom (Drag rect; Ctrl=X band, Alt=Y band)");
     toolBtn(Icon::Target(), PlotTool::DataCursor, "Data Tip (Click to pin, Shift+Click for multiple)");
 
     if (Button(ui, {
@@ -206,14 +206,17 @@ void RenderFitMenu(
     const bool is3D = hasAxes && (ax->is3D || ax->has3DContent);
     const bool isPolar = hasAxes && ax->polar;
 
+    const bool autoFitOn = hasAxes && !isPolar && !is3D && ((opts.activeAutoFitMask != 0u) || opts.anyAutoFitActive);
     if (auto menu = MenuButton(ui, {
         .text = "Fit",
         .icon = Icon::Expand(),
-        .tooltip = "Fit axis limits to visible data",
+        .active = autoFitOn,
+        .tooltip = autoFitOn ? "Fit axis limits (Auto-Fit active)" : "Fit axis limits to visible data",
         .disabled = !hasAxes,
         .size = UiSize::Sm,
-        .style = ButtonStyle::Ghost,
-    }, {.minWidth = 172.0f, .size = UiSize::Md})) {
+        .style = autoFitOn ? ButtonStyle::Soft : ButtonStyle::Ghost,
+        .variant = autoFitOn ? UiVariant::Primary : UiVariant::Default,
+    }, {.minWidth = 188.0f, .size = UiSize::Md})) {
         if (menu.Item("Default")) {
             EmitResetCategory(cb, StyleResetCategory::Fit);
         }
@@ -256,6 +259,31 @@ void RenderFitMenu(
                 p.op = FigurePatchOp::FitAxes;
                 p.axisMask = kAxisMaskZ;
                 EmitPatch(cb, p);
+            }
+            if (!is3D && !ax->isHeatmap) {
+                menu.Section("AUTO-FIT (FOLLOW)");
+                const bool locked = opts.activeDataAspectLocked;
+                if (menu.Item("Auto-Fit Y", {
+                    .checked = (opts.activeAutoFitMask & kAxisMaskY) != 0u,
+                    .hasCheck = true,
+                    .disabled = locked,
+                })) {
+                    if (cb.onToggleAutoFit) cb.onToggleAutoFit(kAxisMaskY);
+                }
+                if (ax->yyEnabled && menu.Item("Auto-Fit Y Right", {
+                    .checked = (opts.activeAutoFitMask & kAxisMaskY2) != 0u,
+                    .hasCheck = true,
+                    .disabled = locked,
+                })) {
+                    if (cb.onToggleAutoFit) cb.onToggleAutoFit(kAxisMaskY2);
+                }
+                if (menu.Item("Auto-Fit X", {
+                    .checked = (opts.activeAutoFitMask & kAxisMaskX) != 0u,
+                    .hasCheck = true,
+                    .disabled = locked,
+                })) {
+                    if (cb.onToggleAutoFit) cb.onToggleAutoFit(kAxisMaskX);
+                }
             }
         }
     }

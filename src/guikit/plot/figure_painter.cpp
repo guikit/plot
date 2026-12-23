@@ -455,7 +455,9 @@ void FigurePainter::PaintPreview(
         rawScene,
         arena,
         keel::max<keel::u32>(64u, keel::as<keel::u32>(bounds.w)),
-        true
+        true,
+        {},
+        false
     );
     PaintFinalizedPreview(canvas, bounds, figData, surfaceCache);
 }

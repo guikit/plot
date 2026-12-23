@@ -485,13 +485,11 @@ void FiguresExplorer::Render(
         }
     }
 
-    keel::usize focusedVisualIdx = 0u;
     keel::String subSegLabel{};
     const bool curSubplotFocused = !m_overviewActive && m_focusedAxesId >= 0 && hasScene && figScene.axes.size() > 1u;
     if (curSubplotFocused) {
         for (keel::usize k = 0u; k < visualOrder.size(); ++k) {
             if (figScene.axes[visualOrder[k]].nodeId == m_focusedAxesId) {
-                focusedVisualIdx = k;
                 subSegLabel = FormatSubplotSegmentLabel(k, figScene.axes[visualOrder[k]]);
                 break;
             }
@@ -838,47 +836,9 @@ void FiguresExplorer::Render(
                     });
                 }
 
-                if (curSubplotFocused && !visualOrder.empty()) {
-                    sb.Separator();
-                    sb.Segment({
-                        .text = ui.Format("Subplot {} of {}", focusedVisualIdx + 1u, visualOrder.size()),
-                        .priority = 8
-                    });
-                } else if (visualOrder.size() > 1u) {
-                    sb.Separator();
-                    bool showedHoveredSubplot = false;
-                    if (cres.hoverSubplotId >= 0) {
-                        for (keel::usize hk = 0u; hk < visualOrder.size(); ++hk) {
-                            const AxesSceneView& hax = figScene.axes[visualOrder[hk]];
-                            if (hax.nodeId == cres.hoverSubplotId) {
-                                sb.Segment({
-                                    .text = ui.Format("{} ({}/{})", FormatSubplotSegmentLabel(hk, hax), hk + 1u, visualOrder.size()),
-                                    .priority = 8
-                                });
-                                showedHoveredSubplot = true;
-                                break;
-                            }
-                        }
-                    }
-                    if (!showedHoveredSubplot) {
-                        sb.Segment({
-                            .text = ui.Format("{} subplots", visualOrder.size()),
-                            .priority = 5
-                        });
-                    }
-                }
-
                 if (!m_statusBanner.empty()) {
                     sb.Separator();
                     sb.Segment({.text = m_statusBanner.as_ref(), .priority = 9});
-                } else if (cres.totalRawPoints > 0u) {
-                    sb.Separator();
-                    sb.Segment({
-                        .text = cres.anyDecimated
-                            ? ui.Format("{} pts -> {} LOD", cres.totalRawPoints, cres.totalRenderPoints)
-                            : ui.Format("{} {}", cres.totalRawPoints, cres.totalRawPoints == 1u ? "pt" : "pts"),
-                        .priority = 7
-                    });
                 }
 
                 sb.Spacer();

@@ -99,9 +99,16 @@ bool Decimator::Decimate1DMinMax(
 
     const keel::usize visCount = endIdx - startIdx;
     if (visCount <= keel::as<keel::usize>(maxPoints)) {
-        outX = keel::ArrayRef<keel::f64>(x.data() + startIdx, visCount);
-        outY = keel::ArrayRef<keel::f64>(y.data() + startIdx, visCount);
-        return (visCount < n);
+        if (visCount >= n) {
+            outX = x;
+            outY = y;
+            return false;
+        }
+        auto cx = arena.copy_slice(x.slice(startIdx, visCount));
+        auto cy = arena.copy_slice(y.slice(startIdx, visCount));
+        outX = keel::ArrayRef<keel::f64>(cx.data(), cx.size());
+        outY = keel::ArrayRef<keel::f64>(cy.data(), cy.size());
+        return true;
     }
 
     const keel::usize buckets = keel::max<keel::usize>(4u, keel::as<keel::usize>(maxPoints) / 4u);

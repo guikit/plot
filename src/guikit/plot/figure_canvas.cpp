@@ -102,6 +102,400 @@ void DrawDataTipCallout(
     }
 }
 
+[[nodiscard]] keel::f64 MapAxisCoord(keel::f64 v, bool isLog) noexcept {
+    return isLog ? keel::log10(keel::max(1e-300, v)) : v;
+}
+
+[[nodiscard]] keel::f64 UnmapAxisCoord(keel::f64 u, bool isLog) noexcept {
+    return isLog ? keel::pow(10.0, u) : u;
+}
+
+[[nodiscard]] bool ComputeVisibleAxisFit(
+    const AxesSceneView& ax,
+    const AxesInteractiveState& st,
+    bool fitY,
+    bool rightY,
+    keel::f64& outLo,
+    keel::f64& outHi
+) noexcept {
+    const keel::f64 winLo = fitY ? keel::min(st.xLo, st.xHi) : keel::min(st.yLo, st.yHi);
+    const keel::f64 winHi = fitY ? keel::max(st.xLo, st.xHi) : keel::max(st.yLo, st.yHi);
+    const keel::f64 win2Lo = keel::min(st.y2Lo, st.y2Hi);
+    const keel::f64 win2Hi = keel::max(st.y2Lo, st.y2Hi);
+    const bool tgtLog = fitY ? (rightY ? ax.y2Log : ax.yLog) : ax.xLog;
+
+    bool hasPrimary = false;
+    keel::f64 pLo = 0.0, pHi = 0.0;
+    bool hasConst = false;
+    keel::f64 cLo = 0.0, cHi = 0.0;
+
+    auto includeVal = [&](bool isConst, keel::f64 v) noexcept {
+        if (!keel::is_finite(v)) return;
+        if (tgtLog && v <= 0.0) return;
+        if (isConst) {
+            if (!hasConst) { cLo = cHi = v; hasConst = true; }
+            else { if (v < cLo) cLo = v; if (v > cHi) cHi = v; }
+        } else {
+            if (!hasPrimary) { pLo = pHi = v; hasPrimary = true; }
+            else { if (v < pLo) pLo = v; if (v > pHi) pHi = v; }
+        }
+    };
+
+    keel::Array<keel::f64> vStackPos, vStackNeg, hStackPos, hStackNeg;
+    keel::f64 vStackBase = 0.0;
+    keel::f64 hStackBase = 0.0;
+    bool hasVStack = false;
+    bool hasHStack = false;
+
+    for (keel::usize si = 0u; si < ax.series.size(); ++si) {
+        const SeriesSceneView& sd = ax.series[si];
+        if (!sd.visible || st.IsSeriesHidden(sd.nodeId)) continue;
+        if (fitY && sd.rightYAxis != rightY) continue;
+        if (sd.kind == ChartKind::Text || sd.kind == ChartKind::ImageIndexed || sd.kind == ChartKind::ImageRgb) continue;
+
+        const bool isConst = (sd.kind == ChartKind::ConstantLine);
+        if (isConst) {
+            const bool useYSlice = sd.x.empty() && !sd.y.empty();
+            if (sd.x.empty() && !useYSlice) continue;
+            const bool isHorizontalYLine = useYSlice || (!sd.aux1.empty() && (sd.aux1[0u] > 0.5));
+            const keel::f64 val = useYSlice ? sd.y[0u] : sd.x[0u];
+            if (fitY && isHorizontalYLine) includeVal(true, val);
+            else if (!fitY && !isHorizontalYLine) includeVal(true, val);
+            continue;
+        }
+
+        const keel::f64 wLo = (!fitY && sd.rightYAxis) ? win2Lo : winLo;
+        const keel::f64 wHi = (!fitY && sd.rightYAxis) ? win2Hi : winHi;
+        const bool wLog = fitY ? ax.xLog : (sd.rightYAxis ? ax.y2Log : ax.yLog);
+
+        if (sd.kind == ChartKind::Histogram) {
+            const keel::usize nbins = sd.y.size();
+            const keel::ArrayRef<keel::f64> edges = !sd.aux1.empty() ? sd.aux1 : sd.x;
+            if (nbins > 0u && edges.size() >= nbins + 1u) {
+                bool hitAny = false;
+                for (keel::usize bi = 0u; bi < nbins; ++bi) {
+                    const keel::f64 e0 = keel::min(edges[bi], edges[bi + 1u]);
+                    const keel::f64 e1 = keel::max(edges[bi], edges[bi + 1u]);
+                    const keel::f64 yv = sd.y[bi];
+                    if (!keel::is_finite(e0) || !keel::is_finite(e1) || !keel::is_finite(yv)) continue;
+                    if (fitY) {
+                        if (e1 >= wLo && e0 <= wHi) {
+                            includeVal(false, yv);
+                            hitAny = true;
+                        }
+                    } else {
+                        const keel::f64 v0 = keel::min(sd.baseValue, yv);
+                        const keel::f64 v1 = keel::max(sd.baseValue, yv);
+                        if (v1 >= wLo && v0 <= wHi) {
+                            includeVal(false, e0);
+                            includeVal(false, e1);
+                        }
+                    }
+                }
+                if (fitY && hitAny && keel::is_finite(sd.baseValue)) {
+                    includeVal(false, sd.baseValue);
+                }
+            }
+            continue;
+        }
+
+        if (sd.kind == ChartKind::BoxChart) {
+            for (keel::usize bi = 0u; bi < sd.boxes.size(); ++bi) {
+                const BoxSummaryView& b = sd.boxes[bi];
+                const keel::f64 hw = keel::max(0.05, b.boxWidth * 0.5);
+                if (fitY) {
+                    if ((b.xPos + hw) >= wLo && (b.xPos - hw) <= wHi) {
+                        includeVal(false, b.q1);
+                        includeVal(false, b.median);
+                        includeVal(false, b.q3);
+                        includeVal(false, b.whiskerLo);
+                        includeVal(false, b.whiskerHi);
+                        for (keel::usize oi = 0u; oi < b.outliers.size(); ++oi) {
+                            includeVal(false, b.outliers[oi]);
+                        }
+                    }
+                } else {
+                    bool yOverlap = false;
+                    const keel::f64 bVals[5] = {b.q1, b.median, b.q3, b.whiskerLo, b.whiskerHi};
+                    keel::f64 bMin = 0.0, bMax = 0.0;
+                    bool bInit = false;
+                    for (keel::usize vi = 0u; vi < 5u; ++vi) {
+                        if (!keel::is_finite(bVals[vi])) continue;
+                        if (!bInit) { bMin = bMax = bVals[vi]; bInit = true; }
+                        else { if (bVals[vi] < bMin) bMin = bVals[vi]; if (bVals[vi] > bMax) bMax = bVals[vi]; }
+                    }
+                    if (bInit && bMax >= wLo && bMin <= wHi) yOverlap = true;
+                    if (!yOverlap) {
+                        for (keel::usize oi = 0u; oi < b.outliers.size(); ++oi) {
+                            const keel::f64 ov = b.outliers[oi];
+                            if (keel::is_finite(ov) && ov >= wLo && ov <= wHi) { yOverlap = true; break; }
+                        }
+                    }
+                    if (yOverlap) {
+                        includeVal(false, b.xPos - hw);
+                        includeVal(false, b.xPos + hw);
+                    }
+                }
+            }
+            continue;
+        }
+
+        if (sd.kind == ChartKind::Bar) {
+            const keel::usize n = keel::min(sd.x.size(), sd.y.size());
+            if (n == 0u) continue;
+            keel::f64 minStep = 0.0;
+            for (keel::usize k = 1u; k < sd.x.size(); ++k) {
+                const keel::f64 d = keel::abs(sd.x[k] - sd.x[k - 1u]);
+                if (keel::is_finite(d) && d > 1e-12 && (minStep <= 0.0 || d < minStep)) {
+                    minStep = d;
+                }
+            }
+            if (minStep <= 0.0) minStep = 1.0;
+            const keel::f64 halfSpan = 0.5 * minStep * keel::clamp(sd.barWidth, 0.05, 1.0);
+            keel::Array<keel::f64>& sPos = sd.barHorizontal ? hStackPos : vStackPos;
+            keel::Array<keel::f64>& sNeg = sd.barHorizontal ? hStackNeg : vStackNeg;
+            keel::f64& sBase = sd.barHorizontal ? hStackBase : vStackBase;
+            bool& hasStack = sd.barHorizontal ? hasHStack : hasVStack;
+            if (sd.barStacked) {
+                if (!hasStack) { sBase = sd.baseValue; hasStack = true; }
+                if (sPos.size() < n) {
+                    sPos.resize(n, sBase);
+                    sNeg.resize(n, sBase);
+                }
+            }
+            bool hitAny = false;
+            for (keel::usize k = 0u; k < n; ++k) {
+                const keel::f64 cat = sd.x[k];
+                const keel::f64 val = sd.y[k];
+                if (!keel::is_finite(cat) || !keel::is_finite(val)) continue;
+                keel::f64 v0 = sd.baseValue;
+                keel::f64 v1 = val;
+                if (sd.barStacked) {
+                    if (k < sd.aux1.size() && keel::is_finite(sd.aux1[k])) {
+                        v0 = sd.aux1[k];
+                        v1 = v0 + val;
+                    } else if (val >= 0.0) {
+                        v0 = sPos[k];
+                        v1 = v0 + val;
+                        sPos[k] = v1;
+                    } else {
+                        v0 = sNeg[k];
+                        v1 = v0 + val;
+                        sNeg[k] = v1;
+                    }
+                }
+                const keel::f64 cLoI = cat - halfSpan;
+                const keel::f64 cHiI = cat + halfSpan;
+                const keel::f64 vLoI = keel::min(v0, v1);
+                const keel::f64 vHiI = keel::max(v0, v1);
+                if (!sd.barHorizontal) {
+                    if (fitY) {
+                        if (cHiI >= wLo && cLoI <= wHi) {
+                            includeVal(false, v0);
+                            includeVal(false, v1);
+                            hitAny = true;
+                        }
+                    } else {
+                        if (vHiI >= wLo && vLoI <= wHi) {
+                            includeVal(false, cLoI);
+                            includeVal(false, cHiI);
+                        }
+                    }
+                } else {
+                    if (fitY) {
+                        if (vHiI >= wLo && vLoI <= wHi) {
+                            includeVal(false, cLoI);
+                            includeVal(false, cHiI);
+                        }
+                    } else {
+                        if (cHiI >= wLo && cLoI <= wHi) {
+                            includeVal(false, v0);
+                            includeVal(false, v1);
+                            hitAny = true;
+                        }
+                    }
+                }
+            }
+            if (((fitY && !sd.barHorizontal) || (!fitY && sd.barHorizontal)) &&
+                hitAny && keel::is_finite(sd.baseValue)) {
+                includeVal(false, sd.baseValue);
+            }
+            continue;
+        }
+
+        const keel::usize n = keel::min(sd.x.size(), sd.y.size());
+        if (n == 0u) continue;
+
+        const bool isConnected = (sd.kind == ChartKind::Line || sd.kind == ChartKind::Area || sd.kind == ChartKind::Stairs);
+        const bool isStairs = (sd.kind == ChartKind::Stairs);
+        const bool hasBaseline = (sd.kind == ChartKind::Area || sd.kind == ChartKind::Bar ||
+                                  sd.kind == ChartKind::Stem || sd.kind == ChartKind::Histogram);
+        bool seriesHit = false;
+
+        for (keel::usize i = 0u; i < n; ++i) {
+            const keel::f64 ind = fitY ? sd.x[i] : sd.y[i];
+            const keel::f64 dep = fitY ? sd.y[i] : sd.x[i];
+            if (!keel::is_finite(ind) || !keel::is_finite(dep)) continue;
+            if (wLog && ind <= 0.0) continue;
+
+            if (ind >= wLo && ind <= wHi) {
+                if (!tgtLog || dep > 0.0) {
+                    includeVal(false, dep);
+                    seriesHit = true;
+                }
+                if (fitY && sd.kind == ChartKind::ErrorBar) {
+                    if (i < sd.aux1.size() && keel::is_finite(sd.aux1[i])) {
+                        includeVal(false, dep - keel::abs(sd.aux1[i]));
+                    }
+                    if (i < sd.aux2.size() && keel::is_finite(sd.aux2[i])) {
+                        includeVal(false, dep + keel::abs(sd.aux2[i]));
+                    }
+                }
+            }
+
+            if (isConnected && i + 1u < n) {
+                const keel::f64 ind1 = fitY ? sd.x[i + 1u] : sd.y[i + 1u];
+                const keel::f64 dep1 = fitY ? sd.y[i + 1u] : sd.x[i + 1u];
+                if (!keel::is_finite(ind1) || !keel::is_finite(dep1)) continue;
+                if (wLog && ind1 <= 0.0) continue;
+                if (tgtLog && (dep <= 0.0 || dep1 <= 0.0)) continue;
+
+                const keel::f64 loI = keel::min(ind, ind1);
+                const keel::f64 hiI = keel::max(ind, ind1);
+                const keel::f64 bounds[2] = {wLo, wHi};
+                for (keel::usize bi = 0u; bi < 2u; ++bi) {
+                    const keel::f64 b = bounds[bi];
+                    if (b > loI && b < hiI) {
+                        if (isStairs && fitY) {
+                            const keel::f64 stepDep = (ind <= ind1) ? dep : dep1;
+                            includeVal(false, stepDep);
+                            seriesHit = true;
+                        } else {
+                            const keel::f64 u0 = MapAxisCoord(ind, wLog);
+                            const keel::f64 u1 = MapAxisCoord(ind1, wLog);
+                            const keel::f64 ub = MapAxisCoord(b, wLog);
+                            const keel::f64 du = u1 - u0;
+                            if (keel::abs(du) > 1e-30) {
+                                const keel::f64 t = (ub - u0) / du;
+                                const keel::f64 v0 = MapAxisCoord(dep, tgtLog);
+                                const keel::f64 v1 = MapAxisCoord(dep1, tgtLog);
+                                includeVal(false, UnmapAxisCoord(v0 + t * (v1 - v0), tgtLog));
+                                seriesHit = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (fitY && hasBaseline && seriesHit && keel::is_finite(sd.baseValue)) {
+            includeVal(false, sd.baseValue);
+        }
+    }
+
+    if (!hasPrimary && !hasConst) return false;
+    const keel::f64 rawLo = hasPrimary ? pLo : cLo;
+    const keel::f64 rawHi = hasPrimary ? pHi : cHi;
+
+    if (tgtLog) {
+        const keel::f64 lLo = keel::log10(keel::max(1e-300, rawLo));
+        const keel::f64 lHi = keel::log10(keel::max(1e-300, keel::max(rawLo, rawHi)));
+        const keel::f64 span = lHi - lLo;
+        const keel::f64 pad = (span < 1e-12) ? 0.5 : (span * 0.06);
+        outLo = keel::pow(10.0, lLo - pad);
+        outHi = keel::pow(10.0, lHi + pad);
+    } else {
+        const keel::f64 span = rawHi - rawLo;
+        const keel::f64 pad = (span < 1e-12)
+            ? keel::max(1e-6, keel::abs(rawLo) * 0.05 + 0.5)
+            : (span * 0.06);
+        outLo = rawLo - pad;
+        outHi = rawHi + pad;
+    }
+    return keel::is_finite(outLo) && keel::is_finite(outHi) && (outHi > outLo);
+}
+
+[[nodiscard]] Rect ComputeAdjustedBoxMarquee(
+    Rect pr,
+    Vec2 startMouse,
+    Vec2 curMouse,
+    keel::u8 bandMask,
+    bool aspectLocked
+) noexcept {
+    keel::f32 x0 = keel::clamp(keel::min(startMouse.x, curMouse.x), pr.x, pr.Right());
+    keel::f32 x1 = keel::clamp(keel::max(startMouse.x, curMouse.x), pr.x, pr.Right());
+    keel::f32 y0 = keel::clamp(keel::min(startMouse.y, curMouse.y), pr.y, pr.Bottom());
+    keel::f32 y1 = keel::clamp(keel::max(startMouse.y, curMouse.y), pr.y, pr.Bottom());
+    if (aspectLocked) {
+        const keel::f32 aspect = pr.w / keel::max(1.0f, pr.h);
+        keel::f32 bw = x1 - x0;
+        keel::f32 bh = y1 - y0;
+        if (bw > 2.0f && bh > 2.0f) {
+            if (bw / bh < aspect) bw = bh * aspect;
+            else bh = bw / aspect;
+            const keel::f32 cx = 0.5f * (x0 + x1);
+            const keel::f32 cy = 0.5f * (y0 + y1);
+            x0 = cx - 0.5f * bw;
+            x1 = cx + 0.5f * bw;
+            y0 = cy - 0.5f * bh;
+            y1 = cy + 0.5f * bh;
+            if (x0 < pr.x) { x1 += pr.x - x0; x0 = pr.x; }
+            if (x1 > pr.Right()) { x0 -= x1 - pr.Right(); x1 = pr.Right(); }
+            if (y0 < pr.y) { y1 += pr.y - y0; y0 = pr.y; }
+            if (y1 > pr.Bottom()) { y0 -= y1 - pr.Bottom(); y1 = pr.Bottom(); }
+            x0 = keel::max(x0, pr.x);
+            x1 = keel::min(x1, pr.Right());
+            y0 = keel::max(y0, pr.y);
+            y1 = keel::min(y1, pr.Bottom());
+        }
+        return Rect(x0, y0, x1 - x0, y1 - y0);
+    }
+    if (bandMask == kAxisMaskX) {
+        return Rect(x0, pr.y, x1 - x0, pr.h);
+    }
+    if (bandMask == kAxisMaskY) {
+        return Rect(pr.x, y0, pr.w, y1 - y0);
+    }
+    return Rect(x0, y0, x1 - x0, y1 - y0);
+}
+
+[[nodiscard]] keel::u8 ResolveBoxZoomBandMask(
+    const AxesSceneView& ax,
+    keel::u8 autoFitMask,
+    bool ctrl,
+    bool alt,
+    bool aspectLocked
+) noexcept {
+    if (aspectLocked || ax.is3D || ax.polar) return kAxisMaskX | kAxisMaskY;
+    if (ctrl && !alt) return kAxisMaskX;
+    if (alt && !ctrl) return kAxisMaskY;
+    if ((autoFitMask & (kAxisMaskY | kAxisMaskY2)) != 0u && (autoFitMask & kAxisMaskX) == 0u) return kAxisMaskX;
+    if ((autoFitMask & kAxisMaskX) != 0u && (autoFitMask & (kAxisMaskY | kAxisMaskY2)) == 0u) return kAxisMaskY;
+    return kAxisMaskX | kAxisMaskY;
+}
+
+void DrawAutoBadge(
+    ICanvas& canvas,
+    Rect r,
+    bool active,
+    bool hovered,
+    Color accent,
+    const UiTheme& theme
+) {
+    if (r.w < 10.0f || r.h < 10.0f) return;
+    const Color bg = active
+        ? accent.WithAlpha(hovered ? 245u : 220u)
+        : theme.palette.surfaceElevated.WithAlpha(hovered ? 235u : 195u);
+    const Color border = active
+        ? accent
+        : (hovered ? accent.WithAlpha(180u) : theme.palette.borderSubtle);
+    const Color ink = active
+        ? Color::BestTextColor(accent)
+        : (hovered ? theme.palette.textPrimary : theme.palette.textSecondary);
+    canvas.DrawRoundRect(r, 3.0f, bg, border, 1.0f);
+    canvas.DrawTextBoxStyled("A", r, 9.5f, ink, FontStyle::Bold, 0.5f, 0.5f);
+}
+
 [[nodiscard]] keel::u64 ComputeSceneCacheHash(
     const FigureSceneView& fig,
     keel::ArrayRef<AxesInteractiveState> states,
@@ -222,6 +616,14 @@ void DrawDataTipCallout(
             h.add_int(sd.markerEdgeColor.r); h.add_int(sd.markerEdgeColor.g); h.add_int(sd.markerEdgeColor.b);
             h.add_int(sd.x.size());
             h.add_int(sd.y.size());
+            if (!sd.x.empty()) {
+                h.add_bytes(&sd.x.front(), sizeof(keel::f64));
+                h.add_bytes(&sd.x.back(), sizeof(keel::f64));
+            }
+            if (!sd.y.empty()) {
+                h.add_bytes(&sd.y.front(), sizeof(keel::f64));
+                h.add_bytes(&sd.y.back(), sizeof(keel::f64));
+            }
             h.add_int(sd.cdata.size());
             if (sd.kind == ChartKind::Text) {
                 h.add_bytes(sd.label.data(), sd.label.size());
@@ -263,12 +665,21 @@ void DrawDataTipCallout(
         h.add_int(s.overrideLegendVisible ? 1 : 0);
         h.add_int(s.hasColorbarOverride ? 1 : 0);
         h.add_int(s.overrideColorbarVisible ? 1 : 0);
+        h.add_int(s.autoFitMask);
         h.add_bytes(s.colormapOverride.data(), s.colormapOverride.size());
     }
     return h.state;
 }
 
 } // namespace
+
+void FigureCanvas::CancelPendingWheelCommit(keel::i32 axesId) noexcept {
+    if (axesId < 0 || m_wheelAxesId == axesId) {
+        m_wheelLodPending = false;
+        m_pendingWheelAxisMask = 0u;
+        m_wheelAxesId = -1;
+    }
+}
 
 void FigureCanvas::Reset() noexcept {
     m_lastFigNodeId = -1;
@@ -282,14 +693,25 @@ void FigureCanvas::Reset() noexcept {
     m_pendingPinReplaceLast = false;
     m_hasFinalizedScene = false;
     m_finalizedSceneKey = 0u;
+    m_frameScene = FigureSceneView{};
+    m_frameArena.reset();
     m_lastNotifiedViewportW = 0u;
     m_lastNotifiedViewportH = 0u;
     m_hasHoverReadout = false;
     m_hoveredSubplotId = -1;
     m_hasHoverTip = false;
     m_dragMode = DragMode::None;
+    m_dragRuler = RulerZone::None;
+    m_dragPanAxisMask = 0u;
     m_dragMoved = false;
-    m_wheelLodPending = false;
+    m_dragCtrl = false;
+    m_dragAlt = false;
+    m_hoveredRulerAxesId = -1;
+    m_hoveredRulerZone = RulerZone::None;
+    m_hoveredAutoBadge = false;
+    m_hoveredAutoBadgeRight = false;
+    CancelPendingWheelCommit();
+    m_lastPanLodSec = 0.0;
     m_baseCache.Invalidate();
     m_surfaceCache.Clear();
 }
@@ -336,8 +758,10 @@ void FigureCanvas::SyncStatesFromScene(const FigureSceneView& scene) {
         m_hasHoverTip = false;
         m_hoveredSubplotId = -1;
         m_dragMoved = false;
+        CancelPendingWheelCommit();
         m_activeAxesId = scene.currentAxesId;
         m_baseCache.Invalidate();
+        m_surfaceCache.Clear();
     } else if (scene.sceneGeneration != m_lastSceneGen) {
         m_lastSceneGen = scene.sceneGeneration;
         m_baseCache.Invalidate();
@@ -374,21 +798,69 @@ void FigureCanvas::SyncStatesFromScene(const FigureSceneView& scene) {
     }
 }
 
+bool FigureCanvas::IsDataAspectLocked(const AxesSceneView& ax) const noexcept {
+    return !ax.polar && !ax.is3D && ax.hasDataAspect && ax.darX > 0.0 && ax.darY > 0.0;
+}
+
+bool FigureCanvas::ApplyAutoFitToState(const AxesSceneView& ax, AxesInteractiveState& st) const noexcept {
+    if (ax.polar || ax.is3D || ax.has3DContent || ax.isHeatmap || st.autoFitMask == 0u || IsDataAspectLocked(ax)) {
+        return false;
+    }
+    bool changed = false;
+    auto updateRange = [&](keel::f64& lo, keel::f64& hi, keel::f64 nLo, keel::f64 nHi, keel::u8 bit) noexcept {
+        const keel::f64 tol = 1e-12 * keel::max(1.0, keel::max(keel::abs(hi - lo), keel::abs(nHi - nLo)));
+        if (keel::abs(nLo - lo) > tol || keel::abs(nHi - hi) > tol) {
+            lo = nLo;
+            hi = nHi;
+            st.MarkLocalLimitAxes(bit);
+            changed = true;
+        }
+    };
+    if ((st.autoFitMask & kAxisMaskY) != 0u) {
+        keel::f64 nLo = 0.0, nHi = 0.0;
+        if (ComputeVisibleAxisFit(ax, st, true, false, nLo, nHi)) {
+            updateRange(st.yLo, st.yHi, nLo, nHi, kAxisMaskY);
+        }
+    }
+    if (ax.yyEnabled && (st.autoFitMask & kAxisMaskY2) != 0u) {
+        keel::f64 nLo = 0.0, nHi = 0.0;
+        if (ComputeVisibleAxisFit(ax, st, true, true, nLo, nHi)) {
+            updateRange(st.y2Lo, st.y2Hi, nLo, nHi, kAxisMaskY2);
+        }
+    }
+    if ((st.autoFitMask & kAxisMaskX) != 0u) {
+        keel::f64 nLo = 0.0, nHi = 0.0;
+        if (ComputeVisibleAxisFit(ax, st, false, false, nLo, nHi)) {
+            updateRange(st.xLo, st.xHi, nLo, nHi, kAxisMaskX);
+        }
+    }
+    return changed;
+}
+
 void FigureCanvas::PropagateLinkedAxes(const FigureSceneView& scene, const AxesSceneView& srcAx, const AxesInteractiveState& srcSt) {
     if (srcAx.linkGroupId < 0 || (!srcAx.linkX && !srcAx.linkY)) return;
+    const keel::u8 srcMask = keel::as<keel::u8>(srcSt.EffectiveLocalLimitMask() | srcSt.autoFitMask);
     for (keel::usize i = 0u; i < scene.axes.size(); ++i) {
         const AxesSceneView& other = scene.axes[i];
         if (other.nodeId == srcAx.nodeId || other.linkGroupId != srcAx.linkGroupId) continue;
         AxesInteractiveState* ost = FindOrCreateAxesState(other);
+        bool touched = false;
         if (srcAx.linkX && other.linkX) {
             ost->xLo = srcSt.xLo;
             ost->xHi = srcSt.xHi;
-            ost->hasLocalLimits = true;
+            if ((srcMask & kAxisMaskX) != 0u) ost->MarkLocalLimitAxes(kAxisMaskX);
+            else ost->ClearLocalLimitAxes(kAxisMaskX);
+            touched = true;
         }
         if (srcAx.linkY && other.linkY) {
             ost->yLo = srcSt.yLo;
             ost->yHi = srcSt.yHi;
-            ost->hasLocalLimits = true;
+            if ((srcMask & kAxisMaskY) != 0u) ost->MarkLocalLimitAxes(kAxisMaskY);
+            else ost->ClearLocalLimitAxes(kAxisMaskY);
+            touched = true;
+        }
+        if (touched && ost->autoFitMask != 0u) {
+            keel::discard(ApplyAutoFitToState(other, *ost));
         }
     }
 }
@@ -408,12 +880,11 @@ void FigureCanvas::EmitViewportOverrides(const FigureSceneView& scene, IFigureHo
                 break;
             }
         }
-        if (st.hasLocalLimits) {
-            ov.hasXLim = true; ov.xLo = st.xLo; ov.xHi = st.xHi;
-            ov.hasYLim = true; ov.yLo = st.yLo; ov.yHi = st.yHi;
-            ov.hasY2Lim = true; ov.y2Lo = st.y2Lo; ov.y2Hi = st.y2Hi;
-            ov.hasRLim = true; ov.rLo = st.rLo; ov.rHi = st.rHi;
-        }
+        const keel::u8 effMask = keel::as<keel::u8>(st.EffectiveLocalLimitMask() | st.autoFitMask);
+        if ((effMask & kAxisMaskX) != 0u) { ov.hasXLim = true; ov.xLo = st.xLo; ov.xHi = st.xHi; }
+        if ((effMask & kAxisMaskY) != 0u) { ov.hasYLim = true; ov.yLo = st.yLo; ov.yHi = st.yHi; }
+        if ((effMask & kAxisMaskY2) != 0u) { ov.hasY2Lim = true; ov.y2Lo = st.y2Lo; ov.y2Hi = st.y2Hi; }
+        if ((effMask & kAxisMaskR) != 0u) { ov.hasRLim = true; ov.rLo = st.rLo; ov.rHi = st.rHi; }
         if (st.hasLocalView) {
             ov.hasView = true; ov.viewAz = st.viewAz; ov.viewEl = st.viewEl;
         }
@@ -431,28 +902,68 @@ void FigureCanvas::EmitViewportOverrides(const FigureSceneView& scene, IFigureHo
     );
 }
 
-void FigureCanvas::CommitLimits(const FigureSceneView& scene, AxesInteractiveState& st, const AxesSceneView& ax, IFigureHost* host) {
-    st.hasLocalLimits = true;
+void FigureCanvas::CommitLimits(const FigureSceneView& scene, AxesInteractiveState& st, const AxesSceneView& ax, IFigureHost* host, keel::u8 axisMask) {
+    CancelPendingWheelCommit(st.axesNodeId);
+    if (ax.linkGroupId >= 0 && (ax.linkX || ax.linkY)) {
+        for (keel::usize i = 0u; i < scene.axes.size(); ++i) {
+            const AxesSceneView& other = scene.axes[i];
+            if (other.nodeId != ax.nodeId && other.linkGroupId == ax.linkGroupId) {
+                CancelPendingWheelCommit(other.nodeId);
+            }
+        }
+    }
+    const keel::u8 commitMask = keel::as<keel::u8>(axisMask | st.autoFitMask);
+    st.MarkLocalLimitAxes(commitMask);
     st.PushHistorySnapshot();
     PropagateLinkedAxes(scene, ax, st);
     m_baseCache.Invalidate();
     if (host != nullptr) {
         AxesLimitsCommit c;
         if (ax.polar) {
-            c.hasRLim = true; c.rLo = st.rLo; c.rHi = st.rHi;
+            c.hasRLim = (commitMask & kAxisMaskR) != 0u;
+            c.rLo = st.rLo; c.rHi = st.rHi;
         } else {
-            c.hasXLim = true; c.xLo = st.xLo; c.xHi = st.xHi;
-            c.hasYLim = true; c.yLo = st.yLo; c.yHi = st.yHi;
-            if (ax.yyEnabled) {
+            if ((commitMask & kAxisMaskX) != 0u) {
+                c.hasXLim = true; c.xLo = st.xLo; c.xHi = st.xHi;
+            }
+            if ((commitMask & kAxisMaskY) != 0u) {
+                c.hasYLim = true; c.yLo = st.yLo; c.yHi = st.yHi;
+            }
+            if (ax.yyEnabled && (commitMask & kAxisMaskY2) != 0u) {
                 c.hasY2Lim = true; c.y2Lo = st.y2Lo; c.y2Hi = st.y2Hi;
             }
         }
-        host->CommitAxesLimits(scene.figNodeId, st.axesNodeId, c);
+        if (c.hasXLim || c.hasYLim || c.hasY2Lim || c.hasRLim) {
+            host->CommitAxesLimits(scene.figNodeId, st.axesNodeId, c);
+        }
+        if (ax.linkGroupId >= 0 && (ax.linkX || ax.linkY)) {
+            for (keel::usize i = 0u; i < scene.axes.size(); ++i) {
+                const AxesSceneView& other = scene.axes[i];
+                if (other.nodeId == ax.nodeId || other.linkGroupId != ax.linkGroupId) continue;
+                const AxesInteractiveState* ost = FindAxesState(other.nodeId);
+                if (ost == nullptr) continue;
+                AxesLimitsCommit sc;
+                if (ax.linkX && other.linkX && (commitMask & kAxisMaskX) != 0u) {
+                    sc.hasXLim = true; sc.xLo = ost->xLo; sc.xHi = ost->xHi;
+                }
+                if ((ax.linkY && other.linkY && (commitMask & kAxisMaskY) != 0u) ||
+                    (ost->autoFitMask & kAxisMaskY) != 0u) {
+                    sc.hasYLim = true; sc.yLo = ost->yLo; sc.yHi = ost->yHi;
+                }
+                if (other.yyEnabled && (ost->autoFitMask & kAxisMaskY2) != 0u) {
+                    sc.hasY2Lim = true; sc.y2Lo = ost->y2Lo; sc.y2Hi = ost->y2Hi;
+                }
+                if (sc.hasXLim || sc.hasYLim || sc.hasY2Lim) {
+                    host->CommitAxesLimits(scene.figNodeId, other.nodeId, sc);
+                }
+            }
+        }
         EmitViewportOverrides(scene, host);
     }
 }
 
 void FigureCanvas::CommitView3D(const FigureSceneView& scene, AxesInteractiveState& st, IFigureHost* host) {
+    CancelPendingWheelCommit(st.axesNodeId);
     st.hasLocalView = true;
     st.PushHistorySnapshot();
     m_baseCache.Invalidate();
@@ -474,6 +985,10 @@ PlotTool FigureCanvas::EffectiveToolForAxes(const AxesSceneView* ax) const noexc
 void FigureCanvas::RestoreAxesAutoView(const FigureSceneView& scene, keel::i32 axesId, IFigureHost* host) {
     const AxesSceneView* ax = FindAxes(scene, axesId);
     if (ax == nullptr) return;
+    CancelPendingWheelCommit(axesId);
+    if (ax->linkGroupId >= 0 && (ax->linkX || ax->linkY)) {
+        CancelPendingWheelCommit();
+    }
     AxesInteractiveState* st = FindOrCreateAxesState(*ax);
     st->xLo = ax->autoXLo; st->xHi = ax->autoXHi;
     st->yLo = ax->autoYLo; st->yHi = ax->autoYHi;
@@ -490,7 +1005,8 @@ void FigureCanvas::RestoreAxesAutoView(const FigureSceneView& scene, keel::i32 a
         st->pan3DY = 0.0;
         st->hasLocalView = false;
     }
-    st->hasLocalLimits = false;
+    st->ClearAllLocalLimits();
+    st->autoFitMask = 0u;
     if (host != nullptr) {
         st->history.clear();
         st->historyPos = 0u;
@@ -504,25 +1020,198 @@ void FigureCanvas::RestoreAxesAutoView(const FigureSceneView& scene, keel::i32 a
     }
 }
 
+void FigureCanvas::RestoreSingleAxisAutoView(const FigureSceneView& scene, keel::i32 axesId, keel::u8 axisMask, IFigureHost* host) {
+    const AxesSceneView* ax = FindAxes(scene, axesId);
+    if (ax == nullptr || axisMask == 0u) return;
+    if (m_wheelAxesId == axesId) {
+        m_pendingWheelAxisMask = keel::as<keel::u8>(m_pendingWheelAxisMask & ~axisMask);
+        if (m_pendingWheelAxisMask == 0u) {
+            CancelPendingWheelCommit(axesId);
+        }
+    }
+    AxesInteractiveState* st = FindOrCreateAxesState(*ax);
+    if (st == nullptr) return;
+    if ((axisMask & kAxisMaskX) != 0u) { st->xLo = ax->autoXLo; st->xHi = ax->autoXHi; }
+    if ((axisMask & kAxisMaskY) != 0u) { st->yLo = ax->autoYLo; st->yHi = ax->autoYHi; }
+    if ((axisMask & kAxisMaskY2) != 0u) { st->y2Lo = ax->autoY2Lo; st->y2Hi = ax->autoY2Hi; }
+    if ((axisMask & kAxisMaskR) != 0u) { st->rLo = ax->autoRLo; st->rHi = ax->autoRHi; }
+    st->autoFitMask = keel::as<keel::u8>(st->autoFitMask & ~axisMask);
+    st->ClearLocalLimitAxes(axisMask);
+    if (st->autoFitMask != 0u) {
+        keel::discard(ApplyAutoFitToState(*ax, *st));
+    }
+    st->PushHistorySnapshot();
+    PropagateLinkedAxes(scene, *ax, *st);
+    m_baseCache.Invalidate();
+    if (host != nullptr) {
+        if (st->localLimitMask == 0u && st->autoFitMask == 0u && !ax->is3D) {
+            host->ResetAxesView(scene.figNodeId, axesId);
+        } else {
+            FigureStylePatch p;
+            p.op = FigurePatchOp::ResetCategory;
+            p.u8Param = keel::to_underlying(StyleResetCategory::Fit);
+            p.axisMask = axisMask;
+            host->ApplyStylePatch(scene.figNodeId, axesId, p);
+            if (st->autoFitMask != 0u) {
+                AxesLimitsCommit c;
+                if ((st->autoFitMask & kAxisMaskX) != 0u) { c.hasXLim = true; c.xLo = st->xLo; c.xHi = st->xHi; }
+                if ((st->autoFitMask & kAxisMaskY) != 0u) { c.hasYLim = true; c.yLo = st->yLo; c.yHi = st->yHi; }
+                if (ax->yyEnabled && (st->autoFitMask & kAxisMaskY2) != 0u) { c.hasY2Lim = true; c.y2Lo = st->y2Lo; c.y2Hi = st->y2Hi; }
+                if (c.hasXLim || c.hasYLim || c.hasY2Lim) {
+                    host->CommitAxesLimits(scene.figNodeId, axesId, c);
+                }
+            }
+        }
+        if (ax->linkGroupId >= 0 && (ax->linkX || ax->linkY)) {
+            for (keel::usize i = 0u; i < scene.axes.size(); ++i) {
+                const AxesSceneView& other = scene.axes[i];
+                if (other.nodeId == ax->nodeId || other.linkGroupId != ax->linkGroupId) continue;
+                const AxesInteractiveState* ost = FindAxesState(other.nodeId);
+                if (ost == nullptr) continue;
+                keel::u8 resetMask = 0u;
+                if (ax->linkX && other.linkX && (axisMask & kAxisMaskX) != 0u) resetMask |= kAxisMaskX;
+                if (ax->linkY && other.linkY && (axisMask & kAxisMaskY) != 0u) resetMask |= kAxisMaskY;
+                if (resetMask != 0u) {
+                    if (ost->localLimitMask == 0u && ost->autoFitMask == 0u && !other.is3D) {
+                        host->ResetAxesView(scene.figNodeId, other.nodeId);
+                    } else {
+                        FigureStylePatch sp;
+                        sp.op = FigurePatchOp::ResetCategory;
+                        sp.u8Param = keel::to_underlying(StyleResetCategory::Fit);
+                        sp.axisMask = resetMask;
+                        host->ApplyStylePatch(scene.figNodeId, other.nodeId, sp);
+                    }
+                }
+                if (ost->autoFitMask != 0u) {
+                    AxesLimitsCommit sc;
+                    if ((ost->autoFitMask & kAxisMaskY) != 0u) { sc.hasYLim = true; sc.yLo = ost->yLo; sc.yHi = ost->yHi; }
+                    if (other.yyEnabled && (ost->autoFitMask & kAxisMaskY2) != 0u) { sc.hasY2Lim = true; sc.y2Lo = ost->y2Lo; sc.y2Hi = ost->y2Hi; }
+                    if (sc.hasYLim || sc.hasY2Lim) {
+                        host->CommitAxesLimits(scene.figNodeId, other.nodeId, sc);
+                    }
+                }
+            }
+        }
+        EmitViewportOverrides(scene, host);
+    }
+}
+
+void FigureCanvas::SetAxesAutoFitMask(const FigureSceneView& scene, keel::i32 axesId, keel::u8 mask, IFigureHost* host) {
+    if (axesId == kAllAxesScope) {
+        for (keel::usize i = 0u; i < scene.axes.size(); ++i) {
+            const AxesSceneView& ax = scene.axes[i];
+            if (ax.polar || ax.is3D || ax.has3DContent || ax.isHeatmap || IsDataAspectLocked(ax)) continue;
+            SetAxesAutoFitMask(scene, ax.nodeId, mask, host);
+        }
+        return;
+    }
+    const AxesSceneView* ax = FindAxes(scene, axesId);
+    if (ax == nullptr) return;
+    if (ax->polar || ax->is3D || ax->has3DContent || ax->isHeatmap || IsDataAspectLocked(*ax)) return;
+    AxesInteractiveState* st = FindOrCreateAxesState(*ax);
+    if (st == nullptr) return;
+    keel::u8 clean = keel::as<keel::u8>(mask & (kAxisMaskX | kAxisMaskY | kAxisMaskY2));
+    if (!ax->yyEnabled) clean = keel::as<keel::u8>(clean & ~kAxisMaskY2);
+    if (st->autoFitMask == clean) return;
+    st->autoFitMask = clean;
+    if (clean != 0u) {
+        keel::discard(ApplyAutoFitToState(*ax, *st));
+        CommitLimits(scene, *st, *ax, host, clean);
+    } else {
+        st->PushHistorySnapshot();
+        m_baseCache.Invalidate();
+    }
+}
+
+void FigureCanvas::ToggleAxesAutoFit(const FigureSceneView& scene, keel::i32 axesId, keel::u8 axisBit, IFigureHost* host) {
+    if (axisBit == 0u) return;
+    if (axesId == kAllAxesScope) {
+        keel::usize compatCount = 0u;
+        keel::usize enabledCount = 0u;
+        for (keel::usize i = 0u; i < scene.axes.size(); ++i) {
+            const AxesSceneView& ax = scene.axes[i];
+            if (ax.polar || ax.is3D || ax.has3DContent || ax.isHeatmap || IsDataAspectLocked(ax)) continue;
+            if (axisBit == kAxisMaskY2 && !ax.yyEnabled) continue;
+            ++compatCount;
+            const AxesInteractiveState* st = FindAxesState(ax.nodeId);
+            if (st != nullptr && (st->autoFitMask & axisBit) != 0u) ++enabledCount;
+        }
+        if (compatCount == 0u) return;
+        const bool turnOff = (enabledCount == compatCount);
+        for (keel::usize i = 0u; i < scene.axes.size(); ++i) {
+            const AxesSceneView& ax = scene.axes[i];
+            if (ax.polar || ax.is3D || ax.has3DContent || ax.isHeatmap || IsDataAspectLocked(ax)) continue;
+            if (axisBit == kAxisMaskY2 && !ax.yyEnabled) continue;
+            AxesInteractiveState* st = FindOrCreateAxesState(ax);
+            if (st == nullptr) continue;
+            keel::u8 next = st->autoFitMask;
+            if (turnOff) {
+                next = keel::as<keel::u8>(next & ~axisBit);
+            } else {
+                next = (axisBit == kAxisMaskX)
+                    ? kAxisMaskX
+                    : keel::as<keel::u8>((next & ~kAxisMaskX) | axisBit);
+            }
+            SetAxesAutoFitMask(scene, ax.nodeId, next, host);
+        }
+        return;
+    }
+    const AxesSceneView* ax = FindAxes(scene, axesId);
+    if (ax == nullptr) return;
+    if (ax->polar || ax->is3D || ax->has3DContent || ax->isHeatmap || IsDataAspectLocked(*ax)) return;
+    AxesInteractiveState* st = FindOrCreateAxesState(*ax);
+    if (st == nullptr) return;
+    keel::u8 next = st->autoFitMask;
+    if ((next & axisBit) != 0u) {
+        next = keel::as<keel::u8>(next & ~axisBit);
+    } else {
+        if (axisBit == kAxisMaskX) {
+            next = kAxisMaskX;
+        } else {
+            next = keel::as<keel::u8>((next & ~kAxisMaskX) | axisBit);
+        }
+    }
+    SetAxesAutoFitMask(scene, axesId, next, host);
+}
+
 void FigureCanvas::ApplyHistoryStep(const FigureSceneView& scene, bool forward, IFigureHost* host) {
     const AxesSceneView* ax = FindAxes(scene, m_activeAxesId);
     if (ax == nullptr) return;
     AxesInteractiveState* st = FindOrCreateAxesState(*ax);
     const bool moved = forward ? st->Redo() : st->Undo();
     if (!moved) return;
+    CancelPendingWheelCommit(ax->nodeId);
     PropagateLinkedAxes(scene, *ax, *st);
     m_baseCache.Invalidate();
     if (host != nullptr) {
         if (ax->is3D) {
             host->CommitAxesView3D(scene.figNodeId, st->axesNodeId, st->viewAz, st->viewEl);
         } else {
-            AxesLimitsCommit c;
-            c.hasXLim = true; c.xLo = st->xLo; c.xHi = st->xHi;
-            c.hasYLim = true; c.yLo = st->yLo; c.yHi = st->yHi;
-            if (ax->yyEnabled) {
-                c.hasY2Lim = true; c.y2Lo = st->y2Lo; c.y2Hi = st->y2Hi;
+            const keel::u8 eff = keel::as<keel::u8>(st->EffectiveLocalLimitMask() | st->autoFitMask);
+            if (eff == 0u) {
+                host->ResetAxesView(scene.figNodeId, st->axesNodeId);
+            } else {
+                const keel::u8 allAxes = ax->polar ? kAxisMaskR : (ax->yyEnabled ? (kAxisMaskX | kAxisMaskY | kAxisMaskY2) : (kAxisMaskX | kAxisMaskY));
+                const keel::u8 clearMask = keel::as<keel::u8>(allAxes & ~eff);
+                if (clearMask != 0u) {
+                    FigureStylePatch rp;
+                    rp.op = FigurePatchOp::ResetCategory;
+                    rp.u8Param = keel::to_underlying(StyleResetCategory::Fit);
+                    rp.axisMask = clearMask;
+                    host->ApplyStylePatch(scene.figNodeId, st->axesNodeId, rp);
+                }
+                AxesLimitsCommit c;
+                if (ax->polar) {
+                    if ((eff & kAxisMaskR) != 0u) { c.hasRLim = true; c.rLo = st->rLo; c.rHi = st->rHi; }
+                } else {
+                    if ((eff & kAxisMaskX) != 0u) { c.hasXLim = true; c.xLo = st->xLo; c.xHi = st->xHi; }
+                    if ((eff & kAxisMaskY) != 0u) { c.hasYLim = true; c.yLo = st->yLo; c.yHi = st->yHi; }
+                    if (ax->yyEnabled && (eff & kAxisMaskY2) != 0u) { c.hasY2Lim = true; c.y2Lo = st->y2Lo; c.y2Hi = st->y2Hi; }
+                }
+                if (c.hasXLim || c.hasYLim || c.hasY2Lim || c.hasRLim) {
+                    host->CommitAxesLimits(scene.figNodeId, st->axesNodeId, c);
+                }
             }
-            host->CommitAxesLimits(scene.figNodeId, st->axesNodeId, c);
         }
         EmitViewportOverrides(scene, host);
     }
@@ -531,6 +1220,7 @@ void FigureCanvas::ApplyHistoryStep(const FigureSceneView& scene, bool forward, 
 void FigureCanvas::ApplyStepZoom(const FigureSceneView& scene, keel::f64 factor, IFigureHost* host) {
     const AxesSceneView* ax = FindAxes(scene, m_activeAxesId);
     if (ax == nullptr) return;
+    CancelPendingWheelCommit(ax->nodeId);
     AxesInteractiveState* st = FindOrCreateAxesState(*ax);
     if (ax->is3D) {
         const keel::f64 oldZ = (st->zoom3D > 1e-6) ? st->zoom3D : 1.0;
@@ -687,9 +1377,18 @@ FigureCanvasResponse FigureCanvas::Render(
         m_hasHoverTip = false;
         m_hoveredSubplotId = -1;
         m_dragMoved = false;
+        m_dragMode = DragMode::None;
+        m_dragRuler = RulerZone::None;
+        m_dragPanAxisMask = 0u;
+        m_hoveredRulerAxesId = -1;
+        m_hoveredRulerZone = RulerZone::None;
+        m_hoveredAutoBadge = false;
+        m_hoveredAutoBadgeRight = false;
+        CancelPendingWheelCommit();
         m_activeAxesId = rawScene.currentAxesId;
         m_hasLastIdeDark = false;
         m_baseCache.Invalidate();
+        m_surfaceCache.Clear();
     } else {
         auto axesAliveInRaw = [&](keel::i32 axId) noexcept -> bool {
             for (keel::usize i = 0u; i < rawScene.axes.size(); ++i) {
@@ -717,6 +1416,9 @@ FigureCanvasResponse FigureCanvas::Render(
             } else {
                 ++t;
             }
+        }
+        if (m_wheelLodPending && !axesAliveInRaw(m_wheelAxesId)) {
+            CancelPendingWheelCommit();
         }
         if (prunedDeadAxes || (m_activeAxesId >= 0 && !axesAliveInRaw(m_activeAxesId))) {
             m_activeAxesId = rawScene.currentAxesId;
@@ -765,6 +1467,11 @@ FigureCanvasResponse FigureCanvas::Render(
         keel::mem_copy(&bits, &v, sizeof(bits));
         hasher.add_int(bits);
     };
+    auto hashPtr = [](keel::Fnv1aHasher& hasher, const void* p) noexcept {
+        keel::usize bits = 0u;
+        keel::mem_copy(&bits, &p, sizeof(bits));
+        hasher.add_int(bits);
+    };
     auto hashStr = [](keel::Fnv1aHasher& hasher, keel::StringRef s) noexcept {
         hasher.add_int(s.size());
         hasher.add_chars(s.data(), s.size());
@@ -794,7 +1501,11 @@ FigureCanvasResponse FigureCanvas::Render(
         fk.add_int(ax.yGrid ? 1 : 0);
         fk.add_int(ax.zGrid ? 1 : 0);
         fk.add_int(ax.gridMinor ? 1 : 0);
+        fk.add_int(ax.xMinorGrid ? 1 : 0);
+        fk.add_int(ax.yMinorGrid ? 1 : 0);
+        fk.add_int(ax.zMinorGrid ? 1 : 0);
         fk.add_int(keel::to_underlying(ax.gridLineStyle));
+        fk.add_int(keel::to_underlying(ax.minorGridLineStyle));
         fk.add_int(keel::round_i64(keel::as<keel::f64>(ax.gridAlpha) * 1000.0));
         fk.add_int(ax.colorbarVisible ? 1 : 0);
         hashStr(fk, ax.colorbarLocation);
@@ -809,14 +1520,23 @@ FigureCanvasResponse FigureCanvas::Render(
         hashStr(fk, ax.yLabel);
         fk.add_int(ax.xReverse ? 1 : 0);
         fk.add_int(ax.yReverse ? 1 : 0);
+        fk.add_int(ax.zReverse ? 1 : 0);
         fk.add_int(ax.xLog ? 1 : 0);
         fk.add_int(ax.yLog ? 1 : 0);
+        fk.add_int(ax.y2Log ? 1 : 0);
+        fk.add_int(ax.zLog ? 1 : 0);
         fk.add_int(ax.hasDataAspect ? 1 : 0);
         fk.add_int(ax.hasPba ? 1 : 0);
         hashF64Bits(fk, ax.xLo);
         hashF64Bits(fk, ax.xHi);
         hashF64Bits(fk, ax.yLo);
         hashF64Bits(fk, ax.yHi);
+        hashF64Bits(fk, ax.y2Lo);
+        hashF64Bits(fk, ax.y2Hi);
+        hashF64Bits(fk, ax.zLo);
+        hashF64Bits(fk, ax.zHi);
+        hashF64Bits(fk, ax.rLo);
+        hashF64Bits(fk, ax.rHi);
         hashF64Bits(fk, ax.cLo);
         hashF64Bits(fk, ax.cHi);
         hashF64Bits(fk, ax.viewAz);
@@ -827,8 +1547,36 @@ FigureCanvasResponse FigureCanvas::Render(
         hashF64Bits(fk, ax.posHeight);
         fk.add_int(ax.posIsOuterSlot ? 1 : 0);
         fk.add_int(ax.series.size());
+        for (keel::usize si = 0u; si < ax.series.size(); ++si) {
+            const SeriesSceneView& sd = ax.series[si];
+            fk.add_int(sd.visible ? 1 : 0);
+            fk.add_int(keel::to_underlying(sd.kind));
+            fk.add_int(sd.x.size());
+            fk.add_int(sd.y.size());
+            fk.add_int(sd.z.size());
+            fk.add_int(sd.cdata.size());
+            fk.add_int(sd.imagePixels.size());
+            hashPtr(fk, sd.x.data());
+            hashPtr(fk, sd.y.data());
+            hashPtr(fk, sd.z.data());
+            hashPtr(fk, sd.aux1.data());
+            hashPtr(fk, sd.aux2.data());
+            hashPtr(fk, sd.sizes.data());
+            hashPtr(fk, sd.cdata.data());
+            hashPtr(fk, sd.imagePixels.data());
+            if (!sd.x.empty()) {
+                hashF64Bits(fk, sd.x.front());
+                hashF64Bits(fk, sd.x.back());
+            }
+            if (!sd.y.empty()) {
+                hashF64Bits(fk, sd.y.front());
+                hashF64Bits(fk, sd.y.back());
+            }
+        }
         if (const AxesInteractiveState* st = FindAxesState(ax.nodeId)) {
             fk.add_int(st->hasLocalLimits ? 1 : 0);
+            fk.add_int(st->localLimitMask);
+            fk.add_int(st->autoFitMask);
             if (st->hasLocalLimits) {
                 hashF64Bits(fk, st->xLo);
                 hashF64Bits(fk, st->xHi);
@@ -836,7 +1584,24 @@ FigureCanvasResponse FigureCanvas::Render(
                 hashF64Bits(fk, st->yHi);
                 hashF64Bits(fk, st->y2Lo);
                 hashF64Bits(fk, st->y2Hi);
+                hashF64Bits(fk, st->zLo);
+                hashF64Bits(fk, st->zHi);
+                hashF64Bits(fk, st->rLo);
+                hashF64Bits(fk, st->rHi);
             }
+            fk.add_int(st->hasLocalView ? 1 : 0);
+            if (st->hasLocalView) {
+                hashF64Bits(fk, st->viewAz);
+                hashF64Bits(fk, st->viewEl);
+            }
+            fk.add_int(st->hasGridOverride ? 1 : 0);
+            fk.add_int(st->overrideMajorGrid ? 1 : 0);
+            fk.add_int(st->overrideMinorGrid ? 1 : 0);
+            fk.add_int(st->hasLegendOverride ? 1 : 0);
+            fk.add_int(st->overrideLegendVisible ? 1 : 0);
+            fk.add_int(st->hasColorbarOverride ? 1 : 0);
+            fk.add_int(st->overrideColorbarVisible ? 1 : 0);
+            hashStr(fk, st->colormapOverride.as_ref());
             fk.add_int(st->hiddenSeriesIds.size());
             for (keel::usize h = 0u; h < st->hiddenSeriesIds.size(); ++h) {
                 fk.add_int(st->hiddenSeriesIds[h]);
@@ -853,6 +1618,48 @@ FigureCanvasResponse FigureCanvas::Render(
     const FigureSceneView scene = m_frameScene;
 
     SyncStatesFromScene(scene);
+
+    // Apply dynamic Auto-Fit when fresh host data arrives or viewport changed
+    bool anyAutoFitChanged = false;
+    for (keel::usize i = 0u; i < scene.axes.size(); ++i) {
+        const AxesSceneView& ax = scene.axes[i];
+        AxesInteractiveState* st = FindOrCreateAxesState(ax);
+        if (st == nullptr || st->autoFitMask == 0u) continue;
+        if (ApplyAutoFitToState(ax, *st)) {
+            anyAutoFitChanged = true;
+            if (!st->history.empty() && st->historyPos < st->history.size()) {
+                st->history[st->historyPos] = st->CurrentSnapshot();
+            }
+        }
+        if (opts.host != nullptr && m_dragMode == DragMode::None && !m_wheelLodPending) {
+            AxesLimitsCommit ac;
+            if ((st->autoFitMask & kAxisMaskY) != 0u) {
+                const keel::f64 tolY = 1e-6 * keel::max(1.0, keel::max(keel::abs(st->yHi - st->yLo), keel::abs(ax.yHi - ax.yLo)));
+                if (keel::abs(st->yLo - ax.yLo) > tolY || keel::abs(st->yHi - ax.yHi) > tolY) {
+                    ac.hasYLim = true; ac.yLo = st->yLo; ac.yHi = st->yHi;
+                }
+            }
+            if (ax.yyEnabled && (st->autoFitMask & kAxisMaskY2) != 0u) {
+                const keel::f64 tolY2 = 1e-6 * keel::max(1.0, keel::max(keel::abs(st->y2Hi - st->y2Lo), keel::abs(ax.y2Hi - ax.y2Lo)));
+                if (keel::abs(st->y2Lo - ax.y2Lo) > tolY2 || keel::abs(st->y2Hi - ax.y2Hi) > tolY2) {
+                    ac.hasY2Lim = true; ac.y2Lo = st->y2Lo; ac.y2Hi = st->y2Hi;
+                }
+            }
+            if ((st->autoFitMask & kAxisMaskX) != 0u) {
+                const keel::f64 tolX = 1e-6 * keel::max(1.0, keel::max(keel::abs(st->xHi - st->xLo), keel::abs(ax.xHi - ax.xLo)));
+                if (keel::abs(st->xLo - ax.xLo) > tolX || keel::abs(st->xHi - ax.xHi) > tolX) {
+                    ac.hasXLim = true; ac.xLo = st->xLo; ac.xHi = st->xHi;
+                }
+            }
+            if (ac.hasXLim || ac.hasYLim || ac.hasY2Lim) {
+                opts.host->CommitAxesLimits(scene.figNodeId, ax.nodeId, ac);
+                out.limitsCommitted = true;
+            }
+        }
+    }
+    if (anyAutoFitChanged) {
+        m_baseCache.Invalidate();
+    }
 
     // Poll async exact hit-test refinements from remote host (if any)
     if (opts.host != nullptr) {
@@ -893,15 +1700,17 @@ FigureCanvasResponse FigureCanvas::Render(
 
     // Debounce wheel LOD refresh for remote hosts
     if (m_wheelLodPending && (ui.GetCurrentTimeSec() - m_lastWheelSec) >= 0.14) {
-        m_wheelLodPending = false;
-        if (const AxesSceneView* ax = FindAxes(scene, m_activeAxesId)) {
+        const keel::u8 wheelMask = m_pendingWheelAxisMask ? m_pendingWheelAxisMask : kAxisMaskAll;
+        const keel::i32 targetWheelAxId = (m_wheelAxesId >= 0) ? m_wheelAxesId : m_activeAxesId;
+        CancelPendingWheelCommit();
+        if (const AxesSceneView* ax = FindAxes(scene, targetWheelAxId)) {
             if (AxesInteractiveState* st = FindOrCreateAxesState(*ax)) {
                 if (ax->is3D) {
                     st->hasLocalView = true;
                     st->PushHistorySnapshot();
                     m_baseCache.Invalidate();
                 } else {
-                    CommitLimits(scene, *st, *ax, opts.host);
+                    CommitLimits(scene, *st, *ax, opts.host, wheelMask);
                     out.limitsCommitted = true;
                 }
             }
@@ -947,6 +1756,29 @@ FigureCanvasResponse FigureCanvas::Render(
         tOpts.activeAxes = activeAx;
         tOpts.anyAxes3D = anyAxes3D;
         tOpts.activeTool = EffectiveToolForAxes(activeAx);
+        if (isMultiSubplotOverview) {
+            keel::usize compatCount = 0u;
+            keel::u8 allMask = 0x3Fu;
+            bool anyAF = false;
+            for (keel::usize i = 0u; i < scene.axes.size(); ++i) {
+                const AxesSceneView& sa = scene.axes[i];
+                if (sa.polar || sa.is3D || sa.has3DContent || sa.isHeatmap || IsDataAspectLocked(sa)) continue;
+                ++compatCount;
+                const AxesInteractiveState* sst = FindAxesState(sa.nodeId);
+                const keel::u8 sm = sst ? sst->autoFitMask : 0u;
+                allMask = keel::as<keel::u8>(allMask & sm);
+                if (sm != 0u) anyAF = true;
+            }
+            tOpts.activeAutoFitMask = (compatCount > 0u) ? allMask : 0u;
+            tOpts.anyAutoFitActive = anyAF;
+            tOpts.activeDataAspectLocked = (compatCount == 0u);
+        } else {
+            if (activeSt != nullptr) {
+                tOpts.activeAutoFitMask = activeSt->autoFitMask;
+                tOpts.anyAutoFitActive = (activeSt->autoFitMask != 0u);
+            }
+            tOpts.activeDataAspectLocked = (activeAx != nullptr) && IsDataAspectLocked(*activeAx);
+        }
         if (activeSt != nullptr) {
             tOpts.hasActiveViewOverride = true;
             tOpts.activeViewAz = activeSt->viewAz;
@@ -970,6 +1802,7 @@ FigureCanvasResponse FigureCanvas::Render(
         tCb.onSelectTool = [&](PlotTool t) { m_tool = t; m_userSelectedTool = true; m_hasHoverTip = false; };
         tCb.onStepZoom = [&](keel::f64 f) { ApplyStepZoom(scene, f, opts.host); out.limitsCommitted = true; };
         tCb.onRestoreView = [&]() { RestoreAxesAutoView(scene, m_activeAxesId, opts.host); };
+        tCb.onToggleAutoFit = [&](keel::u8 axisBit) { ToggleAxesAutoFit(scene, patchTargetAxesId, axisBit, opts.host); };
         tCb.onHistoryBack = [&]() { ApplyHistoryStep(scene, false, opts.host); };
         tCb.onHistoryForward = [&]() { ApplyHistoryStep(scene, true, opts.host); };
         tCb.onShowAllSubplots = [&]() { if (opts.onShowAllSubplots) opts.onShowAllSubplots(); };
@@ -1009,11 +1842,23 @@ FigureCanvasResponse FigureCanvas::Render(
                   keel::from_underlying<StyleResetCategory>(patch.u8Param) == StyleResetCategory::View)) ||
                 (patch.op == FigurePatchOp::SetView3D);
 
+            if (clearsLimits || clearsView || clearsZoom3D) {
+                if (patchTargetAxesId < 0) CancelPendingWheelCommit();
+                else CancelPendingWheelCommit(patchTargetAxesId);
+            }
             if (opts.host != nullptr) {
                 if (clearsLimits || clearsView || clearsZoom3D) {
                     for (keel::usize i = 0u; i < m_axesStates.size(); ++i) {
                         if (patchTargetAxesId >= 0 && m_axesStates[i].axesNodeId != patchTargetAxesId) continue;
-                        if (clearsLimits) m_axesStates[i].hasLocalLimits = false;
+                        if (clearsLimits) {
+                            if (patch.op == FigurePatchOp::FitAxes && patch.axisMask != kAxisMaskAll) {
+                                m_axesStates[i].ClearLocalLimitAxes(patch.axisMask);
+                                m_axesStates[i].autoFitMask = keel::as<keel::u8>(m_axesStates[i].autoFitMask & ~patch.axisMask);
+                            } else {
+                                m_axesStates[i].ClearAllLocalLimits();
+                                m_axesStates[i].autoFitMask = 0u;
+                            }
+                        }
                         if (clearsView) m_axesStates[i].hasLocalView = false;
                         if (clearsZoom3D) {
                             m_axesStates[i].zoom3D = 1.0;
@@ -1056,7 +1901,13 @@ FigureCanvasResponse FigureCanvas::Render(
                             st->PushHistorySnapshot();
                         }
                     } else if (patch.op == FigurePatchOp::FitAxes) {
-                        st->hasLocalLimits = false;
+                        if (patch.axisMask != kAxisMaskAll) {
+                            st->ClearLocalLimitAxes(patch.axisMask);
+                            st->autoFitMask = keel::as<keel::u8>(st->autoFitMask & ~patch.axisMask);
+                        } else {
+                            st->ClearAllLocalLimits();
+                            st->autoFitMask = 0u;
+                        }
                         st->zoom3D = 1.0;
                         st->pan3DX = 0.0;
                         st->pan3DY = 0.0;
@@ -1075,7 +1926,8 @@ FigureCanvasResponse FigureCanvas::Render(
                             st->colormapOverride.clear();
                         }
                         if (cat == StyleResetCategory::All || cat == StyleResetCategory::Fit) {
-                            st->hasLocalLimits = false;
+                            st->ClearAllLocalLimits();
+                            st->autoFitMask = 0u;
                             st->zoom3D = 1.0;
                             st->pan3DX = 0.0;
                             st->pan3DY = 0.0;
@@ -1168,9 +2020,18 @@ FigureCanvasResponse FigureCanvas::Render(
     keel::Fnv1aHasher dmgH;
     dmgH.state = ComputeSceneCacheHash(scene, m_axesStates.as_ref(), m_lastCanvasBounds, effectiveFocusedId, curScale);
     dmgH.add_int(m_hoveredSubplotId);
+    dmgH.add_int(m_hoveredRulerAxesId);
+    dmgH.add_int(keel::to_underlying(m_hoveredRulerZone));
+    dmgH.add_int(m_hoveredAutoBadge ? 1 : 0);
+    dmgH.add_int(m_hoveredAutoBadgeRight ? 1 : 0);
     dmgH.add_int(m_pinnedTips.size());
     dmgH.add_int(m_hasHoverTip ? 1 : 0);
     dmgH.add_int(keel::to_underlying(m_dragMode));
+    if (m_dragMode == DragMode::BoxZoom) {
+        const KeyModifiers km = ui.GetKeyModifiers();
+        dmgH.add_int(km.ctrl ? 1 : 0);
+        dmgH.add_int(km.alt ? 1 : 0);
+    }
     const keel::u64 widgetDamageHash = dmgH.state;
 
     FigureCanvas* self = this;
@@ -1291,14 +2152,84 @@ FigureCanvasResponse FigureCanvas::Render(
                     }
                 }
 
-                // Box-zoom marquee overlay
+                // Post-cache interactive ruler highlight overlay (zero base-cache invalidation)
+                {
+                    const keel::i32 rAxId = (self->m_dragMode == DragMode::Pan && self->m_dragRuler != RulerZone::None)
+                        ? self->m_dragAxesId
+                        : self->m_hoveredRulerAxesId;
+                    const RulerZone rZone = (self->m_dragMode == DragMode::Pan && self->m_dragRuler != RulerZone::None)
+                        ? self->m_dragRuler
+                        : self->m_hoveredRulerZone;
+                    if (rAxId >= 0 && rZone != RulerZone::None) {
+                        const bool activeDrag = (self->m_dragMode == DragMode::Pan && self->m_dragRuler != RulerZone::None);
+                        for (keel::usize b = 0u; b < self->m_layoutBoxes.size(); ++b) {
+                            const ResolvedAxesBox& rbox = self->m_layoutBoxes[b];
+                            if (rbox.axesNodeId != rAxId) continue;
+                            Rect hr{};
+                            Rect edge{};
+                            if (rZone == RulerZone::X && rbox.xRulerRect.w >= 4.0f) {
+                                hr = rbox.xRulerRect;
+                                edge = Rect(rbox.plotRect.x, rbox.plotRect.Bottom() - 1.0f, rbox.plotRect.w, 2.5f);
+                            } else if (rZone == RulerZone::YLeft && rbox.yLeftRulerRect.h >= 4.0f) {
+                                hr = rbox.yLeftRulerRect;
+                                edge = Rect(rbox.plotRect.x - 1.5f, rbox.plotRect.y, 2.5f, rbox.plotRect.h);
+                            } else if (rZone == RulerZone::YRight && rbox.yRightRulerRect.h >= 4.0f) {
+                                hr = rbox.yRightRulerRect;
+                                edge = Rect(rbox.plotRect.Right() - 1.0f, rbox.plotRect.y, 2.5f, rbox.plotRect.h);
+                            }
+                            if (hr.w >= 4.0f && hr.h >= 4.0f) {
+                                const Color hAccent = self->m_frameTheme.EnsureReadableAccent(accent, fscene.bgColor, 2.4f);
+                                canvas.DrawRoundRect(hr, 3.0f, hAccent.WithAlpha(activeDrag ? 42u : 22u), hAccent.WithAlpha(activeDrag ? 160u : 85u), 1.0f);
+                                canvas.DrawRect(edge, hAccent.WithAlpha(activeDrag ? 235u : 175u));
+                            }
+                            break;
+                        }
+                    }
+                }
+
+                // Post-cache corner `[A]` Auto-Fit toggle badges
+                for (keel::usize b = 0u; b < self->m_layoutBoxes.size(); ++b) {
+                    const ResolvedAxesBox& bbox = self->m_layoutBoxes[b];
+                    if (focusedId >= 0 && bbox.axesNodeId != focusedId) continue;
+                    const AxesSceneView* bax = self->FindAxes(fscene, bbox.axesNodeId);
+                    const AxesInteractiveState* bst = self->FindAxesState(bbox.axesNodeId);
+                    if (bax == nullptr || bst == nullptr || bax->polar || bax->is3D || bax->isHeatmap) continue;
+                    if (self->IsDataAspectLocked(*bax)) continue;
+                    const bool hoveringThisAx = (self->m_hoveredRulerAxesId == bbox.axesNodeId);
+                    const bool autoY = (bst->autoFitMask & kAxisMaskY) != 0u;
+                    const bool showL = autoY || (hoveringThisAx && (self->m_hoveredRulerZone == RulerZone::YLeft || self->m_hoveredAutoBadge));
+                    if (showL && bbox.yLeftAutoBadgeRect.w >= 10.0f) {
+                        const Color hAccent = self->m_frameTheme.EnsureReadableAccent(accent, fscene.bgColor, 2.6f);
+                        DrawAutoBadge(canvas, bbox.yLeftAutoBadgeRect, autoY, hoveringThisAx && self->m_hoveredAutoBadge, hAccent, self->m_frameTheme);
+                    }
+                    if (bax->yyEnabled) {
+                        const bool autoY2 = (bst->autoFitMask & kAxisMaskY2) != 0u;
+                        const bool showR = autoY2 || (hoveringThisAx && (self->m_hoveredRulerZone == RulerZone::YRight || self->m_hoveredAutoBadgeRight));
+                        if (showR && bbox.yRightAutoBadgeRect.w >= 10.0f) {
+                            const Color hAccent = self->m_frameTheme.EnsureReadableAccent(accent, fscene.bgColor, 2.6f);
+                            DrawAutoBadge(canvas, bbox.yRightAutoBadgeRect, autoY2, hoveringThisAx && self->m_hoveredAutoBadgeRight, hAccent, self->m_frameTheme);
+                        }
+                    }
+                }
+
+                // Box-zoom marquee overlay (supports live Ctrl=X band, Alt=Y band, and aspect-locked 2D rect)
                 if (self->m_dragMode == DragMode::BoxZoom) {
-                    const keel::f32 x0 = keel::min(self->m_dragStartMouse.x, self->m_dragCurMouse.x);
-                    const keel::f32 y0 = keel::min(self->m_dragStartMouse.y, self->m_dragCurMouse.y);
-                    const keel::f32 w = keel::abs(self->m_dragCurMouse.x - self->m_dragStartMouse.x);
-                    const keel::f32 h = keel::abs(self->m_dragCurMouse.y - self->m_dragStartMouse.y);
-                    if (w > 2.0f && h > 2.0f) {
-                        canvas.DrawRoundRect(Rect(x0, y0, w, h), 0.0f, accent.WithAlpha(40u), accent, 1.5f);
+                    const AxesSceneView* dax = self->FindAxes(fscene, self->m_dragAxesId);
+                    const AxesInteractiveState* dst = self->FindAxesState(self->m_dragAxesId);
+                    Rect pr{};
+                    for (keel::usize b = 0u; b < self->m_layoutBoxes.size(); ++b) {
+                        if (self->m_layoutBoxes[b].axesNodeId == self->m_dragAxesId) {
+                            pr = self->m_layoutBoxes[b].plotRect;
+                            break;
+                        }
+                    }
+                    if (dax != nullptr && pr.w > 4.0f && pr.h > 4.0f) {
+                        const bool locked = self->IsDataAspectLocked(*dax);
+                        const keel::u8 band = ResolveBoxZoomBandMask(*dax, dst ? dst->autoFitMask : 0u, self->m_dragCtrl, self->m_dragAlt, locked);
+                        const Rect mr = ComputeAdjustedBoxMarquee(pr, self->m_dragStartMouse, self->m_dragCurMouse, band, locked);
+                        if (mr.w > 2.0f && mr.h > 2.0f) {
+                            canvas.DrawRoundRect(mr, 0.0f, accent.WithAlpha(40u), accent, 1.5f);
+                        }
                     }
                 }
 
@@ -1373,44 +2304,104 @@ FigureCanvasResponse FigureCanvas::Render(
 
     // ── Interaction Handling ───────────────────────────────────────────────
     const Vec2 mouse = ui.GetMousePos();
+    const KeyModifiers mods = ui.GetKeyModifiers();
+    m_dragCtrl = mods.ctrl;
+    m_dragAlt = mods.alt;
     m_hasHoverReadout = false;
     keel::usize hitIdx = keel::kInvalidIndex;
     bool overXRuler = false;
     bool overYLeftRuler = false;
     bool overYRightRuler = false;
+    bool overAutoBadgeL = false;
+    bool overAutoBadgeR = false;
 
     const bool canDrillDownSubplots = (scene.axes.size() > 1u) && (effectiveFocusedId < 0) && hasFocusSubplotCb;
     const bool mouseOverOpenPopup = ui.IsPointInOpenPopup(mouse);
 
     if ((cres.hovered && !mouseOverOpenPopup) || m_dragMode != DragMode::None) {
-        // First pass: strict plotRect hit (topmost / reverse paint order)
-        for (keel::usize k = scene.axes.size(); k > 0u; --k) {
-            const keel::usize i = k - 1u;
-            if (i >= m_layoutBoxes.size()) continue;
-            if (effectiveFocusedId >= 0 && scene.axes[i].nodeId != effectiveFocusedId) continue;
-            const Rect pr = m_layoutBoxes[i].plotRect;
-            if (pr.w < 4.0f || pr.h < 4.0f) continue;
-            if (pr.Contains(mouse)) { hitIdx = i; break; }
+        // Zeroth pass: corner `[A]` Auto-Fit toggle badges (only when visible / active or ruler hoverable)
+        if (m_dragMode == DragMode::None) {
+            for (keel::usize k = scene.axes.size(); k > 0u; --k) {
+                const keel::usize i = k - 1u;
+                if (i >= m_layoutBoxes.size()) continue;
+                const AxesSceneView& ax = scene.axes[i];
+                if (effectiveFocusedId >= 0 && ax.nodeId != effectiveFocusedId) continue;
+                if (!ax.visible || ax.polar || ax.is3D || ax.isHeatmap || IsDataAspectLocked(ax)) continue;
+                const ResolvedAxesBox& b = m_layoutBoxes[i];
+                const AxesInteractiveState* bst = FindAxesState(ax.nodeId);
+                const bool outsideL = !b.plotRect.Intersects(b.yLeftAutoBadgeRect);
+                const bool activeL = (bst != nullptr) && ((bst->autoFitMask & kAxisMaskY) != 0u);
+                const bool revealedL = (m_hoveredRulerAxesId == ax.nodeId) &&
+                                       (m_hoveredRulerZone == RulerZone::YLeft || m_hoveredAutoBadge);
+                if (b.yLeftAutoBadgeRect.w >= 10.0f && (outsideL || activeL || revealedL) && b.yLeftAutoBadgeRect.Contains(mouse)) {
+                    hitIdx = i;
+                    overAutoBadgeL = true;
+                    break;
+                }
+                if (ax.yyEnabled) {
+                    const bool outsideR = !b.plotRect.Intersects(b.yRightAutoBadgeRect);
+                    const bool activeR = (bst != nullptr) && ((bst->autoFitMask & kAxisMaskY2) != 0u);
+                    const bool revealedR = (m_hoveredRulerAxesId == ax.nodeId) &&
+                                           (m_hoveredRulerZone == RulerZone::YRight || m_hoveredAutoBadgeRight);
+                    if (b.yRightAutoBadgeRect.w >= 10.0f && (outsideR || activeR || revealedR) && b.yRightAutoBadgeRect.Contains(mouse)) {
+                        hitIdx = i;
+                        overAutoBadgeR = true;
+                        break;
+                    }
+                }
+            }
         }
-        // Second pass: ruler bands only for visible 2D Cartesian axes (clamped to cardRect in multi-subplot overview)
+        // First pass: strict plotRect hit (topmost / reverse paint order)
         if (hitIdx == keel::kInvalidIndex) {
-            const bool clampToCard = (scene.axes.size() > 1u && effectiveFocusedId < 0);
+            for (keel::usize k = scene.axes.size(); k > 0u; --k) {
+                const keel::usize i = k - 1u;
+                if (i >= m_layoutBoxes.size()) continue;
+                if (effectiveFocusedId >= 0 && scene.axes[i].nodeId != effectiveFocusedId) continue;
+                const Rect pr = m_layoutBoxes[i].plotRect;
+                if (pr.w < 4.0f || pr.h < 4.0f) continue;
+                if (pr.Contains(mouse)) { hitIdx = i; break; }
+            }
+        }
+        // Second pass: precomputed ruler zones from AxesLayout (clamped to cell bounds & excluding colorbars)
+        if (hitIdx == keel::kInvalidIndex) {
             for (keel::usize k = scene.axes.size(); k > 0u; --k) {
                 const keel::usize i = k - 1u;
                 if (i >= m_layoutBoxes.size()) continue;
                 const AxesSceneView& ax = scene.axes[i];
                 if (effectiveFocusedId >= 0 && ax.nodeId != effectiveFocusedId) continue;
                 if (!ax.visible || ax.polar || ax.is3D) continue;
-                const Rect pr = m_layoutBoxes[i].plotRect;
-                if (pr.w < 4.0f || pr.h < 4.0f) continue;
-                if (clampToCard && !m_layoutBoxes[i].cardRect.Contains(mouse)) continue;
-                const Rect xBand(pr.x, pr.Bottom(), pr.w, 34.0f);
-                const Rect ylBand(pr.x - 56.0f, pr.y, 56.0f, pr.h);
-                const Rect yrBand(pr.Right(), pr.y, 56.0f, pr.h);
-                if (xBand.Contains(mouse)) { hitIdx = i; overXRuler = true; break; }
-                if (ylBand.Contains(mouse)) { hitIdx = i; overYLeftRuler = true; break; }
-                if (ax.yyEnabled && yrBand.Contains(mouse)) { hitIdx = i; overYRightRuler = true; break; }
+                const ResolvedAxesBox& b = m_layoutBoxes[i];
+                if (b.plotRect.w < 4.0f || b.plotRect.h < 4.0f) continue;
+                if (b.xRulerRect.w >= 4.0f && b.xRulerRect.Contains(mouse)) { hitIdx = i; overXRuler = true; break; }
+                if (b.yLeftRulerRect.h >= 4.0f && b.yLeftRulerRect.Contains(mouse)) { hitIdx = i; overYLeftRuler = true; break; }
+                if (ax.yyEnabled && b.yRightRulerRect.h >= 4.0f && b.yRightRulerRect.Contains(mouse)) { hitIdx = i; overYRightRuler = true; break; }
             }
+        }
+    }
+
+    // Track hovered ruler & badge state for zero-cost post-cache highlights
+    {
+        const keel::i32 prevAx = m_hoveredRulerAxesId;
+        const RulerZone prevZone = m_hoveredRulerZone;
+        const bool prevBL = m_hoveredAutoBadge;
+        const bool prevBR = m_hoveredAutoBadgeRight;
+        m_hoveredRulerAxesId = -1;
+        m_hoveredRulerZone = RulerZone::None;
+        m_hoveredAutoBadge = false;
+        m_hoveredAutoBadgeRight = false;
+        if (hitIdx != keel::kInvalidIndex && m_dragMode == DragMode::None) {
+            if (overAutoBadgeL || overAutoBadgeR || overXRuler || overYLeftRuler || overYRightRuler) {
+                m_hoveredRulerAxesId = scene.axes[hitIdx].nodeId;
+                m_hoveredAutoBadge = overAutoBadgeL;
+                m_hoveredAutoBadgeRight = overAutoBadgeR;
+                if (overXRuler) m_hoveredRulerZone = RulerZone::X;
+                else if (overYLeftRuler) m_hoveredRulerZone = RulerZone::YLeft;
+                else if (overYRightRuler) m_hoveredRulerZone = RulerZone::YRight;
+            }
+        }
+        if (m_hoveredRulerAxesId != prevAx || m_hoveredRulerZone != prevZone ||
+            m_hoveredAutoBadge != prevBL || m_hoveredAutoBadgeRight != prevBR) {
+            ui.RequestRepaint(2);
         }
     }
 
@@ -1455,8 +2446,9 @@ FigureCanvasResponse FigureCanvas::Render(
     const bool overLegend = (cardHitIdx != keel::kInvalidIndex) &&
                             m_layoutBoxes[cardHitIdx].hasLegend &&
                             m_layoutBoxes[cardHitIdx].legendRect.Contains(mouse);
+    const bool overRulerOrBadge = overAutoBadgeL || overAutoBadgeR || overXRuler || overYLeftRuler || overYRightRuler;
     bool subplotDrilledDown = false;
-    if (canDrillDownSubplots && cardHitIdx != keel::kInvalidIndex && !overLegend && ui.IsMouseDoubleClicked()) {
+    if (canDrillDownSubplots && cardHitIdx != keel::kInvalidIndex && !overLegend && !overRulerOrBadge && ui.IsMouseDoubleClicked()) {
         ui.ConsumeMouseClick();
         m_dragMode = DragMode::None;
         m_dragMoved = false;
@@ -1540,10 +2532,54 @@ FigureCanvasResponse FigureCanvas::Render(
             }
         }
 
-        // Wheel Zoom
+        // Wheel Zoom (supports Ctrl=X, Alt=Y, horizontal wheel pan, ruler override, DataAspectRatio lock & Auto-Fit disengage)
         const Vec2 wheel = ui.GetMouseWheel();
-        if (keel::abs(wheel.y) > 0.001f) {
+        auto flushOtherPendingWheel = [&]() {
+            if (m_wheelLodPending && m_wheelAxesId >= 0 && m_wheelAxesId != ax.nodeId) {
+                const keel::i32 prevId = m_wheelAxesId;
+                const keel::u8 prevMask = m_pendingWheelAxisMask ? m_pendingWheelAxisMask : kAxisMaskAll;
+                CancelPendingWheelCommit();
+                if (const AxesSceneView* prevAx = FindAxes(scene, prevId)) {
+                    if (AxesInteractiveState* prevSt = FindOrCreateAxesState(*prevAx)) {
+                        if (prevAx->is3D) {
+                            prevSt->hasLocalView = true;
+                            prevSt->PushHistorySnapshot();
+                        } else {
+                            CommitLimits(scene, *prevSt, *prevAx, opts.host, prevMask);
+                            out.limitsCommitted = true;
+                        }
+                    }
+                }
+            }
+        };
+        if (keel::abs(wheel.x) > 0.001f && !ax.is3D && !ax.polar) {
             ui.ConsumeMouseWheel();
+            flushOtherPendingWheel();
+            m_activeAxesId = ax.nodeId;
+            if (mods.ctrl && !IsDataAspectLocked(ax)) {
+                const keel::f64 factor = (wheel.x > 0.0f) ? 0.88 : (1.0 / 0.88);
+                const keel::f64 axNorm = keel::clamp(keel::as<keel::f64>((mouse.x - box.plotRect.x) / keel::max(1.0f, box.plotRect.w)), 0.0, 1.0);
+                TickEngine::ZoomInterval(st->xLo, st->xHi, axNorm, factor, ax.xLog, ax.xReverse);
+            } else {
+                TickEngine::PanInterval(st->xLo, st->xHi, -keel::as<keel::f64>(wheel.x) * 0.08, ax.xLog, ax.xReverse);
+            }
+            if ((st->autoFitMask & kAxisMaskX) != 0u) {
+                st->autoFitMask = keel::as<keel::u8>(st->autoFitMask & ~kAxisMaskX);
+            }
+            st->MarkLocalLimitAxes(kAxisMaskX);
+            if (st->autoFitMask != 0u) {
+                keel::discard(ApplyAutoFitToState(ax, *st));
+            }
+            PropagateLinkedAxes(scene, ax, *st);
+            m_wheelAxesId = ax.nodeId;
+            m_pendingWheelAxisMask = keel::as<keel::u8>(m_pendingWheelAxisMask | kAxisMaskX);
+            m_wheelLodPending = true;
+            m_lastWheelSec = ui.GetCurrentTimeSec();
+            m_baseCache.Invalidate();
+            ui.RequestRepaint(2);
+        } else if (keel::abs(wheel.y) > 0.001f) {
+            ui.ConsumeMouseWheel();
+            flushOtherPendingWheel();
             m_activeAxesId = ax.nodeId;
             const keel::f64 factor = (wheel.y > 0.0f) ? 0.82 : (1.0 / 0.82);
             const Rect pr = box.plotRect;
@@ -1561,24 +2597,53 @@ FigureCanvasResponse FigureCanvas::Render(
                 st->pan3DY = myOff * (1.0 - ratio) + st->pan3DY * ratio;
                 st->hasLocalView = true;
             } else {
+                keel::u8 zoomMask = 0u;
                 if (ax.polar) {
                     st->rHi = st->rLo + keel::max(1e-12, (st->rHi - st->rLo) * factor);
-                } else if (overXRuler) {
-                    TickEngine::ZoomInterval(st->xLo, st->xHi, axNorm, factor, ax.xLog, ax.xReverse);
-                } else if (overYLeftRuler) {
-                    TickEngine::ZoomInterval(st->yLo, st->yHi, ayNorm, factor, ax.yLog, ax.yReverse);
-                } else if (overYRightRuler) {
-                    TickEngine::ZoomInterval(st->y2Lo, st->y2Hi, ayNorm, factor, ax.y2Log, false);
+                    zoomMask = kAxisMaskR;
                 } else {
-                    TickEngine::ZoomInterval(st->xLo, st->xHi, axNorm, factor, ax.xLog, ax.xReverse);
-                    TickEngine::ZoomInterval(st->yLo, st->yHi, ayNorm, factor, ax.yLog, ax.yReverse);
-                    if (ax.yyEnabled) {
+                    const bool aspectLocked = IsDataAspectLocked(ax);
+                    if (aspectLocked) {
+                        zoomMask = kAxisMaskX | kAxisMaskY;
+                    } else if (overXRuler) {
+                        zoomMask = kAxisMaskX;
+                    } else if (overYLeftRuler) {
+                        zoomMask = kAxisMaskY;
+                    } else if (overYRightRuler) {
+                        zoomMask = kAxisMaskY2;
+                    } else if (mods.ctrl && !mods.alt) {
+                        zoomMask = kAxisMaskX;
+                    } else if (mods.alt && !mods.ctrl) {
+                        zoomMask = ax.yyEnabled ? (kAxisMaskY | kAxisMaskY2) : kAxisMaskY;
+                    } else if ((st->autoFitMask & (kAxisMaskY | kAxisMaskY2)) != 0u && (st->autoFitMask & kAxisMaskX) == 0u) {
+                        zoomMask = kAxisMaskX;
+                    } else if ((st->autoFitMask & kAxisMaskX) != 0u && (st->autoFitMask & (kAxisMaskY | kAxisMaskY2)) == 0u) {
+                        zoomMask = ax.yyEnabled ? (kAxisMaskY | kAxisMaskY2) : kAxisMaskY;
+                    } else {
+                        zoomMask = ax.yyEnabled ? (kAxisMaskX | kAxisMaskY | kAxisMaskY2) : (kAxisMaskX | kAxisMaskY);
+                    }
+
+                    // Manual zoom on an auto-fitted axis gracefully disengages Auto-Fit for that axis.
+                    st->autoFitMask = keel::as<keel::u8>(st->autoFitMask & ~zoomMask);
+
+                    if ((zoomMask & kAxisMaskX) != 0u) {
+                        TickEngine::ZoomInterval(st->xLo, st->xHi, axNorm, factor, ax.xLog, ax.xReverse);
+                    }
+                    if ((zoomMask & kAxisMaskY) != 0u) {
+                        TickEngine::ZoomInterval(st->yLo, st->yHi, ayNorm, factor, ax.yLog, ax.yReverse);
+                    }
+                    if (ax.yyEnabled && (zoomMask & kAxisMaskY2) != 0u) {
                         TickEngine::ZoomInterval(st->y2Lo, st->y2Hi, ayNorm, factor, ax.y2Log, false);
                     }
+                    if (st->autoFitMask != 0u) {
+                        keel::discard(ApplyAutoFitToState(ax, *st));
+                    }
                 }
-                st->hasLocalLimits = true;
+                st->MarkLocalLimitAxes(zoomMask);
+                m_pendingWheelAxisMask = keel::as<keel::u8>(m_pendingWheelAxisMask | zoomMask);
                 PropagateLinkedAxes(scene, ax, *st);
             }
+            m_wheelAxesId = ax.nodeId;
             m_wheelLodPending = true;
             m_lastWheelSec = ui.GetCurrentTimeSec();
             m_baseCache.Invalidate();
@@ -1586,11 +2651,36 @@ FigureCanvasResponse FigureCanvas::Render(
         }
 
         // Click / Double-click / Drag start
-        if (!canDrillDownSubplots && ui.IsMouseDoubleClicked() && box.plotRect.Contains(mouse) &&
-            !(box.hasLegend && box.legendRect.Contains(mouse))) {
+        if ((overAutoBadgeL || overAutoBadgeR) && ui.IsMouseClicked(MouseButton::Left)) {
+            ui.ConsumeMouseClick();
+            m_activeAxesId = ax.nodeId;
+            ToggleAxesAutoFit(scene, ax.nodeId, overAutoBadgeL ? kAxisMaskY : kAxisMaskY2, opts.host);
+            out.limitsCommitted = true;
+            ui.RequestRepaint(2);
+        } else if (ui.IsMouseDoubleClicked() && (overXRuler || overYLeftRuler || overYRightRuler)) {
+            ui.ConsumeMouseClick();
+            m_activeAxesId = ax.nodeId;
+            const keel::u8 rm = overXRuler ? kAxisMaskX : (overYLeftRuler ? kAxisMaskY : kAxisMaskY2);
+            RestoreSingleAxisAutoView(scene, ax.nodeId, rm, opts.host);
+            out.limitsCommitted = true;
+            ui.RequestRepaint(2);
+        } else if (!canDrillDownSubplots && ui.IsMouseDoubleClicked() && box.plotRect.Contains(mouse) &&
+                   !(box.hasLegend && box.legendRect.Contains(mouse))) {
             ui.ConsumeMouseClick();
             m_activeAxesId = ax.nodeId;
             RestoreAxesAutoView(scene, ax.nodeId, opts.host);
+        } else if (ui.IsMouseClicked(MouseButton::Left) && (overXRuler || overYLeftRuler || overYRightRuler)) {
+            m_activeAxesId = ax.nodeId;
+            m_dragMode = DragMode::Pan;
+            m_dragRuler = overXRuler ? RulerZone::X : (overYLeftRuler ? RulerZone::YLeft : RulerZone::YRight);
+            m_dragPanAxisMask = 0u;
+            m_dragAxesId = ax.nodeId;
+            m_dragMoved = false;
+            m_dragStartMouse = mouse;
+            m_dragCurMouse = mouse;
+            m_dragLastMovedMouse = mouse;
+            m_dragStartSnap = st->CurrentSnapshot();
+            m_lastPanLodSec = ui.GetCurrentTimeSec();
         } else if (ui.IsMouseClicked(MouseButton::Left)) {
             m_activeAxesId = ax.nodeId;
             bool clickedLegend = false;
@@ -1679,13 +2769,21 @@ FigureCanvasResponse FigureCanvas::Render(
                     } else {
                         const keel::f64 axNorm = keel::clamp(keel::as<keel::f64>((mouse.x - pr.x) / keel::max(1.0f, pr.w)), 0.0, 1.0);
                         const keel::f64 ayNorm = keel::clamp(1.0 - keel::as<keel::f64>((mouse.y - pr.y) / keel::max(1.0f, pr.h)), 0.0, 1.0);
-                        TickEngine::ZoomInterval(st->xLo, st->xHi, axNorm, factor, ax.xLog, ax.xReverse);
-                        TickEngine::ZoomInterval(st->yLo, st->yHi, ayNorm, factor, ax.yLog, ax.yReverse);
-                        CommitLimits(scene, *st, ax, opts.host);
+                        const bool locked = IsDataAspectLocked(ax);
+                        keel::u8 zm = kAxisMaskX | kAxisMaskY;
+                        if (!locked && mods.ctrl && !mods.alt) zm = kAxisMaskX;
+                        else if (!locked && mods.alt && !mods.ctrl) zm = ax.yyEnabled ? (kAxisMaskY | kAxisMaskY2) : kAxisMaskY;
+                        else if (ax.yyEnabled) zm |= kAxisMaskY2;
+                        st->autoFitMask = keel::as<keel::u8>(st->autoFitMask & ~zm);
+                        if ((zm & kAxisMaskX) != 0u) TickEngine::ZoomInterval(st->xLo, st->xHi, axNorm, factor, ax.xLog, ax.xReverse);
+                        if ((zm & kAxisMaskY) != 0u) TickEngine::ZoomInterval(st->yLo, st->yHi, ayNorm, factor, ax.yLog, ax.yReverse);
+                        if (ax.yyEnabled && (zm & kAxisMaskY2) != 0u) TickEngine::ZoomInterval(st->y2Lo, st->y2Hi, ayNorm, factor, ax.y2Log, false);
+                        CommitLimits(scene, *st, ax, opts.host, zm);
                         out.limitsCommitted = true;
                     }
                 } else if (ax.is3D && effTool == PlotTool::Orbit3D && !shift) {
                     m_dragMode = DragMode::Orbit3D;
+                    m_dragRuler = RulerZone::None;
                     m_dragAxesId = ax.nodeId;
                     m_dragMoved = false;
                     m_dragStartMouse = mouse;
@@ -1693,6 +2791,7 @@ FigureCanvasResponse FigureCanvas::Render(
                     m_dragStartSnap = st->CurrentSnapshot();
                 } else if (effTool == PlotTool::BoxZoom || shift) {
                     m_dragMode = DragMode::BoxZoom;
+                    m_dragRuler = RulerZone::None;
                     m_dragAxesId = ax.nodeId;
                     m_dragMoved = false;
                     m_dragStartMouse = mouse;
@@ -1700,21 +2799,29 @@ FigureCanvasResponse FigureCanvas::Render(
                     m_dragStartSnap = st->CurrentSnapshot();
                 } else {
                     m_dragMode = DragMode::Pan;
+                    m_dragRuler = RulerZone::None;
+                    m_dragPanAxisMask = 0u;
                     m_dragAxesId = ax.nodeId;
                     m_dragMoved = false;
                     m_dragStartMouse = mouse;
                     m_dragCurMouse = mouse;
+                    m_dragLastMovedMouse = mouse;
                     m_dragStartSnap = st->CurrentSnapshot();
+                    m_lastPanLodSec = ui.GetCurrentTimeSec();
                 }
             }
         } else if (ui.IsMouseClicked(MouseButton::Middle) && box.plotRect.Contains(mouse)) {
             m_activeAxesId = ax.nodeId;
             m_dragMode = DragMode::Pan;
+            m_dragRuler = RulerZone::None;
+            m_dragPanAxisMask = 0u;
             m_dragAxesId = ax.nodeId;
             m_dragMoved = false;
             m_dragStartMouse = mouse;
             m_dragCurMouse = mouse;
+            m_dragLastMovedMouse = mouse;
             m_dragStartSnap = st->CurrentSnapshot();
+            m_lastPanLodSec = ui.GetCurrentTimeSec();
         }
     }
 
@@ -1751,14 +2858,60 @@ FigureCanvasResponse FigureCanvas::Render(
                     st->yHi = m_dragStartSnap.yHi;
                     st->y2Lo = m_dragStartSnap.y2Lo;
                     st->y2Hi = m_dragStartSnap.y2Hi;
-                    TickEngine::PanInterval(st->xLo, st->xHi, -keel::as<keel::f64>(dx / pr.w), dax->xLog, dax->xReverse);
-                    TickEngine::PanInterval(st->yLo, st->yHi, keel::as<keel::f64>(dy / pr.h), dax->yLog, dax->yReverse);
-                    if (dax->yyEnabled) {
+
+                    keel::u8 candidateMask = 0u;
+                    if (m_dragRuler == RulerZone::X) {
+                        candidateMask = kAxisMaskX;
+                    } else if (m_dragRuler == RulerZone::YLeft) {
+                        candidateMask = kAxisMaskY;
+                    } else if (m_dragRuler == RulerZone::YRight) {
+                        candidateMask = kAxisMaskY2;
+                    } else if (mods.ctrl && !mods.alt) {
+                        candidateMask = kAxisMaskX;
+                    } else if (mods.alt && !mods.ctrl) {
+                        candidateMask = dax->yyEnabled ? (kAxisMaskY | kAxisMaskY2) : kAxisMaskY;
+                    } else if ((m_dragStartSnap.autoFitMask & (kAxisMaskY | kAxisMaskY2)) != 0u &&
+                               (m_dragStartSnap.autoFitMask & kAxisMaskX) == 0u) {
+                        candidateMask = kAxisMaskX;
+                    } else if ((m_dragStartSnap.autoFitMask & kAxisMaskX) != 0u &&
+                               (m_dragStartSnap.autoFitMask & (kAxisMaskY | kAxisMaskY2)) == 0u) {
+                        candidateMask = dax->yyEnabled ? (kAxisMaskY | kAxisMaskY2) : kAxisMaskY;
+                    } else {
+                        candidateMask = dax->yyEnabled ? (kAxisMaskX | kAxisMaskY | kAxisMaskY2) : (kAxisMaskX | kAxisMaskY);
+                    }
+                    const bool movedSinceLast = (keel::abs(mouse.x - m_dragLastMovedMouse.x) > 1.0f ||
+                                                 keel::abs(mouse.y - m_dragLastMovedMouse.y) > 1.0f);
+                    if (m_dragPanAxisMask == 0u || m_dragRuler != RulerZone::None || movedSinceLast) {
+                        m_dragPanAxisMask = candidateMask;
+                        if (movedSinceLast) m_dragLastMovedMouse = mouse;
+                    }
+                    const keel::u8 panMask = m_dragPanAxisMask;
+
+                    // Restore start autoFitMask & localLimitMask while dragging, then disengage/mark panned axes.
+                    st->autoFitMask = keel::as<keel::u8>(m_dragStartSnap.autoFitMask & ~panMask);
+                    st->localLimitMask = m_dragStartSnap.localLimitMask;
+
+                    if ((panMask & kAxisMaskX) != 0u) {
+                        TickEngine::PanInterval(st->xLo, st->xHi, -keel::as<keel::f64>(dx / pr.w), dax->xLog, dax->xReverse);
+                    }
+                    if ((panMask & kAxisMaskY) != 0u) {
+                        TickEngine::PanInterval(st->yLo, st->yHi, keel::as<keel::f64>(dy / pr.h), dax->yLog, dax->yReverse);
+                    }
+                    if (dax->yyEnabled && (panMask & kAxisMaskY2) != 0u) {
                         TickEngine::PanInterval(st->y2Lo, st->y2Hi, keel::as<keel::f64>(dy / pr.h), dax->y2Log, false);
                     }
-                    st->hasLocalLimits = true;
+                    st->MarkLocalLimitAxes(panMask);
+                    if (st->autoFitMask != 0u) {
+                        keel::discard(ApplyAutoFitToState(*dax, *st));
+                    }
                     PropagateLinkedAxes(scene, *dax, *st);
                     m_baseCache.Invalidate();
+
+                    // Live streaming LOD refresh during sustained drag for remote hosts
+                    if (opts.host != nullptr && (ui.GetCurrentTimeSec() - m_lastPanLodSec) >= 0.05) {
+                        EmitViewportOverrides(scene, opts.host);
+                        m_lastPanLodSec = ui.GetCurrentTimeSec();
+                    }
                 }
             } else if (m_dragMode == DragMode::Orbit3D && m_dragMoved) {
                 st->viewAz = m_dragStartSnap.viewAz - keel::as<keel::f64>(dx) * 0.45;
@@ -1776,7 +2929,20 @@ FigureCanvasResponse FigureCanvas::Render(
                             st->PushHistorySnapshot();
                             m_baseCache.Invalidate();
                         } else {
-                            CommitLimits(scene, *st, *dax, opts.host);
+                            keel::u8 panMask = m_dragPanAxisMask;
+                            if (panMask == 0u) {
+                                if (m_dragRuler == RulerZone::X) panMask = kAxisMaskX;
+                                else if (m_dragRuler == RulerZone::YLeft) panMask = kAxisMaskY;
+                                else if (m_dragRuler == RulerZone::YRight) panMask = kAxisMaskY2;
+                                else if (mods.ctrl && !mods.alt) panMask = kAxisMaskX;
+                                else if (mods.alt && !mods.ctrl) panMask = dax->yyEnabled ? (kAxisMaskY | kAxisMaskY2) : kAxisMaskY;
+                                else if ((m_dragStartSnap.autoFitMask & (kAxisMaskY | kAxisMaskY2)) != 0u &&
+                                         (m_dragStartSnap.autoFitMask & kAxisMaskX) == 0u) panMask = kAxisMaskX;
+                                else if ((m_dragStartSnap.autoFitMask & kAxisMaskX) != 0u &&
+                                         (m_dragStartSnap.autoFitMask & (kAxisMaskY | kAxisMaskY2)) == 0u) panMask = dax->yyEnabled ? (kAxisMaskY | kAxisMaskY2) : kAxisMaskY;
+                                else panMask = dax->yyEnabled ? (kAxisMaskX | kAxisMaskY | kAxisMaskY2) : (kAxisMaskX | kAxisMaskY);
+                            }
+                            CommitLimits(scene, *st, *dax, opts.host, panMask);
                             out.limitsCommitted = true;
                         }
                     }
@@ -1789,20 +2955,22 @@ FigureCanvasResponse FigureCanvas::Render(
                         st->viewEl = m_dragStartSnap.viewEl;
                     }
                 } else if (m_dragMode == DragMode::BoxZoom) {
-                    const keel::f32 x0 = keel::clamp(keel::min(m_dragStartMouse.x, m_dragCurMouse.x), pr.x, pr.Right());
-                    const keel::f32 x1 = keel::clamp(keel::max(m_dragStartMouse.x, m_dragCurMouse.x), pr.x, pr.Right());
-                    const keel::f32 y0 = keel::clamp(keel::min(m_dragStartMouse.y, m_dragCurMouse.y), pr.y, pr.Bottom());
-                    const keel::f32 y1 = keel::clamp(keel::max(m_dragStartMouse.y, m_dragCurMouse.y), pr.y, pr.Bottom());
-                    if ((x1 - x0) > 6.0f && (y1 - y0) > 6.0f && !dax->polar) {
+                    const bool aspectLocked = IsDataAspectLocked(*dax);
+                    const keel::u8 band = ResolveBoxZoomBandMask(*dax, st->autoFitMask, mods.ctrl, mods.alt, aspectLocked);
+                    const Rect mr = ComputeAdjustedBoxMarquee(pr, m_dragStartMouse, m_dragCurMouse, band, aspectLocked);
+                    const bool validX = (band == kAxisMaskX) && (mr.w > 6.0f);
+                    const bool validY = (band == kAxisMaskY) && (mr.h > 6.0f);
+                    const bool valid2D = (band == (kAxisMaskX | kAxisMaskY)) && (mr.w > 6.0f && mr.h > 6.0f);
+                    if ((validX || validY || valid2D) && !dax->polar) {
                         if (dax->is3D) {
-                            const keel::f64 boxW = keel::as<keel::f64>(x1 - x0);
-                            const keel::f64 boxH = keel::as<keel::f64>(y1 - y0);
+                            const keel::f64 boxW = keel::as<keel::f64>(mr.w);
+                            const keel::f64 boxH = keel::as<keel::f64>(mr.h);
                             const keel::f64 scaleMul = keel::min(keel::as<keel::f64>(pr.w) / boxW, keel::as<keel::f64>(pr.h) / boxH);
                             const keel::f64 oldZ = (st->zoom3D > 1e-6) ? st->zoom3D : 1.0;
                             const keel::f64 newZ = keel::clamp(oldZ * scaleMul, 0.25, 16.0);
                             const keel::f64 ratio = newZ / oldZ;
-                            const keel::f64 bxOff = keel::as<keel::f64>(0.5f * (x0 + x1) - pr.Center().x) / keel::max(1.0, keel::as<keel::f64>(pr.w));
-                            const keel::f64 byOff = keel::as<keel::f64>(0.5f * (y0 + y1) - pr.Center().y) / keel::max(1.0, keel::as<keel::f64>(pr.h));
+                            const keel::f64 bxOff = keel::as<keel::f64>(mr.Center().x - pr.Center().x) / keel::max(1.0, keel::as<keel::f64>(pr.w));
+                            const keel::f64 byOff = keel::as<keel::f64>(mr.Center().y - pr.Center().y) / keel::max(1.0, keel::as<keel::f64>(pr.h));
                             st->zoom3D = newZ;
                             st->pan3DX = (st->pan3DX - bxOff) * ratio;
                             st->pan3DY = (st->pan3DY - byOff) * ratio;
@@ -1810,37 +2978,70 @@ FigureCanvasResponse FigureCanvas::Render(
                             st->PushHistorySnapshot();
                             m_baseCache.Invalidate();
                         } else {
-                            const keel::f64 dx0 = TickEngine::ScreenToDataX(x0, st->xLo, st->xHi, dax->xLog, dax->xReverse, pr);
-                            const keel::f64 dx1 = TickEngine::ScreenToDataX(x1, st->xLo, st->xHi, dax->xLog, dax->xReverse, pr);
-                            const keel::f64 dy0 = TickEngine::ScreenToDataY(y1, st->yLo, st->yHi, dax->yLog, dax->yReverse, pr);
-                            const keel::f64 dy1 = TickEngine::ScreenToDataY(y0, st->yLo, st->yHi, dax->yLog, dax->yReverse, pr);
-                            st->xLo = keel::min(dx0, dx1);
-                            st->xHi = keel::max(dx0, dx1);
-                            st->yLo = keel::min(dy0, dy1);
-                            st->yHi = keel::max(dy0, dy1);
-                            CommitLimits(scene, *st, *dax, opts.host);
+                            keel::u8 commitMask = band;
+                            if ((band & kAxisMaskX) != 0u) {
+                                const keel::f64 dx0 = TickEngine::ScreenToDataX(mr.x, st->xLo, st->xHi, dax->xLog, dax->xReverse, pr);
+                                const keel::f64 dx1 = TickEngine::ScreenToDataX(mr.Right(), st->xLo, st->xHi, dax->xLog, dax->xReverse, pr);
+                                st->xLo = keel::min(dx0, dx1);
+                                st->xHi = keel::max(dx0, dx1);
+                            }
+                            if ((band & kAxisMaskY) != 0u) {
+                                const keel::f64 dy0 = TickEngine::ScreenToDataY(mr.Bottom(), st->yLo, st->yHi, dax->yLog, dax->yReverse, pr);
+                                const keel::f64 dy1 = TickEngine::ScreenToDataY(mr.y, st->yLo, st->yHi, dax->yLog, dax->yReverse, pr);
+                                st->yLo = keel::min(dy0, dy1);
+                                st->yHi = keel::max(dy0, dy1);
+                                if (dax->yyEnabled) {
+                                    const keel::f64 dy20 = TickEngine::ScreenToDataY(mr.Bottom(), st->y2Lo, st->y2Hi, dax->y2Log, false, pr);
+                                    const keel::f64 dy21 = TickEngine::ScreenToDataY(mr.y, st->y2Lo, st->y2Hi, dax->y2Log, false, pr);
+                                    st->y2Lo = keel::min(dy20, dy21);
+                                    st->y2Hi = keel::max(dy20, dy21);
+                                    commitMask |= kAxisMaskY2;
+                                }
+                            }
+                            st->autoFitMask = keel::as<keel::u8>(st->autoFitMask & ~commitMask);
+                            if (st->autoFitMask != 0u) {
+                                keel::discard(ApplyAutoFitToState(*dax, *st));
+                            }
+                            CommitLimits(scene, *st, *dax, opts.host, commitMask);
                             out.limitsCommitted = true;
                         }
                     }
                 }
             }
             m_dragMode = DragMode::None;
+            m_dragRuler = RulerZone::None;
+            m_dragPanAxisMask = 0u;
             m_dragMoved = false;
             ui.RequestRepaint(2);
         }
     }
 
-    // Manipulation cursors (Default at rest; Grabbing during active pan/orbit; Crosshair for BoxZoom / DataCursor)
-    if ((m_dragMode == DragMode::Pan || m_dragMode == DragMode::Orbit3D) && m_dragMoved) {
+    // Manipulation cursors (Pointer for badges; ResizeEW/ResizeNS for rulers & 1D drag; Grabbing for pan/orbit; Crosshair for BoxZoom / DataCursor)
+    if (m_dragMode == DragMode::Pan && m_dragRuler == RulerZone::X) {
+        ui.SetCursor(CursorType::ResizeEW);
+    } else if (m_dragMode == DragMode::Pan && (m_dragRuler == RulerZone::YLeft || m_dragRuler == RulerZone::YRight)) {
+        ui.SetCursor(CursorType::ResizeNS);
+    } else if (m_dragMode == DragMode::Pan && m_dragMoved) {
+        if (mods.ctrl && !mods.alt) ui.SetCursor(CursorType::ResizeEW);
+        else if (mods.alt && !mods.ctrl) ui.SetCursor(CursorType::ResizeNS);
+        else ui.SetCursor(CursorType::Grabbing);
+    } else if (m_dragMode == DragMode::Orbit3D && m_dragMoved) {
         ui.SetCursor(CursorType::Grabbing);
     } else if (m_dragMode == DragMode::BoxZoom) {
         ui.SetCursor(CursorType::Crosshair);
-    } else if (cres.hovered && !ui.IsPointInOpenPopup(mouse) &&
-               hitIdx != keel::kInvalidIndex && m_layoutBoxes[hitIdx].plotRect.Contains(mouse)) {
-        const bool shiftBoxZoom = ui.GetKeyModifiers().shift &&
-                                  m_tool != PlotTool::ZoomIn && m_tool != PlotTool::ZoomOut;
-        if (m_tool == PlotTool::BoxZoom || m_tool == PlotTool::DataCursor || shiftBoxZoom) {
-            ui.SetCursor(CursorType::Crosshair);
+    } else if (cres.hovered && !mouseOverOpenPopup) {
+        if (overAutoBadgeL || overAutoBadgeR) {
+            ui.SetCursor(CursorType::Pointer);
+        } else if (overXRuler) {
+            ui.SetCursor(CursorType::ResizeEW);
+        } else if (overYLeftRuler || overYRightRuler) {
+            ui.SetCursor(CursorType::ResizeNS);
+        } else if (hitIdx != keel::kInvalidIndex && m_layoutBoxes[hitIdx].plotRect.Contains(mouse)) {
+            const bool shiftBoxZoom = mods.shift &&
+                                      m_tool != PlotTool::ZoomIn && m_tool != PlotTool::ZoomOut;
+            if (m_tool == PlotTool::BoxZoom || m_tool == PlotTool::DataCursor || shiftBoxZoom) {
+                ui.SetCursor(CursorType::Crosshair);
+            }
         }
     }
 
@@ -1877,6 +3078,14 @@ FigureCanvasResponse FigureCanvas::Render(
         }
         if (cmenu.Item("Restore Auto View", {.disabled = (m_activeAxesId < 0)})) {
             RestoreAxesAutoView(scene, m_activeAxesId, opts.host);
+        }
+        if (activeAx != nullptr && !activeAx->polar && !activeAx->is3D && !activeAx->isHeatmap) {
+            const bool afLocked = IsDataAspectLocked(*activeAx);
+            const bool afYOn = (activeSt != nullptr) && ((activeSt->autoFitMask & kAxisMaskY) != 0u);
+            if (cmenu.Item("Auto-Fit Y", {.checked = afYOn, .hasCheck = true, .disabled = afLocked})) {
+                ToggleAxesAutoFit(scene, m_activeAxesId, kAxisMaskY, opts.host);
+                out.limitsCommitted = true;
+            }
         }
         if (cmenu.Item("Clear Pinned Data Tips", {.disabled = m_pinnedTips.empty()})) {
             m_pinnedTips.clear();

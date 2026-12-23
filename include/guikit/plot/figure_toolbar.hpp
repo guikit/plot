@@ -16,6 +16,7 @@ struct FigureToolbarCallbacks {
     keel::Function<void(PlotTool tool)> onSelectTool{};
     keel::Function<void(keel::f64 zoomFactor)> onStepZoom{};
     keel::Function<void()> onRestoreView{};
+    keel::Function<void(keel::u8 axisMask)> onToggleAutoFit{};
     keel::Function<void()> onHistoryBack{};
     keel::Function<void()> onHistoryForward{};
     keel::Function<void(bool majorOn, bool minorOn)> onSetGrid{};
@@ -40,6 +41,9 @@ struct FigureToolbarOptions {
     bool hasActiveViewOverride = false;
     keel::f64 activeViewAz = -37.5;
     keel::f64 activeViewEl = 30.0;
+    keel::u8 activeAutoFitMask = 0u;
+    bool anyAutoFitActive = false;
+    bool activeDataAspectLocked = false;
     ExportBackgroundMode exportBgMode = ExportBackgroundMode::AsShown;
     bool canBack = false;
     bool canForward = false;

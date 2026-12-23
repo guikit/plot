@@ -19,7 +19,8 @@ public:
         keel::Arena& arena,
         keel::u32 approxPlotWidthPx = 800u,
         bool runDecimation = true,
-        keel::ArrayRef<AxesInteractiveState> interactiveStates = {}
+        keel::ArrayRef<AxesInteractiveState> interactiveStates = {},
+        bool retainInArena = true
     );
 
     static AxesSceneView FinalizeAxes(
@@ -27,8 +28,21 @@ public:
         keel::Arena& arena,
         keel::u32 approxPlotWidthPx = 800u,
         bool runDecimation = true,
-        const AxesInteractiveState* interactiveState = nullptr
+        const AxesInteractiveState* interactiveState = nullptr,
+        bool retainInArena = true
     );
+
+    /// Returns true if any non-empty `StringRef` or `ArrayRef` in `scene` overlaps memory owned by `raw`.
+    [[nodiscard]] static bool AliasesRawScene(
+        const FigureSceneView& scene,
+        const FigureSceneView& raw
+    ) noexcept;
+
+    /// Returns true if any non-empty `StringRef` or `ArrayRef` in `ax` overlaps memory owned by `raw`.
+    [[nodiscard]] static bool AliasesRawAxes(
+        const AxesSceneView& ax,
+        const AxesSceneView& raw
+    ) noexcept;
 };
 
 } // namespace guikit::plot

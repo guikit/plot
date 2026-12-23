@@ -1642,6 +1642,97 @@ void ComputeFallbackLayout(
     }
 }
 
+void PopulateRulerZones(const FigureSceneView& fig, keel::Array<ResolvedAxesBox>& outBoxes) noexcept {
+    for (keel::usize bi = 0u; bi < outBoxes.size(); ++bi) {
+        ResolvedAxesBox& box = outBoxes[bi];
+        box.xRulerRect = {};
+        box.yLeftRulerRect = {};
+        box.yRightRulerRect = {};
+        box.yLeftAutoBadgeRect = {};
+        box.yRightAutoBadgeRect = {};
+
+        const AxesSceneView* ax = nullptr;
+        for (keel::usize ai = 0u; ai < fig.axes.size(); ++ai) {
+            if (fig.axes[ai].nodeId == box.axesNodeId) {
+                ax = &fig.axes[ai];
+                break;
+            }
+        }
+        if (ax == nullptr || ax->polar || ax->is3D || ax->has3DContent) continue;
+        if (box.plotRect.w < 16.0f || box.plotRect.h < 16.0f) continue;
+
+        const Rect bound = (box.cellBoundRect.w > 0.0f && box.cellBoundRect.h > 0.0f)
+            ? box.cellBoundRect
+            : box.cardRect;
+
+        // X ruler band directly below plotRect (clamped to cell bounds & excluding horizontal colorbar).
+        {
+            const keel::f32 top = box.plotRect.Bottom();
+            keel::f32 bottom = keel::min(bound.Bottom(), top + 36.0f);
+            if (box.hasColorbar && box.colorbarHorizontal && box.colorbarRect.y >= top - 1.0f) {
+                bottom = keel::min(bottom, box.colorbarRect.y - 2.0f);
+            }
+            if (bottom - top >= 10.0f) {
+                box.xRulerRect = Rect(box.plotRect.x, top, box.plotRect.w, bottom - top);
+            }
+        }
+
+        // Left Y ruler band directly left of plotRect (clamped to cell bounds & excluding vertical colorbar).
+        {
+            const keel::f32 right = box.plotRect.x;
+            keel::f32 left = keel::max(bound.x, right - 56.0f);
+            if (box.hasColorbar && !box.colorbarHorizontal && box.colorbarRect.Right() <= right + 1.0f) {
+                left = keel::max(left, box.colorbarRect.Right() + 2.0f);
+            }
+            if (right - left >= 12.0f) {
+                box.yLeftRulerRect = Rect(left, box.plotRect.y, right - left, box.plotRect.h);
+            }
+        }
+
+        // Right Y ruler band for yyaxis plots (clamped to cell bounds & excluding vertical colorbar).
+        if (ax->yyEnabled) {
+            const keel::f32 left = box.plotRect.Right();
+            keel::f32 right = keel::min(bound.Right(), left + 56.0f);
+            if (box.hasColorbar && !box.colorbarHorizontal && box.colorbarRect.x >= left - 1.0f) {
+                right = keel::min(right, box.colorbarRect.x - 2.0f);
+            }
+            if (right - left >= 12.0f) {
+                box.yRightRulerRect = Rect(left, box.plotRect.y, right - left, box.plotRect.h);
+            }
+        }
+
+        // Corner `[A]` Auto-Fit toggle badges (placed cleanly clear of leftmost/rightmost X tick labels).
+        constexpr keel::f32 kBadgeW = 18.0f;
+        constexpr keel::f32 kBadgeH = 15.0f;
+        if (!ax->isHeatmap) {
+            const keel::f32 belowTicksY = box.plotRect.Bottom() + keel::max(6.0f, box.xTickBandHeight + 2.0f);
+            const keel::f32 leftElbowX = keel::max(bound.x + 1.0f, box.plotRect.x - kBadgeW - 16.0f);
+            if (box.yLeftRulerRect.w >= kBadgeW + 3.0f && bound.Bottom() >= belowTicksY + kBadgeH) {
+                box.yLeftAutoBadgeRect = Rect(box.plotRect.x - kBadgeW - 3.0f, belowTicksY, kBadgeW, kBadgeH);
+            } else if ((box.plotRect.x - leftElbowX) >= kBadgeW + 12.0f && bound.Bottom() >= box.plotRect.Bottom() + kBadgeH + 4.0f) {
+                box.yLeftAutoBadgeRect = Rect(leftElbowX, box.plotRect.Bottom() + 4.0f, kBadgeW, kBadgeH);
+            } else if (box.yLeftRulerRect.w >= kBadgeW + 3.0f && box.plotRect.h >= 36.0f) {
+                box.yLeftAutoBadgeRect = Rect(box.plotRect.x - kBadgeW - 3.0f, box.plotRect.y + 2.0f, kBadgeW, kBadgeH);
+            } else if (box.plotRect.w >= 64.0f && box.plotRect.h >= 48.0f) {
+                box.yLeftAutoBadgeRect = Rect(box.plotRect.x + 4.0f, box.plotRect.y + 4.0f, kBadgeW, kBadgeH);
+            }
+
+            if (ax->yyEnabled) {
+                const keel::f32 rightElbowMax = keel::min(bound.Right() - 1.0f, box.plotRect.Right() + kBadgeW + 16.0f);
+                if (box.yRightRulerRect.w >= kBadgeW + 3.0f && bound.Bottom() >= belowTicksY + kBadgeH) {
+                    box.yRightAutoBadgeRect = Rect(box.plotRect.Right() + 3.0f, belowTicksY, kBadgeW, kBadgeH);
+                } else if ((rightElbowMax - box.plotRect.Right()) >= kBadgeW + 12.0f && bound.Bottom() >= box.plotRect.Bottom() + kBadgeH + 4.0f) {
+                    box.yRightAutoBadgeRect = Rect(rightElbowMax - kBadgeW, box.plotRect.Bottom() + 4.0f, kBadgeW, kBadgeH);
+                } else if (box.yRightRulerRect.w >= kBadgeW + 3.0f && box.plotRect.h >= 36.0f) {
+                    box.yRightAutoBadgeRect = Rect(box.plotRect.Right() + 3.0f, box.plotRect.y + 2.0f, kBadgeW, kBadgeH);
+                } else if (box.plotRect.w >= 64.0f && box.plotRect.h >= 48.0f) {
+                    box.yRightAutoBadgeRect = Rect(box.plotRect.Right() - kBadgeW - 4.0f, box.plotRect.y + 4.0f, kBadgeW, kBadgeH);
+                }
+            }
+        }
+    }
+}
+
 } // namespace
 
 void AxesLayout::ComputeFigureLayout(
@@ -1698,11 +1789,13 @@ void AxesLayout::ComputeFigureLayout(
         SubplotGrid grid;
         if (TryExtractSubplotGrid(fig, grid)) {
             ComputeGridLayout(fig, grid, interactiveStates, work, canvas, outBoxes);
+            PopulateRulerZones(fig, outBoxes);
             return;
         }
     }
 
     ComputeFallbackLayout(fig, interactiveStates, canvasBounds, work, outSuperTitleRect, focusedAxesId, singleFocus, canvas, outBoxes);
+    PopulateRulerZones(fig, outBoxes);
 }
 
 void AxesLayout::CollectVisualSubplotOrder(

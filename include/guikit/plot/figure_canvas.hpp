@@ -93,6 +93,9 @@ public:
     [[nodiscard]] keel::ArrayRef<PlotDataTip> PinnedDataTips() const noexcept { return m_pinnedTips; }
 
     void RestoreAxesAutoView(const FigureSceneView& scene, keel::i32 axesId, IFigureHost* host = nullptr);
+    void RestoreSingleAxisAutoView(const FigureSceneView& scene, keel::i32 axesId, keel::u8 axisMask, IFigureHost* host = nullptr);
+    void SetAxesAutoFitMask(const FigureSceneView& scene, keel::i32 axesId, keel::u8 mask, IFigureHost* host = nullptr);
+    void ToggleAxesAutoFit(const FigureSceneView& scene, keel::i32 axesId, keel::u8 axisBit, IFigureHost* host = nullptr);
     void ApplyHistoryStep(const FigureSceneView& scene, bool forward, IFigureHost* host = nullptr);
     void ApplyStepZoom(const FigureSceneView& scene, keel::f64 factor, IFigureHost* host = nullptr);
     void TriggerExportDialog(Context& ui, const FigureSceneView& rawScene, ExportFormat fmt, IFigureHost* host = nullptr, keel::StringRef defaultDir = {});
@@ -115,15 +118,25 @@ private:
         Orbit3D = 3u,
     };
 
+    enum class RulerZone : keel::u8 {
+        None = 0u,
+        X = 1u,
+        YLeft = 2u,
+        YRight = 3u,
+    };
+
     [[nodiscard]] AxesInteractiveState* FindOrCreateAxesState(const AxesSceneView& ax);
     [[nodiscard]] const AxesInteractiveState* FindAxesState(keel::i32 axesId) const noexcept;
     [[nodiscard]] const AxesSceneView* FindAxes(const FigureSceneView& scene, keel::i32 axesId) const noexcept;
     [[nodiscard]] PlotTool EffectiveToolForAxes(const AxesSceneView* ax) const noexcept;
+    [[nodiscard]] bool IsDataAspectLocked(const AxesSceneView& ax) const noexcept;
+    bool ApplyAutoFitToState(const AxesSceneView& ax, AxesInteractiveState& st) const noexcept;
     void SyncStatesFromScene(const FigureSceneView& scene);
     void PropagateLinkedAxes(const FigureSceneView& scene, const AxesSceneView& srcAx, const AxesInteractiveState& srcSt);
     void EmitViewportOverrides(const FigureSceneView& scene, IFigureHost* host);
-    void CommitLimits(const FigureSceneView& scene, AxesInteractiveState& st, const AxesSceneView& ax, IFigureHost* host);
+    void CommitLimits(const FigureSceneView& scene, AxesInteractiveState& st, const AxesSceneView& ax, IFigureHost* host, keel::u8 axisMask = kAxisMaskAll);
     void CommitView3D(const FigureSceneView& scene, AxesInteractiveState& st, IFigureHost* host);
+    void CancelPendingWheelCommit(keel::i32 axesId = -1) noexcept;
 
     keel::i32 m_lastFigNodeId = -1;
     keel::u64 m_lastSceneGen = 0u;
@@ -145,13 +158,25 @@ private:
     keel::u32 m_lastNotifiedViewportW = 0u;
     keel::u32 m_lastNotifiedViewportH = 0u;
     DragMode m_dragMode = DragMode::None;
+    RulerZone m_dragRuler = RulerZone::None;
+    keel::u8 m_dragPanAxisMask = 0u;
     keel::i32 m_dragAxesId = -1;
     bool m_dragMoved = false;
+    bool m_dragCtrl = false;
+    bool m_dragAlt = false;
     Vec2 m_dragStartMouse{};
     Vec2 m_dragCurMouse{};
+    Vec2 m_dragLastMovedMouse{};
     AxesViewSnapshot m_dragStartSnap{};
+    keel::i32 m_hoveredRulerAxesId = -1;
+    RulerZone m_hoveredRulerZone = RulerZone::None;
+    bool m_hoveredAutoBadge = false;
+    bool m_hoveredAutoBadgeRight = false;
     bool m_wheelLodPending = false;
+    keel::u8 m_pendingWheelAxisMask = 0u;
+    keel::i32 m_wheelAxesId = -1;
     keel::f64 m_lastWheelSec = 0.0;
+    keel::f64 m_lastPanLodSec = 0.0;
 
     bool m_hasHoverReadout = false;
     keel::i32 m_hoverAxesId = -1;

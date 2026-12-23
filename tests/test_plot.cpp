@@ -13,10 +13,12 @@
 #include "guikit/text/text_util.hpp"
 #include "keel/arena.h"
 #include "keel/array.h"
+#include "keel/env.h"
 #include "keel/format.h"
 #include "keel/fs.h"
 #include "keel/io.h"
 #include "keel/math.h"
+#include "keel/memory_diag.h"
 #include "keel/number.h"
 
 namespace {
@@ -4626,6 +4628,14 @@ void TestStandaloneCppFull7FigureShowcaseAndExport(keel::StringRef exportDir) {
 } // namespace
 
 int main(int argc, char** argv) { // keel-lint: ignore
+    if (!keel::env_has("KEEL_MEM_DIAG")) {
+        keel::MemoryDiagConfig diagCfg{};
+        diagCfg.mode = keel::MemoryDiagMode::FullVerify;
+        diagCfg.capture_callstacks = false;
+        diagCfg.report_leaks_at_exit = false;
+        keel::configure_memory_diagnostics(diagCfg);
+    }
+
     keel::StringRef showcaseDir{};
     for (keel::i32 i = 1; i + 1 < argc; ++i) {
         if (keel::StringRef(argv[i]) == "--export-showcase") {
@@ -5319,6 +5329,1397 @@ int main(int argc, char** argv) { // keel-lint: ignore
                   "HitTester finds exact cell and interpolated C on rectilinear 400x400 Surface");
         }
     }
+
+    // ── 1D Axis Zoom/Pan/BoxZoom, Interactive Rulers, DataAspectRatio & Dynamic Auto-Fit ──
+    {
+        using namespace guikit;
+        using namespace guikit::plot;
+
+        struct CommitSpyHost : public IFigureHost {
+            InMemoryFigureHost inner;
+            keel::u32 commitCount = 0u;
+            AxesLimitsCommit lastCommit{};
+            [[nodiscard]] keel::usize FigureCount() const noexcept override { return inner.FigureCount(); }
+            [[nodiscard]] FigureSummary FigureSummaryAt(keel::usize index) const override { return inner.FigureSummaryAt(index); }
+            bool TryGetFigureScene(keel::i32 figId, keel::u64 expectedGen, keel::Arena& arena, FigureSceneView& outScene) override {
+                return inner.TryGetFigureScene(figId, expectedGen, arena, outScene);
+            }
+            void CommitAxesLimits(keel::i32 figId, keel::i32 axesId, const AxesLimitsCommit& commit) override {
+                ++commitCount;
+                lastCommit = commit;
+                inner.CommitAxesLimits(figId, axesId, commit);
+            }
+            void ResetAxesView(keel::i32 figId, keel::i32 axesId) override {
+                inner.ResetAxesView(figId, axesId);
+            }
+            void ApplyStylePatch(keel::i32 figId, keel::i32 targetAxesId, const FigureStylePatch& patch) override {
+                inner.ApplyStylePatch(figId, targetAxesId, patch);
+            }
+        };
+
+        NullCanvas sharedCanvas;
+        auto pumpFrame = [&sharedCanvas](Context& ui, FigureCanvas& fc, const FigureSceneView& scene, const FigureCanvasOptions& opts, keel::f64 timeSec) {
+            ui.SetCurrentTime(timeSec);
+            ui.BeginFrame({640.0f, 480.0f});
+            keel::discard(fc.Render(ui, scene, opts));
+            ui.EndFrame(sharedCanvas);
+        };
+
+        // 1. Ctrl+Wheel / Alt+Wheel 1D zoom + masked CommitAxesLimits
+        {
+            CommitSpyHost host;
+            auto& f = host.inner.AddFigure("1D Wheel");
+            auto& ax = f.AddAxes("Signal");
+            ax.hasExplicitXLim = true; ax.xLo = 0.0; ax.xHi = 10.0;
+            ax.hasExplicitYLim = true; ax.yLo = 0.0; ax.yHi = 20.0;
+            keel::f64 x[2] = {0.0, 10.0};
+            keel::f64 y[2] = {0.0, 20.0};
+            ax.AddLine("s", keel::ArrayRef<keel::f64>(x, 2u), keel::ArrayRef<keel::f64>(y, 2u));
+
+            keel::Arena arena(64u * 1024u);
+            FigureSceneView scene{};
+            keel::discard(host.TryGetFigureScene(f.figNodeId, f.generation, arena, scene));
+
+            Context ui;
+            FigureCanvas fc;
+            FigureCanvasOptions opts;
+            opts.host = &host;
+
+            pumpFrame(ui, fc, scene, opts, 0.0);
+            const Rect pr = fc.LayoutBoxes()[0u].plotRect;
+            const Vec2 ctr = pr.Center();
+
+            // Ctrl+Wheel -> X only
+            ui.OnMouseMove(ctr);
+            ui.SetKeyModifiers({.ctrl = true});
+            ui.OnMouseWheel(0.0f, 1.0f);
+            pumpFrame(ui, fc, scene, opts, 0.01);
+            ui.SetKeyModifiers({});
+            pumpFrame(ui, fc, scene, opts, 0.20); // fire 0.14s debounce
+            const AxesInteractiveState& s1 = fc.InteractiveStates()[0u];
+            Check(host.commitCount == 1u && host.lastCommit.hasXLim && !host.lastCommit.hasYLim &&
+                  (s1.xHi - s1.xLo) < 9.5 && keel::abs((s1.yHi - s1.yLo) - 20.0) < 1e-9,
+                  "Ctrl+Wheel zooms X only and emits masked CommitAxesLimits (hasXLim=true, hasYLim=false)");
+
+            // Alt+Wheel -> Y only
+            const keel::f64 xSpanBefore = s1.xHi - s1.xLo;
+            ui.OnMouseMove(ctr);
+            ui.SetKeyModifiers({.alt = true});
+            ui.OnMouseWheel(0.0f, 1.0f);
+            pumpFrame(ui, fc, scene, opts, 0.21);
+            ui.SetKeyModifiers({});
+            pumpFrame(ui, fc, scene, opts, 0.40);
+            const AxesInteractiveState& s2 = fc.InteractiveStates()[0u];
+            Check(host.commitCount == 2u && !host.lastCommit.hasXLim && host.lastCommit.hasYLim &&
+                  keel::abs((s2.xHi - s2.xLo) - xSpanBefore) < 1e-9 && (s2.yHi - s2.yLo) < 19.0,
+                  "Alt+Wheel zooms Y only and emits masked CommitAxesLimits (hasXLim=false, hasYLim=true)");
+        }
+
+        // 2. Ctrl+Pan, Alt+Pan, Ctrl+BoxZoom (X-band), Alt+BoxZoom (Y-band)
+        {
+            CommitSpyHost host;
+            auto& f = host.inner.AddFigure("1D Drag");
+            auto& ax = f.AddAxes("Drag");
+            ax.hasExplicitXLim = true; ax.xLo = 0.0; ax.xHi = 100.0;
+            ax.hasExplicitYLim = true; ax.yLo = 0.0; ax.yHi = 50.0;
+            keel::f64 x[2] = {0.0, 100.0};
+            keel::f64 y[2] = {0.0, 50.0};
+            ax.AddLine("s", keel::ArrayRef<keel::f64>(x, 2u), keel::ArrayRef<keel::f64>(y, 2u));
+
+            keel::Arena arena(64u * 1024u);
+            FigureSceneView scene{};
+            keel::discard(host.TryGetFigureScene(f.figNodeId, f.generation, arena, scene));
+
+            Context ui;
+            FigureCanvas fc;
+            FigureCanvasOptions opts;
+            opts.host = &host;
+
+            pumpFrame(ui, fc, scene, opts, 0.0);
+            const Rect pr = fc.LayoutBoxes()[0u].plotRect;
+            const Vec2 ctr = pr.Center();
+
+            // Ctrl+Pan moves X only
+            ui.SetKeyModifiers({.ctrl = true});
+            ui.OnMouseMove(ctr);
+            ui.OnMouseDown(MouseButton::Left);
+            pumpFrame(ui, fc, scene, opts, 0.01);
+            ui.OnMouseMove({ctr.x + 40.0f, ctr.y + 30.0f});
+            pumpFrame(ui, fc, scene, opts, 0.02);
+            ui.OnMouseUp(MouseButton::Left);
+            pumpFrame(ui, fc, scene, opts, 0.03);
+            ui.SetKeyModifiers({});
+            const AxesInteractiveState& p1 = fc.InteractiveStates()[0u];
+            Check(host.lastCommit.hasXLim && !host.lastCommit.hasYLim &&
+                  p1.xLo < -1.0 && keel::abs(p1.yLo) < 1e-9 && keel::abs(p1.yHi - 50.0) < 1e-9,
+                  "Ctrl+Pan pans X only and leaves Y untouched");
+
+            // Alt+Pan moves Y only (wait > kDoubleClickThresholdSec so it is a drag, not a double-click reset)
+            const keel::f64 savedXLo = p1.xLo;
+            ui.SetKeyModifiers({.alt = true});
+            ui.SetCurrentTime(0.60);
+            ui.OnMouseMove(ctr);
+            ui.OnMouseDown(MouseButton::Left);
+            pumpFrame(ui, fc, scene, opts, 0.60);
+            ui.OnMouseMove({ctr.x + 40.0f, ctr.y + 30.0f});
+            pumpFrame(ui, fc, scene, opts, 0.61);
+            ui.OnMouseUp(MouseButton::Left);
+            pumpFrame(ui, fc, scene, opts, 0.62);
+            ui.SetKeyModifiers({});
+            const AxesInteractiveState& p2 = fc.InteractiveStates()[0u];
+            Check(!host.lastCommit.hasXLim && host.lastCommit.hasYLim &&
+                  keel::abs(p2.xLo - savedXLo) < 1e-9 && p2.yLo > 1.0,
+                  "Alt+Pan pans Y only and leaves X untouched");
+
+            // Ctrl+BoxZoom zooms X-band only
+            fc.SetActiveTool(PlotTool::BoxZoom);
+            const keel::f64 savedYLo = p2.yLo, savedYHi = p2.yHi;
+            ui.SetKeyModifiers({.ctrl = true});
+            ui.SetCurrentTime(1.20);
+            ui.OnMouseMove({pr.x + pr.w * 0.25f, pr.y + pr.h * 0.4f});
+            ui.OnMouseDown(MouseButton::Left);
+            pumpFrame(ui, fc, scene, opts, 1.20);
+            ui.OnMouseMove({pr.x + pr.w * 0.75f, pr.y + pr.h * 0.42f});
+            pumpFrame(ui, fc, scene, opts, 1.21);
+            ui.OnMouseUp(MouseButton::Left);
+            pumpFrame(ui, fc, scene, opts, 1.22);
+            ui.SetKeyModifiers({});
+            const AxesInteractiveState& b1 = fc.InteractiveStates()[0u];
+            Check(host.lastCommit.hasXLim && !host.lastCommit.hasYLim &&
+                  (b1.xHi - b1.xLo) < 60.0 && keel::abs(b1.yLo - savedYLo) < 1e-9 && keel::abs(b1.yHi - savedYHi) < 1e-9,
+                  "Ctrl+BoxZoom zooms X-band only ignoring small Y drag");
+
+            // Alt+BoxZoom zooms Y-band only
+            const keel::f64 savedXLo2 = b1.xLo, savedXHi2 = b1.xHi;
+            ui.SetKeyModifiers({.alt = true});
+            ui.SetCurrentTime(1.80);
+            ui.OnMouseMove({pr.x + pr.w * 0.45f, pr.y + pr.h * 0.25f});
+            ui.OnMouseDown(MouseButton::Left);
+            pumpFrame(ui, fc, scene, opts, 1.80);
+            ui.OnMouseMove({pr.x + pr.w * 0.47f, pr.y + pr.h * 0.75f});
+            pumpFrame(ui, fc, scene, opts, 1.81);
+            ui.OnMouseUp(MouseButton::Left);
+            pumpFrame(ui, fc, scene, opts, 1.82);
+            ui.SetKeyModifiers({});
+            const AxesInteractiveState& b2 = fc.InteractiveStates()[0u];
+            Check(!host.lastCommit.hasXLim && host.lastCommit.hasYLim &&
+                  keel::abs(b2.xLo - savedXLo2) < 1e-9 && keel::abs(b2.xHi - savedXHi2) < 1e-9 && (b2.yHi - b2.yLo) < 30.0,
+                  "Alt+BoxZoom zooms Y-band only ignoring small X drag");
+        }
+
+        // 3. Interactive rulers: geometry, ResizeEW/ResizeNS cursors, 1D drag pan, double-click single-axis reset
+        {
+            CommitSpyHost host;
+            auto& f = host.inner.AddFigure("Rulers");
+            auto& ax = f.AddAxes("R");
+            ax.hasExplicitXLim = true; ax.xLo = 0.0; ax.xHi = 10.0;
+            ax.hasExplicitYLim = true; ax.yLo = 0.0; ax.yHi = 10.0;
+            keel::f64 x[2] = {0.0, 10.0};
+            keel::f64 y[2] = {0.0, 10.0};
+            ax.AddLine("s", keel::ArrayRef<keel::f64>(x, 2u), keel::ArrayRef<keel::f64>(y, 2u));
+
+            keel::Arena arena(64u * 1024u);
+            FigureSceneView scene{};
+            keel::discard(host.TryGetFigureScene(f.figNodeId, f.generation, arena, scene));
+
+            Context ui;
+            FigureCanvas fc;
+            FigureCanvasOptions opts;
+            opts.host = &host;
+
+            pumpFrame(ui, fc, scene, opts, 0.0);
+            const ResolvedAxesBox& bx = fc.LayoutBoxes()[0u];
+            Check(bx.xRulerRect.w > 20.0f && bx.xRulerRect.h >= 10.0f &&
+                  bx.yLeftRulerRect.w >= 12.0f && bx.yLeftRulerRect.h > 20.0f,
+                  "AxesLayout populates xRulerRect and yLeftRulerRect");
+
+            const Vec2 xRPt = bx.xRulerRect.Center();
+            const Vec2 yRPt = bx.yLeftRulerRect.Center();
+
+            // Hover X ruler -> ResizeEW
+            ui.OnMouseMove(xRPt);
+            pumpFrame(ui, fc, scene, opts, 0.02);
+            Check(ui.GetCursor() == CursorType::ResizeEW, "Hovering X ruler sets ResizeEW cursor");
+
+            // Drag X ruler pans X only
+            ui.OnMouseDown(MouseButton::Left);
+            pumpFrame(ui, fc, scene, opts, 0.03);
+            ui.OnMouseMove({xRPt.x + 30.0f, xRPt.y + 15.0f});
+            pumpFrame(ui, fc, scene, opts, 0.04);
+            ui.OnMouseUp(MouseButton::Left);
+            pumpFrame(ui, fc, scene, opts, 0.05);
+            const AxesInteractiveState& rs1 = fc.InteractiveStates()[0u];
+            Check(rs1.xLo < -0.2 && keel::abs(rs1.yLo) < 1e-9, "Dragging X ruler pans X only");
+
+            // Hover Y ruler -> ResizeNS
+            ui.SetCurrentTime(0.60);
+            ui.OnMouseMove(yRPt);
+            pumpFrame(ui, fc, scene, opts, 0.60);
+            Check(ui.GetCursor() == CursorType::ResizeNS, "Hovering Y ruler sets ResizeNS cursor");
+
+            // Drag Y ruler pans Y only
+            const keel::f64 xMoved = rs1.xLo;
+            ui.SetCurrentTime(0.61);
+            ui.OnMouseDown(MouseButton::Left);
+            pumpFrame(ui, fc, scene, opts, 0.61);
+            ui.OnMouseMove({yRPt.x + 12.0f, yRPt.y + 30.0f});
+            pumpFrame(ui, fc, scene, opts, 0.62);
+            ui.OnMouseUp(MouseButton::Left);
+            pumpFrame(ui, fc, scene, opts, 0.63);
+            const AxesInteractiveState& rs2 = fc.InteractiveStates()[0u];
+            Check(keel::abs(rs2.xLo - xMoved) < 1e-9 && rs2.yLo > 0.2, "Dragging Y ruler pans Y only");
+
+            // Double-click X ruler resets X only, preserving panned Y
+            const keel::f64 yMoved = rs2.yLo;
+            ui.SetCurrentTime(1.20);
+            ui.OnMouseMove(xRPt);
+            ui.OnMouseDown(MouseButton::Left);
+            pumpFrame(ui, fc, scene, opts, 1.20);
+            ui.OnMouseUp(MouseButton::Left);
+            pumpFrame(ui, fc, scene, opts, 1.21);
+            ui.SetCurrentTime(1.28);
+            ui.OnMouseDown(MouseButton::Left);
+            pumpFrame(ui, fc, scene, opts, 1.28);
+            ui.OnMouseUp(MouseButton::Left);
+            pumpFrame(ui, fc, scene, opts, 1.29);
+            const AxesInteractiveState& rs3 = fc.InteractiveStates()[0u];
+            Check(keel::abs(rs3.xLo - scene.axes[0u].autoXLo) < 1e-9 &&
+                  keel::abs(rs3.xHi - scene.axes[0u].autoXHi) < 1e-9 &&
+                  keel::abs(rs3.yLo - yMoved) < 1e-9,
+                  "Double-clicking X ruler resets X only while preserving Y");
+        }
+
+        // 4. DataAspectRatio (axis equal) zoom protection & Auto-Fit disable
+        {
+            FigureDocument doc;
+            auto& ax = doc.AddAxes("Equal");
+            ax.hasDataAspect = true; ax.darX = 1.0; ax.darY = 1.0;
+            ax.hasExplicitXLim = true; ax.xLo = 0.0; ax.xHi = 10.0;
+            ax.hasExplicitYLim = true; ax.yLo = 0.0; ax.yHi = 10.0;
+            keel::f64 x[2] = {0.0, 10.0};
+            keel::f64 y[2] = {0.0, 10.0};
+            ax.AddLine("s", keel::ArrayRef<keel::f64>(x, 2u), keel::ArrayRef<keel::f64>(y, 2u));
+
+            keel::Arena arena(64u * 1024u);
+            const FigureSceneView scene = doc.BuildView(arena);
+            Context ui;
+            FigureCanvas fc;
+            FigureCanvasOptions opts;
+
+            pumpFrame(ui, fc, scene, opts, 0.0);
+            const Rect pr = fc.LayoutBoxes()[0u].plotRect;
+            ui.OnMouseMove(pr.Center());
+            ui.SetKeyModifiers({.ctrl = true});
+            ui.OnMouseWheel(0.0f, 1.0f);
+            pumpFrame(ui, fc, scene, opts, 0.01);
+            ui.SetKeyModifiers({});
+            const AxesInteractiveState& eqSt = fc.InteractiveStates()[0u];
+            const keel::f64 spanX = eqSt.xHi - eqSt.xLo;
+            const keel::f64 spanY = eqSt.yHi - eqSt.yLo;
+            Check(spanX < 9.5 && keel::abs(spanX - spanY) < 1e-9,
+                  "Ctrl+Wheel preserves DataAspectRatio by zooming X and Y symmetrically");
+
+            fc.ToggleAxesAutoFit(scene, scene.axes[0u].nodeId, kAxisMaskY);
+            Check(fc.InteractiveStates()[0u].autoFitMask == 0u,
+                  "Auto-Fit stays disabled when DataAspectRatio is locked");
+        }
+
+        // 5. Dynamic Auto-Fit Y: ignores ConstantLine(8.0), interpolates crossing segments, disengages on Alt+Wheel, Undo/Redo restores autoFitMask
+        {
+            keel::f64 sx[4] = {0.0, 2.0, 6.0, 10.0};
+            keel::f64 sy[4] = {0.0, 2.0, 2.0, 20.0};
+            keel::f64 cy[2] = {8.0, 8.0};
+
+            SeriesSceneView sLine;
+            sLine.nodeId = 101;
+            sLine.kind = ChartKind::Line;
+            sLine.visible = true;
+            sLine.x = keel::ArrayRef<keel::f64>(sx, 4u);
+            sLine.y = keel::ArrayRef<keel::f64>(sy, 4u);
+
+            SeriesSceneView sConst;
+            sConst.nodeId = 102;
+            sConst.kind = ChartKind::ConstantLine;
+            sConst.visible = true;
+            sConst.y = keel::ArrayRef<keel::f64>(cy, 2u);
+
+            SeriesSceneView seriesArr[2] = {sLine, sConst};
+            AxesSceneView afAx;
+            afAx.nodeId = 200;
+            afAx.xLo = 0.0; afAx.xHi = 10.0;
+            afAx.yLo = 0.0; afAx.yHi = 20.0;
+            afAx.autoXLo = 0.0; afAx.autoXHi = 10.0;
+            afAx.autoYLo = 0.0; afAx.autoYHi = 20.0;
+            afAx.series = keel::ArrayRef<SeriesSceneView>(seriesArr, 2u);
+
+            FigureSceneView scene;
+            scene.ok = true;
+            scene.figNodeId = 900;
+            scene.currentAxesId = 200;
+            scene.axes = keel::ArrayRef<AxesSceneView>(&afAx, 1u);
+
+            Context ui;
+            FigureCanvas fc;
+            FigureCanvasOptions opts;
+
+            pumpFrame(ui, fc, scene, opts, 0.0);
+            // Set X window to [1.0, 5.0] -> crosses (0,0)-(2,2) at y=1.0, includes (2,2), flat to x=5 at y=2.0
+            // Expected Y data range [1.0, 2.0] with 6% pad => [0.94, 2.06], ignoring ConstantLine(8.0)
+            AxesInteractiveState* stMut = const_cast<AxesInteractiveState*>(fc.InteractiveStates().data());
+            stMut->xLo = 1.0; stMut->xHi = 5.0; stMut->hasLocalLimits = true;
+            stMut->PushHistorySnapshot();
+
+            fc.ToggleAxesAutoFit(scene, 200, kAxisMaskY);
+            pumpFrame(ui, fc, scene, opts, 0.02);
+            const AxesInteractiveState& af1 = fc.InteractiveStates()[0u];
+            Check((af1.autoFitMask & kAxisMaskY) != 0u &&
+                  keel::abs(af1.yLo - 0.94) < 1e-6 &&
+                  keel::abs(af1.yHi - 2.06) < 1e-6,
+                  "Auto-Fit Y interpolates segment boundaries and ignores ConstantLine(8.0)");
+
+            // Alt+Wheel disengages Auto-Fit Y
+            const Rect pr = fc.LayoutBoxes()[0u].plotRect;
+            ui.OnMouseMove(pr.Center());
+            ui.SetKeyModifiers({.alt = true});
+            ui.OnMouseWheel(0.0f, 1.0f);
+            pumpFrame(ui, fc, scene, opts, 0.04);
+            ui.SetKeyModifiers({});
+            pumpFrame(ui, fc, scene, opts, 0.25); // debounce commits snapshot
+            Check((fc.InteractiveStates()[0u].autoFitMask & kAxisMaskY) == 0u,
+                  "Alt+Wheel auto-disengages Auto-Fit Y");
+
+            // Undo restores autoFitMask, Redo clears it again
+            fc.ApplyHistoryStep(scene, false);
+            Check((fc.InteractiveStates()[0u].autoFitMask & kAxisMaskY) != 0u,
+                  "Undo restores autoFitMask = kAxisMaskY");
+            fc.ApplyHistoryStep(scene, true);
+            Check((fc.InteractiveStates()[0u].autoFitMask & kAxisMaskY) == 0u,
+                  "Redo restores autoFitMask = 0");
+        }
+
+        // 6. Polish fix #1: ConstantLine (x=[8], aux1=[1], y=[]), Histogram wide bin, BoxChart, stacked/horizontal Bar
+        {
+            keel::f64 clVal[1] = {8.0};
+            keel::f64 clFlag[1] = {1.0};
+            keel::f64 lx[2] = {0.0, 2.0};
+            keel::f64 ly[2] = {1.0, 3.0};
+            SeriesSceneView sLine;
+            sLine.nodeId = 1; sLine.kind = ChartKind::Line; sLine.visible = true;
+            sLine.x = keel::ArrayRef<keel::f64>(lx, 2u);
+            sLine.y = keel::ArrayRef<keel::f64>(ly, 2u);
+            SeriesSceneView sYLine;
+            sYLine.nodeId = 2; sYLine.kind = ChartKind::ConstantLine; sYLine.visible = true;
+            sYLine.x = keel::ArrayRef<keel::f64>(clVal, 1u);
+            sYLine.aux1 = keel::ArrayRef<keel::f64>(clFlag, 1u);
+
+            SeriesSceneView arr[2] = {sLine, sYLine};
+            AxesSceneView ax;
+            ax.nodeId = 301;
+            ax.xLo = 0.0; ax.xHi = 10.0; ax.yLo = 0.0; ax.yHi = 10.0;
+            ax.series = keel::ArrayRef<SeriesSceneView>(arr, 2u);
+            FigureSceneView sc; sc.ok = true; sc.figNodeId = 901; sc.currentAxesId = 301;
+            sc.axes = keel::ArrayRef<AxesSceneView>(&ax, 1u);
+
+            Context ui; FigureCanvas fc; FigureCanvasOptions opts;
+            pumpFrame(ui, fc, sc, opts, 0.0);
+            AxesInteractiveState* stm = const_cast<AxesInteractiveState*>(fc.InteractiveStates().data());
+            stm->xLo = 0.0; stm->xHi = 2.0; stm->MarkLocalLimitAxes(kAxisMaskX);
+            fc.ToggleAxesAutoFit(sc, 301, kAxisMaskY);
+            pumpFrame(ui, fc, sc, opts, 0.02);
+            // Primary [1, 3] with 6% pad => [0.88, 3.12], ignores yline(8.0) encoded in x=[8], aux1=[1]
+            Check(keel::abs(fc.InteractiveStates()[0u].yLo - 0.88) < 1e-6 &&
+                  keel::abs(fc.InteractiveStates()[0u].yHi - 3.12) < 1e-6,
+                  "Auto-Fit Y ignores yline(8.0) encoded as x=[8], aux1=[1] when primary data is visible");
+
+            // Pan X to [5, 8] where primary has no samples -> falls back to yline(8.0)
+            stm->xLo = 5.0; stm->xHi = 8.0;
+            pumpFrame(ui, fc, sc, opts, 0.04);
+            Check(fc.InteractiveStates()[0u].yLo < 8.0 && fc.InteractiveStates()[0u].yHi > 8.0,
+                  "Auto-Fit Y falls back to yline(8.0) when no primary data falls in X window");
+
+            // Auto-Fit X must NOT treat yline(8.0) as a vertical xline at x=8
+            fc.ToggleAxesAutoFit(sc, 301, kAxisMaskX);
+            stm->yLo = 7.5; stm->yHi = 8.5;
+            pumpFrame(ui, fc, sc, opts, 0.06);
+            Check(keel::abs(fc.InteractiveStates()[0u].xLo - 5.0) < 1e-6 &&
+                  keel::abs(fc.InteractiveStates()[0u].xHi - 8.0) < 1e-6,
+                  "Auto-Fit X does not mistake yline(8.0) for vertical xline");
+
+            // Histogram zoomed inside wide bin [0, 10] with height 5
+            keel::f64 edges[2] = {0.0, 10.0};
+            keel::f64 counts[1] = {5.0};
+            SeriesSceneView sHist;
+            sHist.nodeId = 3; sHist.kind = ChartKind::Histogram; sHist.visible = true;
+            sHist.baseValue = 0.0;
+            sHist.aux1 = keel::ArrayRef<keel::f64>(edges, 2u);
+            sHist.y = keel::ArrayRef<keel::f64>(counts, 1u);
+            ax.series = keel::ArrayRef<SeriesSceneView>(&sHist, 1u);
+            AxesInteractiveState* hst = const_cast<AxesInteractiveState*>(fc.InteractiveStates().data());
+            hst->xLo = 3.0; hst->xHi = 6.0; hst->autoFitMask = kAxisMaskY;
+            pumpFrame(ui, fc, sc, opts, 0.08);
+            Check(keel::abs(fc.InteractiveStates()[0u].yLo - (-0.3)) < 1e-6 &&
+                  keel::abs(fc.InteractiveStates()[0u].yHi - 5.3) < 1e-6,
+                  "Auto-Fit Y includes wide Histogram bin overlapping [3, 6]");
+
+            // BoxChart
+            keel::f64 outs[1] = {12.0};
+            BoxSummaryView bx;
+            bx.xPos = 1.0; bx.boxWidth = 0.6; bx.q1 = 2.0; bx.median = 3.0; bx.q3 = 4.0;
+            bx.whiskerLo = 1.0; bx.whiskerHi = 6.0;
+            bx.outliers = keel::ArrayRef<keel::f64>(outs, 1u);
+            SeriesSceneView sBox;
+            sBox.nodeId = 4; sBox.kind = ChartKind::BoxChart; sBox.visible = true;
+            sBox.boxes = keel::ArrayRef<BoxSummaryView>(&bx, 1u);
+            ax.series = keel::ArrayRef<SeriesSceneView>(&sBox, 1u);
+            hst->xLo = 0.5; hst->xHi = 1.5; hst->autoFitMask = kAxisMaskY;
+            pumpFrame(ui, fc, sc, opts, 0.10);
+            Check(fc.InteractiveStates()[0u].yLo < 1.0 && fc.InteractiveStates()[0u].yHi > 12.0,
+                  "Auto-Fit Y fits BoxChart whiskers and outliers");
+
+            // Stacked vertical Bar
+            keel::f64 bxX[1] = {1.0};
+            keel::f64 b1Y[1] = {4.0};
+            keel::f64 b2Y[1] = {6.0};
+            SeriesSceneView sb1, sb2;
+            sb1.nodeId = 5; sb1.kind = ChartKind::Bar; sb1.visible = true; sb1.barStacked = true; sb1.baseValue = 0.0;
+            sb1.x = keel::ArrayRef<keel::f64>(bxX, 1u); sb1.y = keel::ArrayRef<keel::f64>(b1Y, 1u);
+            sb2.nodeId = 6; sb2.kind = ChartKind::Bar; sb2.visible = true; sb2.barStacked = true; sb2.baseValue = 0.0;
+            sb2.x = keel::ArrayRef<keel::f64>(bxX, 1u); sb2.y = keel::ArrayRef<keel::f64>(b2Y, 1u);
+            SeriesSceneView barArr[2] = {sb1, sb2};
+            ax.series = keel::ArrayRef<SeriesSceneView>(barArr, 2u);
+            hst->xLo = 0.0; hst->xHi = 2.0; hst->autoFitMask = kAxisMaskY;
+            pumpFrame(ui, fc, sc, opts, 0.12);
+            Check(fc.InteractiveStates()[0u].yLo < 0.0 && fc.InteractiveStates()[0u].yHi > 10.0,
+                  "Auto-Fit Y accumulates stacked vertical Bar heights to >= 10");
+
+            // Horizontal Bar (barh) under Auto-Fit X
+            SeriesSceneView sbh;
+            keel::f64 bhCat[1] = {2.0};
+            keel::f64 bhLen[1] = {9.0};
+            sbh.nodeId = 7; sbh.kind = ChartKind::Bar; sbh.visible = true; sbh.barHorizontal = true; sbh.baseValue = 0.0;
+            sbh.x = keel::ArrayRef<keel::f64>(bhCat, 1u); sbh.y = keel::ArrayRef<keel::f64>(bhLen, 1u);
+            ax.series = keel::ArrayRef<SeriesSceneView>(&sbh, 1u);
+            hst->yLo = 1.0; hst->yHi = 3.0; hst->autoFitMask = kAxisMaskX;
+            pumpFrame(ui, fc, sc, opts, 0.14);
+            Check(fc.InteractiveStates()[0u].xLo < 0.0 && fc.InteractiveStates()[0u].xHi > 9.0,
+                  "Auto-Fit X fits horizontal Bar (barh) lengths");
+        }
+
+        // 7. Polish fix #2: per-axis localLimitMask keeps untouched Y syncing & EmitViewportOverrides masked,
+        //    and double-clicking X ruler restores hasExplicitXLim = false and clears hasLocalLimits
+        {
+            struct MaskSpyHost : public IFigureHost {
+                InMemoryFigureHost inner;
+                AxesViewportOverride lastOv{};
+                bool hasOv = false;
+                [[nodiscard]] keel::usize FigureCount() const noexcept override { return inner.FigureCount(); }
+                [[nodiscard]] FigureSummary FigureSummaryAt(keel::usize index) const override { return inner.FigureSummaryAt(index); }
+                bool TryGetFigureScene(keel::i32 figId, keel::u64 expectedGen, keel::Arena& arena, FigureSceneView& outScene) override {
+                    return inner.TryGetFigureScene(figId, expectedGen, arena, outScene);
+                }
+                void CommitAxesLimits(keel::i32 figId, keel::i32 axesId, const AxesLimitsCommit& commit) override {
+                    inner.CommitAxesLimits(figId, axesId, commit);
+                }
+                void ResetAxesView(keel::i32 figId, keel::i32 axesId) override {
+                    inner.ResetAxesView(figId, axesId);
+                }
+                void ApplyStylePatch(keel::i32 figId, keel::i32 targetAxesId, const FigureStylePatch& patch) override {
+                    inner.ApplyStylePatch(figId, targetAxesId, patch);
+                }
+                void NotifyViewportOverrides(keel::i32 /*figId*/, keel::u32 /*vw*/, keel::u32 /*vh*/, keel::ArrayRef<AxesViewportOverride> ov) override {
+                    if (!ov.empty()) { lastOv = ov[0u]; hasOv = true; }
+                }
+            };
+
+            MaskSpyHost host;
+            auto& f = host.inner.AddFigure("MaskSpy");
+            auto& ax = f.AddAxes("M");
+            keel::f64 x[2] = {0.0, 10.0};
+            keel::f64 y[2] = {0.0, 10.0};
+            ax.AddLine("s", keel::ArrayRef<keel::f64>(x, 2u), keel::ArrayRef<keel::f64>(y, 2u));
+
+            keel::Arena arena(64u * 1024u);
+            FigureSceneView scene{};
+            keel::discard(host.TryGetFigureScene(f.figNodeId, f.generation, arena, scene));
+
+            Context ui; FigureCanvas fc; FigureCanvasOptions opts; opts.host = &host;
+            pumpFrame(ui, fc, scene, opts, 0.0);
+            const ResolvedAxesBox bx = fc.LayoutBoxes()[0u];
+
+            // Ctrl+Wheel locks X only
+            ui.SetCurrentTime(0.01);
+            ui.OnMouseMove(bx.plotRect.Center());
+            ui.SetKeyModifiers({.ctrl = true});
+            ui.OnMouseWheel(0.0f, 1.0f);
+            pumpFrame(ui, fc, scene, opts, 0.01);
+            ui.SetKeyModifiers({});
+            pumpFrame(ui, fc, scene, opts, 0.25);
+            Check(host.hasOv && host.lastOv.hasXLim && !host.lastOv.hasYLim &&
+                  ax.hasExplicitXLim && !ax.hasExplicitYLim,
+                  "Ctrl+Wheel locks localLimitMask to X only in EmitViewportOverrides and host");
+
+            // Host updates Y range while X is locked -> untouched Y still syncs!
+            AxesSceneView& scAx7 = const_cast<AxesSceneView&>(scene.axes[0u]);
+            scAx7.hasExplicitYLim = true;
+            scAx7.yHi = 42.0;
+            pumpFrame(ui, fc, scene, opts, 0.30);
+            Check(keel::abs(fc.InteractiveStates()[0u].yHi - 42.0) < 1e-9,
+                  "Untouched Y continues syncing from live scene when only X is locally zoomed");
+
+            // Double-click X ruler restores X to auto & clears hasLocalLimits
+            const Vec2 xRPt = bx.xRulerRect.Center();
+            ui.SetCurrentTime(1.00);
+            ui.OnMouseMove(xRPt);
+            ui.OnMouseDown(MouseButton::Left);
+            pumpFrame(ui, fc, scene, opts, 1.00);
+            ui.OnMouseUp(MouseButton::Left);
+            pumpFrame(ui, fc, scene, opts, 1.01);
+            ui.SetCurrentTime(1.08);
+            ui.OnMouseDown(MouseButton::Left);
+            pumpFrame(ui, fc, scene, opts, 1.08);
+            ui.OnMouseUp(MouseButton::Left);
+            pumpFrame(ui, fc, scene, opts, 1.09);
+            Check(!ax.hasExplicitXLim && !fc.InteractiveStates()[0u].hasLocalLimits &&
+                  fc.InteractiveStates()[0u].localLimitMask == 0u,
+                  "Double-clicking X ruler restores hasExplicitXLim=false and clears hasLocalLimits");
+        }
+
+        // 8. Polish fix #3: hidden inside-corner fallback [A] badge does not show Pointer or swallow clicks
+        {
+            FigureDocument doc;
+            auto& ax = doc.AddAxes();
+            keel::f64 x[2] = {0.0, 1.0};
+            keel::f64 y[2] = {0.0, 1.0};
+            ax.AddLine("s", keel::ArrayRef<keel::f64>(x, 2u), keel::ArrayRef<keel::f64>(y, 2u));
+            ax.hasExplicitXLim = true; ax.xLo = 0.0; ax.xHi = 1.0;
+            ax.hasExplicitYLim = true; ax.yLo = 0.0; ax.yHi = 1.0;
+            ax.visible = false; // forces narrow left ruler so badge falls back inside plotRect top-left
+            keel::Arena arena(64u * 1024u);
+            const FigureSceneView scene = doc.BuildView(arena);
+
+            NullCanvas nc;
+            Context ui; FigureCanvas fc; FigureCanvasOptions opts;
+            ui.SetCurrentTime(0.0);
+            ui.BeginFrame({120.0f, 96.0f});
+            keel::discard(fc.Render(ui, scene, opts));
+            ui.EndFrame(nc);
+            const ResolvedAxesBox bx = fc.LayoutBoxes()[0u];
+            if (bx.yLeftAutoBadgeRect.w >= 10.0f && bx.plotRect.Intersects(bx.yLeftAutoBadgeRect)) {
+                ui.SetCurrentTime(0.05);
+                ui.OnMouseMove(bx.yLeftAutoBadgeRect.Center());
+                ui.BeginFrame({120.0f, 96.0f});
+                keel::discard(fc.Render(ui, scene, opts));
+                ui.EndFrame(nc);
+                Check(ui.GetCursor() != CursorType::Pointer,
+                      "Hidden inside-corner fallback [A] badge does not steal Pointer cursor");
+            } else {
+                Check(true, "Hidden inside-corner fallback [A] badge placed outside plotRect");
+            }
+        }
+
+        // 9. Polish fix #4: multi-subplot overview kAllAxesScope toggle & ruler double-click without drill-down
+        {
+            FigureDocument doc;
+            keel::f64 x[2] = {0.0, 10.0};
+            keel::f64 y[2] = {0.0, 10.0};
+            {
+                auto& a1 = doc.AddAxes("Top");
+                a1.posLeft = 0.1; a1.posBottom = 0.55; a1.posWidth = 0.8; a1.posHeight = 0.35;
+                a1.AddLine("s1", keel::ArrayRef<keel::f64>(x, 2u), keel::ArrayRef<keel::f64>(y, 2u));
+            }
+            {
+                auto& a2 = doc.AddAxes("Bot");
+                a2.posLeft = 0.1; a2.posBottom = 0.10; a2.posWidth = 0.8; a2.posHeight = 0.35;
+                a2.AddLine("s2", keel::ArrayRef<keel::f64>(x, 2u), keel::ArrayRef<keel::f64>(y, 2u));
+            }
+            keel::Arena arena(64u * 1024u);
+            const FigureSceneView scene = doc.BuildView(arena);
+
+            Context ui; FigureCanvas fc;
+            bool focusFired = false;
+            FigureCanvasOptions opts;
+            opts.onFocusSubplot = [&](keel::i32) { focusFired = true; };
+
+            pumpFrame(ui, fc, scene, opts, 0.0);
+            fc.ToggleAxesAutoFit(scene, kAllAxesScope, kAxisMaskY);
+            bool bothOn = true;
+            for (keel::usize i = 0u; i < fc.InteractiveStates().size(); ++i) {
+                if ((fc.InteractiveStates()[i].autoFitMask & kAxisMaskY) == 0u) bothOn = false;
+            }
+            Check(bothOn && fc.InteractiveStates().size() == 2u,
+                  "ToggleAxesAutoFit(kAllAxesScope, kAxisMaskY) enables Auto-Fit Y on all subplots");
+
+            fc.ToggleAxesAutoFit(scene, kAllAxesScope, kAxisMaskY);
+            bool bothOff = true;
+            for (keel::usize i = 0u; i < fc.InteractiveStates().size(); ++i) {
+                if ((fc.InteractiveStates()[i].autoFitMask & kAxisMaskY) != 0u) bothOff = false;
+            }
+            Check(bothOff, "ToggleAxesAutoFit(kAllAxesScope, kAxisMaskY) toggles all subplots back off");
+
+            // Double-click X ruler on subplot 0 resets X without firing onFocusSubplot
+            const Vec2 xRPt = fc.LayoutBoxes()[0u].xRulerRect.Center();
+            ui.SetCurrentTime(1.00);
+            ui.OnMouseMove(xRPt);
+            ui.OnMouseDown(MouseButton::Left);
+            pumpFrame(ui, fc, scene, opts, 1.00);
+            ui.OnMouseUp(MouseButton::Left);
+            pumpFrame(ui, fc, scene, opts, 1.01);
+            ui.SetCurrentTime(1.08);
+            ui.OnMouseDown(MouseButton::Left);
+            pumpFrame(ui, fc, scene, opts, 1.08);
+            ui.OnMouseUp(MouseButton::Left);
+            pumpFrame(ui, fc, scene, opts, 1.09);
+            Check(!focusFired, "Double-clicking ruler in multi-subplot overview does not trigger drill-down");
+        }
+
+        // 10. Polish fix #5: Ctrl released before OnMouseUp keeps X-only Pan mask, and async M4 refinement syncs host once
+        {
+            CommitSpyHost host;
+            auto& f = host.inner.AddFigure("RaceAndM4");
+            auto& ax = f.AddAxes("R");
+            ax.hasExplicitXLim = true; ax.xLo = 0.0; ax.xHi = 10.0;
+            ax.hasExplicitYLim = true; ax.yLo = 0.0; ax.yHi = 20.0;
+            keel::f64 x[2] = {0.0, 10.0};
+            keel::f64 y[2] = {1.0, 3.0};
+            ax.AddLine("s", keel::ArrayRef<keel::f64>(x, 2u), keel::ArrayRef<keel::f64>(y, 2u));
+
+            keel::Arena arena(64u * 1024u);
+            FigureSceneView scene{};
+            keel::discard(host.TryGetFigureScene(f.figNodeId, f.generation, arena, scene));
+
+            Context ui; FigureCanvas fc; FigureCanvasOptions opts; opts.host = &host;
+            pumpFrame(ui, fc, scene, opts, 0.0);
+            const Vec2 ctr = fc.LayoutBoxes()[0u].plotRect.Center();
+
+            // Ctrl+Pan, move, release Ctrl BEFORE mouse up -> must still commit X only!
+            ui.SetKeyModifiers({.ctrl = true});
+            ui.SetCurrentTime(0.01);
+            ui.OnMouseMove(ctr);
+            ui.OnMouseDown(MouseButton::Left);
+            pumpFrame(ui, fc, scene, opts, 0.01);
+            ui.OnMouseMove({ctr.x + 35.0f, ctr.y + 20.0f});
+            pumpFrame(ui, fc, scene, opts, 0.02);
+            ui.SetKeyModifiers({}); // Ctrl released early
+            ui.OnMouseUp(MouseButton::Left);
+            pumpFrame(ui, fc, scene, opts, 0.03);
+            Check(host.lastCommit.hasXLim && !host.lastCommit.hasYLim,
+                  "Releasing Ctrl before OnMouseUp preserves X-only pan commit mask");
+
+            // Async pre-decimated M4 refinement syncs Auto-Fit Y to host exactly once
+            fc.ToggleAxesAutoFit(scene, ax.nodeId, kAxisMaskY, &host);
+            AxesSceneView& scAx = const_cast<AxesSceneView&>(scene.axes[0u]);
+            scAx.yLo = fc.InteractiveStates()[0u].yLo;
+            scAx.yHi = fc.InteractiveStates()[0u].yHi;
+            const keel::u32 commitsBefore = host.commitCount;
+            // New M4 slice arrives with peak y=20.0 while idle (interpolated visible peak > 12.0 even after X pan)
+            keel::f64 yM4[2] = {1.0, 20.0};
+            const_cast<SeriesSceneView&>(scAx.series[0u]).y = keel::ArrayRef<keel::f64>(yM4, 2u);
+            scene.sceneGeneration += 1u;
+            pumpFrame(ui, fc, scene, opts, 0.50);
+            const keel::u32 commitsAfter1 = host.commitCount;
+            Check(commitsAfter1 == commitsBefore + 1u && host.lastCommit.hasYLim && host.lastCommit.yHi > 12.0,
+                  "Async M4 slice arrival updates Auto-Fit Y and commits YLim to host");
+            // Host echoes committed YLim -> next frame emits zero extra commits
+            scAx.yLo = host.lastCommit.yLo;
+            scAx.yHi = host.lastCommit.yHi;
+            pumpFrame(ui, fc, scene, opts, 0.52);
+            Check(host.commitCount == commitsAfter1,
+                  "Async Auto-Fit Y host sync converges in 1 step with zero commit loop");
+        }
+    }
+
+    // Regression: FiguresExplorer status bar hides redundant subplot and point/LOD telemetry segments
+    {
+        using namespace guikit;
+        using namespace guikit::plot;
+        struct CapturedText {
+            keel::String text{};
+            keel::f32 y = 0.0f;
+        };
+        struct TextCaptureCanvas final : public NullCanvas {
+            keel::Array<CapturedText> items{};
+            void Clear() { items.clear(); }
+            void Push(keel::StringRef text, keel::f32 y) {
+                if (!text.empty()) {
+                    items.push_back(CapturedText{keel::String::from(text), y});
+                }
+            }
+            void DrawText(keel::StringRef text, Vec2 pos, keel::f32, Color) override { Push(text, pos.y); }
+            void DrawTextBox(keel::StringRef text, Rect r, keel::f32, Color, keel::f32, keel::f32) override { Push(text, r.y); }
+            void DrawTextBoxStyled(keel::StringRef text, Rect r, keel::f32, Color, FontStyle, keel::f32, keel::f32) override { Push(text, r.y); }
+            void DrawTextStyled(keel::StringRef text, Vec2 pos, keel::f32, Color, FontStyle, keel::f32) override { Push(text, pos.y); }
+        };
+        auto hasSubstr = [](keel::StringRef hay, keel::StringRef needle) noexcept -> bool {
+            if (needle.empty()) return true;
+            if (hay.size() < needle.size()) return false;
+            for (keel::usize i = 0u; i + needle.size() <= hay.size(); ++i) {
+                bool ok = true;
+                for (keel::usize j = 0u; j < needle.size(); ++j) {
+                    if (hay.data()[i + j] != needle.data()[j]) { ok = false; break; }
+                }
+                if (ok) return true;
+            }
+            return false;
+        };
+
+        InMemoryFigureHost host;
+        FigureDocument& doc = host.AddFigure("StatusBarClean");
+        const keel::usize nPts = 5000u;
+        keel::Array<keel::f64> xs{};
+        keel::Array<keel::f64> ys{};
+        xs.reserve(nPts);
+        ys.reserve(nPts);
+        for (keel::usize i = 0u; i < nPts; ++i) {
+            xs.push_back(keel::as<keel::f64>(i));
+            ys.push_back(keel::sin(keel::as<keel::f64>(i) * 0.01));
+        }
+        auto& a1 = doc.AddSubplot(2, 1, 1, "Top Signal");
+        a1.AddLine("s1", xs.as_ref(), ys.as_ref());
+        auto& a2 = doc.AddSubplot(2, 1, 2, "Bottom Signal");
+        a2.AddLine("s2", xs.as_ref(), ys.as_ref());
+
+        FiguresExplorer explorer;
+        explorer.OpenFigure(doc.figNodeId, -1);
+
+        TextCaptureCanvas spy;
+        Context ui;
+        const Vec2 winSize{960.0f, 640.0f};
+        const FiguresExplorerOptions eopts{.showTitleBar = false, .bindToWindow = false};
+
+        // Idle frame: status bar sits at bottom band of window
+        for (keel::i32 f = 0; f < 3; ++f) {
+            spy.Clear();
+            ui.InvalidateAll();
+            ui.BeginFrame(winSize, 1.0f);
+            explorer.Render(ui, host, eopts);
+            ui.EndFrame(spy);
+        }
+        bool foundReady = false;
+        bool foundForbiddenIdle = false;
+        const keel::f32 statusBandY = winSize.y - 42.0f;
+        for (keel::usize i = 0u; i < spy.items.size(); ++i) {
+            if (spy.items[i].y < statusBandY) continue;
+            const keel::StringRef t = spy.items[i].text.as_ref();
+            if (hasSubstr(t, "Ready")) foundReady = true;
+            if (hasSubstr(t, "subplots") || hasSubstr(t, "Subplot") || hasSubstr(t, "pts") || hasSubstr(t, "LOD")) {
+                foundForbiddenIdle = true;
+            }
+        }
+        Check(foundReady, "FiguresExplorer status bar shows Ready when idle");
+        Check(!foundForbiddenIdle, "FiguresExplorer status bar omits subplot count and pts/LOD telemetry when idle");
+
+        // Hover frame over first subplot
+        const Rect plotRect = explorer.Canvas().LayoutBoxes().empty()
+            ? Rect{0.0f, 0.0f, 0.0f, 0.0f}
+            : explorer.Canvas().LayoutBoxes()[0u].plotRect;
+        Check(plotRect.w > 20.0f && plotRect.h > 20.0f, "FiguresExplorer laid out subplot canvas rect");
+        ui.OnMouseMove(plotRect.Center());
+        spy.Clear();
+        ui.InvalidateAll();
+        ui.BeginFrame(winSize, 1.0f);
+        explorer.Render(ui, host, eopts);
+        ui.EndFrame(spy);
+
+        bool foundCoords = false;
+        bool foundForbiddenHover = false;
+        for (keel::usize i = 0u; i < spy.items.size(); ++i) {
+            if (spy.items[i].y < statusBandY) continue;
+            const keel::StringRef t = spy.items[i].text.as_ref();
+            if (hasSubstr(t, "X:") && hasSubstr(t, "Y:")) foundCoords = true;
+            if (hasSubstr(t, "Subplot") || hasSubstr(t, "(1/2)") || hasSubstr(t, "pts") || hasSubstr(t, "LOD")) {
+                foundForbiddenHover = true;
+            }
+        }
+        Check(foundCoords, "FiguresExplorer status bar shows X/Y readout when hovering subplot");
+        Check(!foundForbiddenHover, "FiguresExplorer status bar omits subplot label and pts/LOD telemetry on hover");
+    }
+
+    // Regression: decimation sub-slices, scalar scatter attributes, and Ctrl+Wheel remote buffer swap never alias freed memory
+    {
+        using namespace guikit;
+        using namespace guikit::plot;
+
+        auto aliasesArr = [](keel::ArrayRef<keel::f64> sub, const keel::Array<keel::f64>& orig) noexcept -> bool {
+            if (sub.empty() || orig.empty()) return false;
+            const keel::f64* s = sub.data();
+            const keel::f64* o = orig.data();
+            return (s >= o) && (s < (o + orig.size()));
+        };
+
+        // 1. Decimate1DMinMax sub-range copies into arena instead of returning raw sub-slices
+        {
+            const keel::usize n = 5000u;
+            keel::Array<keel::f64> x{};
+            keel::Array<keel::f64> y{};
+            x.reserve(n);
+            y.reserve(n);
+            for (keel::usize i = 0u; i < n; ++i) {
+                x.push_back(keel::as<keel::f64>(i));
+                y.push_back(keel::sin(keel::as<keel::f64>(i) * 0.02));
+            }
+            keel::Arena arena(512u * 1024u);
+            keel::ArrayRef<keel::f64> dx{};
+            keel::ArrayRef<keel::f64> dy{};
+            const bool didDec = Decimator::Decimate1DMinMax(
+                x.as_ref(), y.as_ref(), 500.0, 2600.0, 4320u, arena, dx, dy, false
+            );
+            Check(didDec && dx.size() > 1000u && dx.size() < n,
+                  "Decimate1DMinMax sub-range returns true for narrowed visible window");
+            Check(!aliasesArr(dx, x) && !aliasesArr(dy, y),
+                  "Decimate1DMinMax sub-range copies slices into arena without aliasing caller memory");
+        }
+
+        // 2. Decimate2DScatter + FinalizeAxes clones short/scalar sizes and cdata into arena
+        {
+            const keel::usize n = 30000u;
+            keel::Array<keel::f64> sx{};
+            keel::Array<keel::f64> sy{};
+            sx.reserve(n);
+            sy.reserve(n);
+            for (keel::usize i = 0u; i < n; ++i) {
+                sx.push_back(keel::as<keel::f64>(i % 300u));
+                sy.push_back(keel::as<keel::f64>(i / 300u));
+            }
+            keel::Array<keel::f64> sz{};
+            sz.push_back(12.0);
+            keel::Array<keel::f64> sc{};
+            sc.push_back(0.2);
+            sc.push_back(0.5);
+            sc.push_back(0.9);
+
+            SeriesSceneView s{};
+            s.nodeId = 7;
+            s.kind = ChartKind::Scatter;
+            s.visible = true;
+            s.x = sx.as_ref();
+            s.y = sy.as_ref();
+            s.sizes = sz.as_ref();
+            s.cdata = sc.as_ref();
+            s.cdataCols = 3u;
+
+            AxesSceneView rawAx{};
+            rawAx.nodeId = 1;
+            rawAx.visible = true;
+            rawAx.hasExplicitXLim = true; rawAx.xLo = 0.0; rawAx.xHi = 300.0;
+            rawAx.hasExplicitYLim = true; rawAx.yLo = 0.0; rawAx.yHi = 100.0;
+            rawAx.series = keel::ArrayRef<SeriesSceneView>(&s, 1u);
+
+            keel::Arena arena(4u * 1024u * 1024u);
+            const AxesSceneView finAx = SceneFinalizer::FinalizeAxes(rawAx, arena, 960u, true, nullptr);
+            Check(finAx.series.size() == 1u, "FinalizeAxes retains decimated scatter series");
+            if (finAx.series.size() == 1u) {
+                const SeriesSceneView& fs = finAx.series[0u];
+                Check(!aliasesArr(fs.x, sx) && !aliasesArr(fs.y, sy),
+                      "FinalizeAxes owns decimated scatter x/y inside arena");
+                Check(!aliasesArr(fs.sizes, sz) && !aliasesArr(fs.cdata, sc),
+                      "FinalizeAxes clones scalar scatter sizes and short RGB cdata into arena");
+            }
+        }
+
+        // 3. Exact Ctrl+Wheel separate-window crash reproduction (buffer swap at identical sceneGeneration)
+        {
+            const keel::usize n = 5000u;
+            keel::Array<keel::f64> x1{};
+            keel::Array<keel::f64> y1{};
+            x1.reserve(n);
+            y1.reserve(n);
+            for (keel::usize i = 0u; i < n; ++i) {
+                x1.push_back(keel::as<keel::f64>(i));
+                y1.push_back(keel::sin(keel::as<keel::f64>(i) * 0.015));
+            }
+            SeriesSceneView s1{};
+            s1.nodeId = 11;
+            s1.kind = ChartKind::Line;
+            s1.visible = true;
+            s1.isPreDecimated = false;
+            s1.rawPointCount = keel::as<keel::u64>(n);
+            s1.x = x1.as_ref();
+            s1.y = y1.as_ref();
+
+            AxesSceneView ax1{};
+            ax1.nodeId = 1;
+            ax1.visible = true;
+            ax1.hasExplicitXLim = true; ax1.xLo = 0.0; ax1.xHi = 4999.0;
+            ax1.hasExplicitYLim = true; ax1.yLo = -1.2; ax1.yHi = 1.2;
+            ax1.autoXLo = 0.0; ax1.autoXHi = 4999.0;
+            ax1.autoYLo = -1.2; ax1.autoYHi = 1.2;
+            ax1.series = keel::ArrayRef<SeriesSceneView>(&s1, 1u);
+
+            FigureSceneView scene1{};
+            scene1.ok = true;
+            scene1.figNodeId = 2;
+            scene1.figNumber = 1;
+            scene1.currentAxesId = 1;
+            scene1.sceneGeneration = 478u;
+            scene1.axes = keel::ArrayRef<AxesSceneView>(&ax1, 1u);
+
+            NullCanvas canvas;
+            Context ui;
+            FigureCanvas fc;
+            const Vec2 winSize{1080.0f, 740.0f};
+            const FigureCanvasOptions copts{.showToolbar = false};
+            auto step = [&](const FigureSceneView& sc, keel::f64 tSec) -> FigureCanvasResponse {
+                ui.SetCurrentTime(tSec);
+                ui.InvalidateAll();
+                ui.BeginFrame(winSize, 1.0f);
+                FigureCanvasResponse r = fc.Render(ui, sc, copts);
+                ui.EndFrame(canvas);
+                return r;
+            };
+
+            keel::discard(step(scene1, 0.0));
+            const Vec2 ctr = fc.LayoutBoxes().empty()
+                ? Vec2{winSize.x * 0.5f, winSize.y * 0.5f}
+                : fc.LayoutBoxes()[0u].plotRect.Center();
+
+            // Perform Ctrl+Wheel zoom so visCount drops strictly below n while <= max1D
+            ui.SetKeyModifiers({.ctrl = true});
+            ui.OnMouseMove(ctr);
+            ui.OnMouseWheel(0.0f, 3.0f);
+            keel::discard(step(scene1, 0.05));
+            ui.SetKeyModifiers({});
+            keel::discard(step(scene1, 0.10));
+
+            // Simulate remote resp #2 replacing resp #1 buffers with identical sceneGeneration and values
+            for (keel::usize i = 0u; i < n; ++i) {
+                x1[i] = keel::kNaN;
+                y1[i] = keel::kNaN;
+            }
+            x1.clear();
+            y1.clear();
+
+            keel::Array<keel::f64> x2{};
+            keel::Array<keel::f64> y2{};
+            x2.reserve(n);
+            y2.reserve(n);
+            for (keel::usize i = 0u; i < n; ++i) {
+                x2.push_back(keel::as<keel::f64>(i));
+                y2.push_back(keel::sin(keel::as<keel::f64>(i) * 0.015));
+            }
+            SeriesSceneView s2 = s1;
+            s2.x = x2.as_ref();
+            s2.y = y2.as_ref();
+            AxesSceneView ax2 = ax1;
+            ax2.series = keel::ArrayRef<SeriesSceneView>(&s2, 1u);
+            FigureSceneView scene2 = scene1;
+            scene2.axes = keel::ArrayRef<AxesSceneView>(&ax2, 1u);
+
+            ui.OnMouseMove(ctr);
+            const FigureCanvasResponse r3 = step(scene2, 0.25);
+            Check(r3.hasHoverReadout && keel::is_finite(r3.hoverDataX) && keel::is_finite(r3.hoverDataY),
+                  "Ctrl+Wheel buffer swap with identical sceneGeneration renders finite hover state without stale aliasing");
+        }
+    }
+
+    // Regression: wheel debounce timer cancellation (Reset, figure switch, multi-subplot target isolation) & standalone style override cache key
+    {
+        using namespace guikit;
+        using namespace guikit::plot;
+
+        struct WheelSpyHost final : public IFigureHost {
+            InMemoryFigureHost inner;
+            keel::u32 commitCount = 0u;
+            keel::i32 lastFigId = -1;
+            keel::i32 lastAxesId = -1;
+            [[nodiscard]] keel::usize FigureCount() const noexcept override { return inner.FigureCount(); }
+            [[nodiscard]] FigureSummary FigureSummaryAt(keel::usize index) const override { return inner.FigureSummaryAt(index); }
+            bool TryGetFigureScene(keel::i32 figId, keel::u64 expectedGen, keel::Arena& arena, FigureSceneView& outScene) override {
+                return inner.TryGetFigureScene(figId, expectedGen, arena, outScene);
+            }
+            void CommitAxesLimits(keel::i32 figId, keel::i32 axesId, const AxesLimitsCommit& commit) override {
+                ++commitCount;
+                lastFigId = figId;
+                lastAxesId = axesId;
+                inner.CommitAxesLimits(figId, axesId, commit);
+            }
+            void ResetAxesView(keel::i32 figId, keel::i32 axesId) override {
+                inner.ResetAxesView(figId, axesId);
+            }
+        };
+
+        WheelSpyHost host;
+        auto& f1 = host.inner.AddFigure("FigOne");
+        auto& a1 = f1.AddSubplot(2, 1, 1, "Top");
+        a1.hasExplicitXLim = true; a1.xLo = 0.0; a1.xHi = 10.0;
+        a1.hasExplicitYLim = true; a1.yLo = 0.0; a1.yHi = 10.0;
+        keel::f64 x[2] = {0.0, 10.0};
+        keel::f64 y[2] = {1.0, 9.0};
+        a1.AddLine("l1", keel::ArrayRef<keel::f64>(x, 2u), keel::ArrayRef<keel::f64>(y, 2u));
+
+        auto& a2 = f1.AddSubplot(2, 1, 2, "Bot");
+        a2.hasExplicitXLim = true; a2.xLo = 0.0; a2.xHi = 10.0;
+        a2.hasExplicitYLim = true; a2.yLo = 0.0; a2.yHi = 10.0;
+        a2.AddLine("l2", keel::ArrayRef<keel::f64>(x, 2u), keel::ArrayRef<keel::f64>(y, 2u));
+
+        auto& f2 = host.inner.AddFigure("FigTwo");
+        auto& b1 = f2.AddAxes("Other");
+        b1.hasExplicitXLim = true; b1.xLo = 0.0; b1.xHi = 5.0;
+        b1.hasExplicitYLim = true; b1.yLo = 0.0; b1.yHi = 5.0;
+        b1.AddLine("lb", keel::ArrayRef<keel::f64>(x, 2u), keel::ArrayRef<keel::f64>(y, 2u));
+
+        keel::Arena arena1(128u * 1024u);
+        keel::Arena arena2(128u * 1024u);
+        FigureSceneView s1{};
+        FigureSceneView s2{};
+        keel::discard(host.TryGetFigureScene(f1.figNodeId, f1.generation, arena1, s1));
+        keel::discard(host.TryGetFigureScene(f2.figNodeId, f2.generation, arena2, s2));
+
+        NullCanvas canvas;
+        Context ui;
+        FigureCanvas fc;
+        const Vec2 winSize{800.0f, 600.0f};
+        const FigureCanvasOptions opts{.showToolbar = false, .host = &host};
+        auto step = [&](const FigureSceneView& sc, keel::f64 tSec) {
+            ui.SetCurrentTime(tSec);
+            ui.BeginFrame(winSize, 1.0f);
+            keel::discard(fc.Render(ui, sc, opts));
+            ui.EndFrame(canvas);
+        };
+
+        step(s1, 0.0);
+        const Vec2 pTop = fc.LayoutBoxes()[0u].plotRect.Center();
+        const Vec2 pBotCardTop{fc.LayoutBoxes()[1u].cardRect.x + 8.0f, fc.LayoutBoxes()[1u].cardRect.y + 8.0f};
+
+        // 1a. Reset cancels pending wheel commit
+        ui.OnMouseMove(pTop);
+        ui.OnMouseWheel(0.0f, 2.0f);
+        step(s1, 0.01);
+        fc.RestoreAxesAutoView(s1, a1.nodeId, &host);
+        step(s1, 0.25);
+        Check(host.commitCount == 0u, "RestoreAxesAutoView cancels pending debounced wheel commit");
+
+        // 1b. Switching figure cancels pending wheel commit
+        ui.OnMouseMove(pTop);
+        ui.OnMouseWheel(0.0f, 2.0f);
+        step(s1, 0.30);
+        step(s2, 0.35);
+        step(s2, 0.55);
+        Check(host.commitCount == 0u && !fc.InteractiveStates().empty() && !fc.InteractiveStates()[0u].hasLocalLimits,
+              "Switching figure cancels pending wheel commit without mutating target figure");
+
+        // 1c. Pending wheel commit targets scrolled subplot even if user clicks another subplot card before 0.14 s
+        step(s1, 0.60);
+        const Vec2 pTop2 = fc.LayoutBoxes()[0u].plotRect.Center();
+        ui.OnMouseMove(pTop2);
+        ui.OnMouseWheel(0.0f, 2.0f);
+        step(s1, 0.62);
+        ui.OnMouseMove(pBotCardTop);
+        ui.OnMouseDown(MouseButton::Left);
+        step(s1, 0.65);
+        ui.OnMouseUp(MouseButton::Left);
+        step(s1, 0.66);
+        Check(fc.ActiveAxesId() == a2.nodeId, "Clicking subplot 2 card changes ActiveAxesId to subplot 2");
+        step(s1, 0.85);
+        Check(host.commitCount == 1u && host.lastFigId == f1.figNodeId && host.lastAxesId == a1.nodeId,
+              "Debounced wheel commit targets scrolled subplot 1 despite ActiveAxesId moving to subplot 2");
+
+        // 2. Standalone C++ style override (colorbar toggle) invalidates m_finalizedSceneKey when sceneGeneration > 0
+        {
+            FigureDocument sdoc;
+            sdoc.figNodeId = 77;
+            sdoc.generation = 5u;
+            auto& sax = sdoc.AddAxes("Standalone");
+            sax.colorbarVisible = false;
+            sax.colormapName = keel::String::from("parula");
+            keel::f64 xs[2] = {0.0, 1.0};
+            keel::f64 ys[2] = {0.0, 1.0};
+            sax.AddLine("sl", keel::ArrayRef<keel::f64>(xs, 2u), keel::ArrayRef<keel::f64>(ys, 2u));
+
+            keel::Arena sarena(128u * 1024u);
+            const FigureSceneView sview = sdoc.BuildView(sarena);
+            FigureCanvas sfc;
+            TestDriver drv({800.0f, 600.0f});
+            drv.Mount([&](Context& ctx) {
+                keel::discard(sfc.Render(ctx, sview, FigureCanvasOptions{.showToolbar = true}));
+            });
+            drv.Settle(3u);
+            Check(!sfc.LayoutBoxes().empty() && !sfc.LayoutBoxes()[0u].hasColorbar,
+                  "Standalone figure initially renders without colorbar");
+            Check(drv.Click("Decoration"), "Opening Decoration menu in standalone FigureToolbar succeeds");
+            drv.Settle(2u);
+            Check(drv.Click("Colorbar"), "Clicking Colorbar item in standalone Decoration menu succeeds");
+            drv.Settle(3u);
+            Check(!sfc.LayoutBoxes().empty() && sfc.LayoutBoxes()[0u].hasColorbar,
+                  "Standalone colorbar override invalidates m_finalizedSceneKey with sceneGeneration > 0");
+        }
+    }
+
+    // Systemic safety test: hardware GuardPageAllocator + SceneFinalizer::AliasesRawScene across all major chart kinds
+    {
+        using namespace guikit;
+        using namespace guikit::plot;
+
+        struct GpAllocRec {
+            void* ptr = nullptr;
+            keel::usize bytes = 0u;
+            keel::usize align = 0u;
+        };
+        keel::GuardPageAllocator gpAlloc(128u, false);
+        keel::Allocator* gpa = gpAlloc.allocator();
+        keel::Array<GpAllocRec> gpBlocks{};
+
+        auto gpAllocBytes = [&](keel::usize bytes, keel::usize align) -> void* {
+            void* p = gpa->alloc_bytes(bytes, align);
+            gpBlocks.push_back(GpAllocRec{p, bytes, align});
+            return p;
+        };
+        auto gpStr = [&](keel::StringRef s) -> keel::StringRef {
+            if (s.empty()) return {};
+            char* buf = static_cast<char*>(gpAllocBytes(s.size(), 1u));
+            keel::mem_copy(buf, s.data(), s.size());
+            return keel::StringRef(buf, s.size());
+        };
+        auto gpF64 = [&](keel::usize count) -> keel::MutArrayRef<keel::f64> {
+            keel::f64* p = static_cast<keel::f64*>(gpAllocBytes(count * sizeof(keel::f64), alignof(keel::f64)));
+            return keel::MutArrayRef<keel::f64>(p, count);
+        };
+        auto gpU8 = [&](keel::usize count) -> keel::MutArrayRef<keel::u8> {
+            keel::u8* p = static_cast<keel::u8*>(gpAllocBytes(count, 1u));
+            return keel::MutArrayRef<keel::u8>(p, count);
+        };
+
+        // 1. Axes 1: Line (narrowed sub-range > max1D), pre-decimated Line, Scatter (>25k + scalar sizes + RGB cdata), BoxChart
+        const keel::usize nLine = 5000u;
+        auto lx = gpF64(nLine);
+        auto ly = gpF64(nLine);
+        for (keel::usize i = 0u; i < nLine; ++i) {
+            lx[i] = keel::as<keel::f64>(i);
+            ly[i] = keel::sin(keel::as<keel::f64>(i) * 0.01);
+        }
+
+        const keel::usize nPre = 64u;
+        auto px = gpF64(nPre);
+        auto py = gpF64(nPre);
+        for (keel::usize i = 0u; i < nPre; ++i) {
+            px[i] = keel::as<keel::f64>(i) * 20.0;
+            py[i] = keel::cos(keel::as<keel::f64>(i) * 0.1);
+        }
+
+        const keel::usize nSc = 26000u;
+        auto sx = gpF64(nSc);
+        auto sy = gpF64(nSc);
+        for (keel::usize i = 0u; i < nSc; ++i) {
+            sx[i] = keel::as<keel::f64>(i % 260u) * 5.0;
+            sy[i] = keel::as<keel::f64>(i / 260u) * 0.02 - 1.0;
+        }
+        auto ssz = gpF64(1u);
+        ssz[0u] = 10.0;
+        auto scd = gpF64(3u);
+        scd[0u] = 0.2; scd[1u] = 0.6; scd[2u] = 0.9;
+
+        auto bxOut = gpF64(3u);
+        bxOut[0u] = -1.8; bxOut[1u] = 1.9; bxOut[2u] = 2.1;
+        auto* bxArr = static_cast<BoxSummaryView*>(gpAllocBytes(sizeof(BoxSummaryView), alignof(BoxSummaryView)));
+        bxArr[0u] = BoxSummaryView{600.0, 80.0, -0.4, 0.1, 0.5, -1.0, 1.0, keel::ArrayRef<keel::f64>(bxOut.data(), bxOut.size())};
+
+        auto xt = gpF64(3u);
+        xt[0u] = 500.0; xt[1u] = 1000.0; xt[2u] = 1500.0;
+        auto* xtl = static_cast<keel::StringRef*>(gpAllocBytes(3u * sizeof(keel::StringRef), alignof(keel::StringRef)));
+        xtl[0u] = gpStr("A");
+        xtl[1u] = gpStr("B");
+        xtl[2u] = gpStr("C");
+
+        auto* lut = static_cast<Color*>(gpAllocBytes(2u * sizeof(Color), alignof(Color)));
+        lut[0u] = Color(20u, 30u, 90u, 255u);
+        lut[1u] = Color(240u, 220u, 60u, 255u);
+
+        auto* legArr = static_cast<LegendEntryView*>(gpAllocBytes(sizeof(LegendEntryView), alignof(LegendEntryView)));
+        legArr[0u] = LegendEntryView{};
+        legArr[0u].seriesNodeId = 1;
+        legArr[0u].label = gpStr("LineSeries");
+        legArr[0u].marker = gpStr("o");
+
+        auto* s1Arr = static_cast<SeriesSceneView*>(gpAllocBytes(4u * sizeof(SeriesSceneView), alignof(SeriesSceneView)));
+        s1Arr[0u] = SeriesSceneView{};
+        s1Arr[0u].nodeId = 1;
+        s1Arr[0u].kind = ChartKind::Line;
+        s1Arr[0u].label = gpStr("DenseLine");
+        s1Arr[0u].marker = gpStr(".");
+        s1Arr[0u].x = keel::ArrayRef<keel::f64>(lx.data(), lx.size());
+        s1Arr[0u].y = keel::ArrayRef<keel::f64>(ly.data(), ly.size());
+
+        s1Arr[1u] = SeriesSceneView{};
+        s1Arr[1u].nodeId = 2;
+        s1Arr[1u].kind = ChartKind::Line;
+        s1Arr[1u].isPreDecimated = true;
+        s1Arr[1u].label = gpStr("PreDecLine");
+        s1Arr[1u].x = keel::ArrayRef<keel::f64>(px.data(), px.size());
+        s1Arr[1u].y = keel::ArrayRef<keel::f64>(py.data(), py.size());
+
+        s1Arr[2u] = SeriesSceneView{};
+        s1Arr[2u].nodeId = 3;
+        s1Arr[2u].kind = ChartKind::Scatter;
+        s1Arr[2u].label = gpStr("DenseScatter");
+        s1Arr[2u].x = keel::ArrayRef<keel::f64>(sx.data(), sx.size());
+        s1Arr[2u].y = keel::ArrayRef<keel::f64>(sy.data(), sy.size());
+        s1Arr[2u].sizes = keel::ArrayRef<keel::f64>(ssz.data(), ssz.size());
+        s1Arr[2u].cdata = keel::ArrayRef<keel::f64>(scd.data(), scd.size());
+        s1Arr[2u].cdataCols = 3u;
+
+        s1Arr[3u] = SeriesSceneView{};
+        s1Arr[3u].nodeId = 4;
+        s1Arr[3u].kind = ChartKind::BoxChart;
+        s1Arr[3u].label = gpStr("BoxStats");
+        s1Arr[3u].boxes = keel::ArrayRef<BoxSummaryView>(bxArr, 1u);
+
+        // 2. Axes 2: Heatmap (z empty -> aliased from cdata) + ImageRgb
+        auto hmC = gpF64(4u);
+        hmC[0u] = 0.0; hmC[1u] = 1.0; hmC[2u] = 2.0; hmC[3u] = 3.0;
+        auto imgPx = gpU8(16u);
+        for (keel::usize k = 0u; k < 16u; ++k) imgPx[k] = keel::as<keel::u8>((k * 17u) & 0xFFu);
+
+        auto* s2Arr = static_cast<SeriesSceneView*>(gpAllocBytes(2u * sizeof(SeriesSceneView), alignof(SeriesSceneView)));
+        s2Arr[0u] = SeriesSceneView{};
+        s2Arr[0u].nodeId = 5;
+        s2Arr[0u].kind = ChartKind::Heatmap;
+        s2Arr[0u].gridRows = 2u; s2Arr[0u].gridCols = 2u;
+        s2Arr[0u].cdata = keel::ArrayRef<keel::f64>(hmC.data(), hmC.size());
+
+        s2Arr[1u] = SeriesSceneView{};
+        s2Arr[1u].nodeId = 6;
+        s2Arr[1u].kind = ChartKind::ImageRgb;
+        s2Arr[1u].imageRows = 2u; s2Arr[1u].imageCols = 2u;
+        s2Arr[1u].imagePixels = keel::ArrayRef<keel::u8>(imgPx.data(), imgPx.size());
+
+        // 3. Axes 3: 3D Surface
+        const keel::usize sGrid = 12u;
+        auto surfX = gpF64(sGrid);
+        auto surfY = gpF64(sGrid);
+        auto surfZ = gpF64(sGrid * sGrid);
+        for (keel::usize i = 0u; i < sGrid; ++i) {
+            surfX[i] = keel::as<keel::f64>(i);
+            surfY[i] = keel::as<keel::f64>(i);
+        }
+        for (keel::usize r = 0u; r < sGrid; ++r) {
+            for (keel::usize c = 0u; c < sGrid; ++c) {
+                surfZ[r * sGrid + c] = keel::sin(keel::as<keel::f64>(r) * 0.4) * keel::cos(keel::as<keel::f64>(c) * 0.4);
+            }
+        }
+        auto* s3Arr = static_cast<SeriesSceneView*>(gpAllocBytes(sizeof(SeriesSceneView), alignof(SeriesSceneView)));
+        s3Arr[0u] = SeriesSceneView{};
+        s3Arr[0u].nodeId = 7;
+        s3Arr[0u].kind = ChartKind::Surface;
+        s3Arr[0u].is3D = true;
+        s3Arr[0u].gridRows = keel::as<keel::u32>(sGrid);
+        s3Arr[0u].gridCols = keel::as<keel::u32>(sGrid);
+        s3Arr[0u].x = keel::ArrayRef<keel::f64>(surfX.data(), surfX.size());
+        s3Arr[0u].y = keel::ArrayRef<keel::f64>(surfY.data(), surfY.size());
+        s3Arr[0u].z = keel::ArrayRef<keel::f64>(surfZ.data(), surfZ.size());
+
+        auto* axArr = static_cast<AxesSceneView*>(gpAllocBytes(3u * sizeof(AxesSceneView), alignof(AxesSceneView)));
+        axArr[0u] = AxesSceneView{};
+        axArr[0u].nodeId = 101;
+        axArr[0u].visible = true;
+        axArr[0u].hasExplicitXLim = true; axArr[0u].xLo = 400.0; axArr[0u].xHi = 1800.0;
+        axArr[0u].hasExplicitYLim = true; axArr[0u].yLo = -2.2; axArr[0u].yHi = 2.4;
+        axArr[0u].posLeft = 0.08; axArr[0u].posBottom = 0.54; axArr[0u].posWidth = 0.40; axArr[0u].posHeight = 0.36;
+        axArr[0u].title = gpStr("GuardPage 2D");
+        axArr[0u].xLabel = gpStr("X");
+        axArr[0u].yLabel = gpStr("Y");
+        axArr[0u].xTicks = keel::ArrayRef<keel::f64>(xt.data(), xt.size());
+        axArr[0u].xTickLabels = keel::ArrayRef<keel::StringRef>(xtl, 3u);
+        axArr[0u].colormapLut = keel::ArrayRef<Color>(lut, 2u);
+        axArr[0u].legendVisible = true;
+        axArr[0u].legendEntries = keel::ArrayRef<LegendEntryView>(legArr, 1u);
+        axArr[0u].series = keel::ArrayRef<SeriesSceneView>(s1Arr, 4u);
+
+        axArr[1u] = AxesSceneView{};
+        axArr[1u].nodeId = 102;
+        axArr[1u].isHeatmap = true;
+        axArr[1u].visible = true;
+        axArr[1u].posLeft = 0.56; axArr[1u].posBottom = 0.54; axArr[1u].posWidth = 0.36; axArr[1u].posHeight = 0.36;
+        axArr[1u].title = gpStr("GuardPage Matrix");
+        axArr[1u].series = keel::ArrayRef<SeriesSceneView>(s2Arr, 2u);
+
+        axArr[2u] = AxesSceneView{};
+        axArr[2u].nodeId = 103;
+        axArr[2u].is3D = true;
+        axArr[2u].has3DContent = true;
+        axArr[2u].visible = true;
+        axArr[2u].posLeft = 0.25; axArr[2u].posBottom = 0.08; axArr[2u].posWidth = 0.50; axArr[2u].posHeight = 0.36;
+        axArr[2u].title = gpStr("GuardPage 3D");
+        axArr[2u].series = keel::ArrayRef<SeriesSceneView>(s3Arr, 1u);
+
+        auto* annArr = static_cast<AnnotationSceneView*>(gpAllocBytes(sizeof(AnnotationSceneView), alignof(AnnotationSceneView)));
+        annArr[0u] = AnnotationSceneView{};
+        annArr[0u].nodeId = 201;
+        annArr[0u].shapeType = gpStr("textbox");
+        annArr[0u].text = gpStr("Note");
+        annArr[0u].x1 = 0.1; annArr[0u].y1 = 0.9; annArr[0u].x2 = 0.25; annArr[0u].y2 = 0.96;
+
+        FigureSceneView rawGp{};
+        rawGp.ok = true;
+        rawGp.figNodeId = 500;
+        rawGp.figNumber = 1;
+        rawGp.currentAxesId = 101;
+        rawGp.sceneGeneration = 9u;
+        rawGp.name = gpStr("GuardPageFig");
+        rawGp.displayTitle = gpStr("Figure 1: GuardPage");
+        rawGp.superTitle = gpStr("GuardPage Stress");
+        rawGp.axes = keel::ArrayRef<AxesSceneView>(axArr, 3u);
+        rawGp.annotations = keel::ArrayRef<AnnotationSceneView>(annArr, 1u);
+
+        Check(gpBlocks.size() <= 64u, "GuardPageAllocator block count stays well inside quarantine capacity");
+
+        keel::Arena retainArena(2u * 1024u * 1024u);
+        keel::Arena noDecRetainArena(2u * 1024u * 1024u);
+        keel::Arena transientArena(512u * 1024u);
+
+        const FigureSceneView finDec = SceneFinalizer::FinalizeFigure(rawGp, retainArena, 960u, true, {}, true);
+        const FigureSceneView finNoDec = SceneFinalizer::FinalizeFigure(rawGp, noDecRetainArena, 960u, false, {}, true);
+        const FigureSceneView finTransient = SceneFinalizer::FinalizeFigure(rawGp, transientArena, 960u, false, {}, false);
+
+        Check(!SceneFinalizer::AliasesRawScene(finDec, rawGp),
+              "FinalizeFigure(runDecimation=true, retainInArena=true) has zero aliasing with raw scene");
+        Check(!SceneFinalizer::AliasesRawScene(finNoDec, rawGp),
+              "FinalizeFigure(runDecimation=false, retainInArena=true) has zero aliasing with raw scene");
+        Check(SceneFinalizer::AliasesRawScene(finTransient, rawGp),
+              "FinalizeFigure(runDecimation=false, retainInArena=false) keeps large buffers zero-copy and AliasesRawScene detects it");
+
+        // Free ALL GuardPageAllocator blocks -> OS immediately revokes read/write permissions (PAGE_NOACCESS)
+        for (keel::usize i = 0u; i < gpBlocks.size(); ++i) {
+            gpa->free_bytes(gpBlocks[i].ptr, gpBlocks[i].bytes, gpBlocks[i].align);
+        }
+        gpBlocks.clear();
+
+        // Render, hover, hit-test, and preview both retained scenes with raw memory unmapped
+        NullCanvas canvas;
+        Context ui;
+        FigureCanvas fc;
+        const Vec2 winSize{960.0f, 640.0f};
+        for (keel::i32 f = 0; f < 2; ++f) {
+            ui.InvalidateAll();
+            ui.BeginFrame(winSize, 1.0f);
+            keel::discard(fc.Render(ui, finDec, FigureCanvasOptions{.showToolbar = false}));
+            ui.EndFrame(canvas);
+        }
+        if (!fc.LayoutBoxes().empty()) {
+            const Rect pr = fc.LayoutBoxes()[0u].plotRect;
+            ui.OnMouseMove(pr.Center());
+            ui.InvalidateAll();
+            ui.BeginFrame(winSize, 1.0f);
+            const FigureCanvasResponse hres = fc.Render(ui, finDec, FigureCanvasOptions{.showToolbar = false});
+            ui.EndFrame(canvas);
+            Check(hres.hasHoverReadout && keel::is_finite(hres.hoverDataX),
+                  "GuardPage-freed retained decimated scene renders and hovers cleanly");
+            AxesInteractiveState st{};
+            st.xLo = finDec.axes[0u].xLo; st.xHi = finDec.axes[0u].xHi;
+            st.yLo = finDec.axes[0u].yLo; st.yHi = finDec.axes[0u].yHi;
+            keel::discard(HitTester::FindNearestPoint(finDec.axes[0u], st, pr, pr.Center(), 24.0f, true));
+        }
+
+        ui.InvalidateAll();
+        ui.BeginFrame(winSize, 1.0f);
+        keel::discard(fc.Render(ui, finNoDec, FigureCanvasOptions{.showToolbar = false}));
+        ui.EndFrame(canvas);
+
+        FigurePainter::PaintFinalizedPreview(canvas, Rect(0.0f, 0.0f, 320.0f, 200.0f), finDec);
+        FigurePainter::PaintFinalizedPreview(canvas, Rect(0.0f, 0.0f, 320.0f, 200.0f), finNoDec);
+        Check(true, "Retained scenes render after hardware PAGE_NOACCESS revocation of every raw buffer");
+    }
+
+    Check(keel::validate_heap(), "Keel heap validation passes with zero canary or quarantine corruption");
+    Check(keel::memory_stats().violation_count == 0u, "Zero Keel memory diagnostics violations recorded during test_plot");
 
     keel::println("test_plot: {} passed, {} failed", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

@@ -929,21 +929,34 @@ void FigureDocument::CaptureBaselineIfNeeded() {
 
 namespace {
 
-void ResetAxesCategory(AxesDocument& ax, StyleResetCategory cat) {
+void ResetAxesCategory(AxesDocument& ax, StyleResetCategory cat, keel::u8 axisMask = kAxisMaskAll) {
     ax.CaptureBaselineIfNeeded();
     const auto& b = ax.baseline;
     if (cat == StyleResetCategory::All || cat == StyleResetCategory::Fit) {
-        ax.hasExplicitXLim = b.hasExplicitXLim;
-        ax.hasExplicitYLim = b.hasExplicitYLim;
-        ax.hasExplicitY2Lim = b.hasExplicitY2Lim;
-        ax.hasExplicitZLim = b.hasExplicitZLim;
-        ax.hasExplicitRLim = b.hasExplicitRLim;
-        ax.xLo = b.xLo; ax.xHi = b.xHi;
-        ax.yLo = b.yLo; ax.yHi = b.yHi;
-        ax.y2Lo = b.y2Lo; ax.y2Hi = b.y2Hi;
-        ax.zLo = b.zLo; ax.zHi = b.zHi;
-        ax.rLo = b.rLo; ax.rHi = b.rHi;
-        ax.tightLimits = b.tightLimits;
+        const keel::u8 m = (cat == StyleResetCategory::All) ? kAxisMaskAll : axisMask;
+        if ((m & kAxisMaskX) != 0u) {
+            ax.hasExplicitXLim = b.hasExplicitXLim;
+            ax.xLo = b.xLo; ax.xHi = b.xHi;
+        }
+        if ((m & kAxisMaskY) != 0u) {
+            ax.hasExplicitYLim = b.hasExplicitYLim;
+            ax.yLo = b.yLo; ax.yHi = b.yHi;
+        }
+        if ((m & kAxisMaskY2) != 0u) {
+            ax.hasExplicitY2Lim = b.hasExplicitY2Lim;
+            ax.y2Lo = b.y2Lo; ax.y2Hi = b.y2Hi;
+        }
+        if ((m & kAxisMaskZ) != 0u) {
+            ax.hasExplicitZLim = b.hasExplicitZLim;
+            ax.zLo = b.zLo; ax.zHi = b.zHi;
+        }
+        if ((m & kAxisMaskR) != 0u) {
+            ax.hasExplicitRLim = b.hasExplicitRLim;
+            ax.rLo = b.rLo; ax.rHi = b.rHi;
+        }
+        if (m == kAxisMaskAll) {
+            ax.tightLimits = b.tightLimits;
+        }
     }
     if (cat == StyleResetCategory::All || cat == StyleResetCategory::View) {
         ax.viewAz = b.viewAz;
@@ -1007,7 +1020,7 @@ void ApplyPatchToAxes(AxesDocument& ax, const FigureStylePatch& patch) {
     ax.CaptureBaselineIfNeeded();
     switch (patch.op) {
         case FigurePatchOp::ResetCategory:
-            ResetAxesCategory(ax, keel::from_underlying<StyleResetCategory>(patch.u8Param));
+            ResetAxesCategory(ax, keel::from_underlying<StyleResetCategory>(patch.u8Param), patch.axisMask);
             break;
         case FigurePatchOp::FitAxes: {
             const keel::u8 m = patch.axisMask;
@@ -1455,6 +1468,19 @@ FigureSceneView FigureDocument::BuildView(keel::Arena& arena) const {
             av.zHi = d.zHi;
             av.rLo = d.rLo;
             av.rHi = d.rHi;
+            if (d.baseline.valid) {
+                if (d.baseline.hasExplicitXLim) { av.autoXLo = d.baseline.xLo; av.autoXHi = d.baseline.xHi; }
+                if (d.baseline.hasExplicitYLim) { av.autoYLo = d.baseline.yLo; av.autoYHi = d.baseline.yHi; }
+                if (d.baseline.hasExplicitY2Lim) { av.autoY2Lo = d.baseline.y2Lo; av.autoY2Hi = d.baseline.y2Hi; }
+                if (d.baseline.hasExplicitZLim) { av.autoZLo = d.baseline.zLo; av.autoZHi = d.baseline.zHi; }
+                if (d.baseline.hasExplicitRLim) { av.autoRLo = d.baseline.rLo; av.autoRHi = d.baseline.rHi; }
+            } else {
+                if (d.hasExplicitXLim) { av.autoXLo = d.xLo; av.autoXHi = d.xHi; }
+                if (d.hasExplicitYLim) { av.autoYLo = d.yLo; av.autoYHi = d.yHi; }
+                if (d.hasExplicitY2Lim) { av.autoY2Lo = d.y2Lo; av.autoY2Hi = d.y2Hi; }
+                if (d.hasExplicitZLim) { av.autoZLo = d.zLo; av.autoZHi = d.zHi; }
+                if (d.hasExplicitRLim) { av.autoRLo = d.rLo; av.autoRHi = d.rHi; }
+            }
             av.cLo = d.cLo;
             av.cHi = d.cHi;
             av.darX = d.darX;
