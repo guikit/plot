@@ -4,7 +4,9 @@
 #include "guikit/graphics/color.hpp"
 #include "guikit/plot/colormaps.hpp"
 #include "keel/array.h"
+#include "keel/atomic.h"
 #include "keel/core.h"
+#include "keel/math.h"
 #include "keel/ref.h"
 #include "keel/string.h"
 
@@ -927,9 +929,11 @@ struct PlotBaseLayerCache {
     }
 };
 
-/// Single cached RGBA raster entry for a 2D curvilinear `ChartKind::Surface` (`pcolor`) / image / grid bbox.
+/// Single cached RGBA raster entry or retained GPU layer metadata for a 1D/2D series.
 struct PlotSurfaceCacheEntry {
+    keel::i32 axesNodeId = -1;
     keel::i32 seriesNodeId = -1;
+    keel::usize seriesSlot = 0u;
     keel::u64 stateHash = 0u;
     keel::u64 lastUsedTick = 0u;
     keel::u32 width = 0u;
@@ -941,21 +945,69 @@ struct PlotSurfaceCacheEntry {
     keel::f64 vMin = 0.0;
     keel::f64 vMax = 0.0;
     bool bboxValid = false;
+    keel::u64 layerDomainKey = 0u;
+    keel::i64 lastSpanPxW = 0;
+    keel::i64 lastSpanPxH = 0;
 };
 
-/// Widget-owned LRU cache of rasterized 2D `ChartKind::Surface` / decoded image pixel buffers (stateless renderers).
+/// Widget-owned LRU cache of rasterized 2D `ChartKind::Surface` / decoded image pixel buffers
+/// and retained GPU layer metadata (stateless renderers).
 struct PlotSurfaceCache {
-    static constexpr keel::usize kMaxEntries = 16u;
+    static constexpr keel::usize kMaxEntries = 32u;
+    inline static keel::Atomic<keel::u64> s_nextLayerInstanceId{1u};
     keel::Array<PlotSurfaceCacheEntry> entries{};
     keel::u64 tick = 0u;
     keel::u64 layerInstanceId = 0u;
     keel::u64 layerEpoch = 1u;
+
+    void EnsureLayerInstanceId() noexcept {
+        if (layerInstanceId == 0u) {
+            layerInstanceId = s_nextLayerInstanceId.fetch_add(1u, keel::MemoryOrder::Relaxed);
+        }
+    }
+
+    [[nodiscard]] PlotSurfaceCacheEntry* FindOrAllocEntry(
+        keel::i32 axesId,
+        keel::i32 seriesId,
+        keel::usize slot
+    ) {
+        for (keel::usize i = 0u; i < entries.size(); ++i) {
+            PlotSurfaceCacheEntry& e = entries[i];
+            if (e.axesNodeId == axesId && e.seriesNodeId == seriesId &&
+                (seriesId >= 0 || e.seriesSlot == slot)) {
+                return &e;
+            }
+        }
+        if (entries.size() < kMaxEntries) {
+            entries.push_back(PlotSurfaceCacheEntry{});
+            PlotSurfaceCacheEntry* entry = &entries.back();
+            entry->axesNodeId = axesId;
+            entry->seriesNodeId = seriesId;
+            entry->seriesSlot = slot;
+            return entry;
+        }
+        keel::usize lruIdx = 0u;
+        for (keel::usize i = 1u; i < entries.size(); ++i) {
+            if (entries[i].lastUsedTick < entries[lruIdx].lastUsedTick) {
+                lruIdx = i;
+            }
+        }
+        PlotSurfaceCacheEntry* entry = &entries[lruIdx];
+        *entry = PlotSurfaceCacheEntry{};
+        entry->axesNodeId = axesId;
+        entry->seriesNodeId = seriesId;
+        entry->seriesSlot = slot;
+        return entry;
+    }
 
     void Invalidate() noexcept {
         for (keel::usize i = 0u; i < entries.size(); ++i) {
             entries[i].stateHash = 0u;
             entries[i].bboxHash = 0u;
             entries[i].bboxValid = false;
+            entries[i].layerDomainKey = 0u;
+            entries[i].lastSpanPxW = 0;
+            entries[i].lastSpanPxH = 0;
         }
         ++layerEpoch;
     }
@@ -966,6 +1018,90 @@ struct PlotSurfaceCache {
         ++layerEpoch;
     }
 };
+
+/// Result of fitting a transformed data axis `[dataMin, dataMax]` inside an FBO pixel budget.
+struct BakedAxisSubWindow {
+    bool visible = false;
+    bool canBake = false;
+    bool subWindowed = false;
+    keel::f64 bakeLo = 0.0;
+    keel::f64 bakeHi = 0.0;
+    keel::i64 spanPx = 0;
+};
+
+/// Computes a quantized sub-window for baking a single axis into a retained layer FBO <= `maxFboPx`.
+[[nodiscard]] inline BakedAxisSubWindow ComputeBakedAxisSubWindow(
+    keel::f64 dataMin,
+    keel::f64 dataMax,
+    keel::f64 viewLo,
+    keel::f64 viewHi,
+    keel::f64 axisPhysPx,
+    keel::i64 padPx,
+    keel::i64 maxFboPx = 4092
+) noexcept {
+    BakedAxisSubWindow out{};
+    if (!keel::is_finite(dataMin) || !keel::is_finite(dataMax) ||
+        !keel::is_finite(viewLo) || !keel::is_finite(viewHi) ||
+        !keel::is_finite(axisPhysPx) || !(axisPhysPx > 1.0)) {
+        return out;
+    }
+    const keel::f64 dataSpan = dataMax - dataMin;
+    const keel::f64 axisSpan = viewHi - viewLo;
+    if (!(dataSpan > 0.0) || !(axisSpan > 0.0)) {
+        return out;
+    }
+    const keel::f64 padAxis = axisSpan * (keel::as<keel::f64>(padPx + 2) / keel::max(1.0, axisPhysPx));
+    if (dataMax < viewLo - padAxis || dataMin > viewHi + padAxis) {
+        out.visible = false;
+        return out;
+    }
+    out.visible = true;
+
+    const keel::i64 maxInnerPx = maxFboPx - 2 * padPx;
+    if (maxInnerPx < 4) {
+        return out;
+    }
+    const keel::f64 rawFullSpanPxF = (dataSpan / axisSpan) * axisPhysPx;
+    if (keel::is_finite(rawFullSpanPxF) && rawFullSpanPxF <= keel::as<keel::f64>(maxInnerPx)) {
+        const keel::i64 rawFullSpanPx = keel::round_i64(rawFullSpanPxF);
+        out.canBake = (rawFullSpanPx >= 2);
+        out.subWindowed = false;
+        out.bakeLo = dataMin;
+        out.bakeHi = dataMax;
+        out.spanPx = rawFullSpanPx;
+        return out;
+    }
+    if (keel::as<keel::f64>(maxInnerPx) > axisPhysPx * 1.10) {
+        const keel::f64 maxBakeSpan = axisSpan * (keel::as<keel::f64>(maxInnerPx) / axisPhysPx);
+        const keel::f64 excessSpan = maxBakeSpan - axisSpan;
+        if (excessSpan > 0.0 && keel::is_finite(excessSpan)) {
+            const keel::f64 qStep = keel::pow(2.0, keel::floor(keel::log2(excessSpan * 0.45) + 1e-9));
+            if (qStep > 0.0 && keel::is_finite(qStep)) {
+                const keel::f64 bakeW = keel::min(dataSpan, axisSpan + 2.0 * qStep);
+                const keel::f64 qLo = keel::floor((viewLo - 0.5 * qStep) / qStep) * qStep;
+                const keel::f64 maxBakeLo = keel::max(dataMin, dataMax - bakeW);
+                const keel::f64 bakeLo = keel::clamp(qLo, dataMin, maxBakeLo);
+                const keel::f64 bakeHi = keel::min(dataMax, bakeLo + bakeW);
+                if (bakeHi > bakeLo) {
+                    const keel::i64 spanPx = keel::min(
+                        maxInnerPx,
+                        keel::round_i64(((bakeHi - bakeLo) / axisSpan) * axisPhysPx)
+                    );
+                    if (spanPx >= 2) {
+                        out.canBake = true;
+                        out.subWindowed = true;
+                        out.bakeLo = bakeLo;
+                        out.bakeHi = bakeHi;
+                        out.spanPx = spanPx;
+                        return out;
+                    }
+                }
+            }
+        }
+    }
+    out.canBake = false;
+    return out;
+}
 
 /// Returns a copy of `c` with overridden alpha channel `alpha`.
 [[nodiscard]] constexpr Color WithPlotAlpha(Color c, keel::u8 alpha = 255u) noexcept {

@@ -7403,6 +7403,397 @@ int main(int argc, char** argv) { // keel-lint: ignore
         }
     }
 
+    // Linked-axes plotRect alignment & log10/viewport 2D Surface decimation
+    {
+        using namespace guikit;
+        using namespace guikit::plot;
+
+        // 1. Linked X alignment across subplot(2,1,1) (no colorbar) and subplot(2,1,2) (eastoutside colorbar)
+        {
+            FigureDocument doc;
+            auto& ax1 = doc.AddAxes("Waveform");
+            ax1.posLeft = 0.13; ax1.posBottom = 0.56; ax1.posWidth = 0.775; ax1.posHeight = 0.36;
+            ax1.posIsOuterSlot = true;
+            ax1.linkGroupId = 0; ax1.linkX = true; ax1.linkY = false;
+            ax1.hasExplicitXLim = true; ax1.xLo = 0.0; ax1.xHi = 10.0;
+            ax1.hasExplicitYLim = true; ax1.yLo = -1.0; ax1.yHi = 1.0;
+            ax1.yLabel = keel::String::from("Amp");
+
+            auto& ax2 = doc.AddAxes("Spectrogram");
+            ax2.posLeft = 0.13; ax2.posBottom = 0.11; ax2.posWidth = 0.775; ax2.posHeight = 0.36;
+            ax2.posIsOuterSlot = true;
+            ax2.linkGroupId = 0; ax2.linkX = true; ax2.linkY = false;
+            ax2.hasExplicitXLim = true; ax2.xLo = 0.0; ax2.xHi = 10.0;
+            ax2.hasExplicitYLim = true; ax2.yLo = 20.0; ax2.yHi = 20000.0;
+            ax2.yLog = true;
+            ax2.colorbarVisible = true;
+            ax2.colorbarLocation = keel::String::from("eastoutside");
+            ax2.colorbarLabel = keel::String::from("dB");
+            ax2.xLabel = keel::String::from("Time (s)");
+            ax2.yLabel = keel::String::from("Freq (Hz)");
+
+            keel::Arena arena(64u * 1024u);
+            const FigureSceneView scene = doc.BuildView(arena);
+            keel::Array<AxesInteractiveState> ist;
+            Rect superTitleRect{};
+            keel::Array<ResolvedAxesBox> boxes;
+            AxesLayout::ComputeFigureLayout(scene, ist.as_ref(), Rect(0.0f, 0.0f, 1000.0f, 700.0f), nullptr, superTitleRect, boxes, -1);
+            Check(boxes.size() == 2u, "Linked X alignment resolves both stacked subplots");
+            if (boxes.size() == 2u) {
+                Check(boxes[1u].hasColorbar, "Bottom spectrogram keeps eastoutside colorbar");
+                Check(keel::abs(boxes[0u].plotRect.x - boxes[1u].plotRect.x) <= 1.0f &&
+                      keel::abs(boxes[0u].plotRect.w - boxes[1u].plotRect.w) <= 1.0f,
+                      "Linked X stacked subplots share pixel-identical plotRect.x and plotRect.w with eastoutside colorbar");
+            }
+        }
+
+        // 2. Linked Y alignment across subplot(1,2,1) (no colorbar) and subplot(1,2,2) (southoutside colorbar)
+        {
+            FigureDocument doc;
+            auto& ax1 = doc.AddAxes();
+            ax1.posLeft = 0.08; ax1.posBottom = 0.15; ax1.posWidth = 0.38; ax1.posHeight = 0.72;
+            ax1.posIsOuterSlot = true;
+            ax1.linkGroupId = 1; ax1.linkX = false; ax1.linkY = true;
+            ax1.hasExplicitXLim = true; ax1.xLo = 0.0; ax1.xHi = 5.0;
+            ax1.hasExplicitYLim = true; ax1.yLo = 0.0; ax1.yHi = 10.0;
+
+            auto& ax2 = doc.AddAxes();
+            ax2.posLeft = 0.54; ax2.posBottom = 0.15; ax2.posWidth = 0.38; ax2.posHeight = 0.72;
+            ax2.posIsOuterSlot = true;
+            ax2.linkGroupId = 1; ax2.linkX = false; ax2.linkY = true;
+            ax2.hasExplicitXLim = true; ax2.xLo = 0.0; ax2.xHi = 5.0;
+            ax2.hasExplicitYLim = true; ax2.yLo = 0.0; ax2.yHi = 10.0;
+            ax2.colorbarVisible = true;
+            ax2.colorbarLocation = keel::String::from("southoutside");
+            ax2.colorbarLabel = keel::String::from("Level");
+
+            keel::Arena arena(64u * 1024u);
+            const FigureSceneView scene = doc.BuildView(arena);
+            keel::Array<AxesInteractiveState> ist;
+            Rect superTitleRect{};
+            keel::Array<ResolvedAxesBox> boxes;
+            AxesLayout::ComputeFigureLayout(scene, ist.as_ref(), Rect(0.0f, 0.0f, 1000.0f, 600.0f), nullptr, superTitleRect, boxes, -1);
+            Check(boxes.size() == 2u, "Linked Y alignment resolves both side-by-side subplots");
+            if (boxes.size() == 2u) {
+                Check(boxes[1u].hasColorbar && boxes[1u].colorbarHorizontal, "Right subplot keeps southoutside colorbar");
+                Check(keel::abs(boxes[0u].plotRect.y - boxes[1u].plotRect.y) <= 1.0f &&
+                      keel::abs(boxes[0u].plotRect.h - boxes[1u].plotRect.h) <= 1.0f,
+                      "Linked Y side-by-side subplots share pixel-identical plotRect.y and plotRect.h with southoutside colorbar");
+            }
+        }
+
+        // 3. Decimate2DSurface: log10 frequency preservation + cMean peak pooling + zoomed native subgrid
+        {
+            const keel::usize nFreq = 2049u;
+            const keel::usize nTime = 600u;
+            const keel::f64 df = 48000.0 / 4096.0;
+            keel::Array<keel::f64> tVec, fVec, zMat, cMat;
+            tVec.resize(nTime);
+            fVec.resize(nFreq);
+            zMat.resize(nFreq * nTime, 0.0);
+            cMat.resize(nFreq * nTime, -90.0);
+            for (keel::usize c = 0u; c < nTime; ++c) {
+                tVec[c] = keel::as<keel::f64>(c) * 10.0 / keel::as<keel::f64>(nTime - 1u);
+            }
+            for (keel::usize r = 0u; r < nFreq; ++r) {
+                fVec[r] = 20.0 + keel::as<keel::f64>(r) * df;
+            }
+            // Scatter -100 dB noise dips so linear midpoint (-53 dB) differs strongly from cMean (~-90 dB).
+            for (keel::usize r = 1000u; r < 1400u; ++r) {
+                for (keel::usize c = 250u; c < 350u; ++c) {
+                    if (((r + c) & 1u) == 0u) cMat[r * nTime + c] = -100.0;
+                }
+            }
+            // Inject single-bin -6 dB harmonic peak inside the noisy high-frequency region.
+            const keel::usize peakR = 1200u;
+            const keel::usize peakC = 300u;
+            cMat[peakR * nTime + peakC] = -6.0;
+
+            SeriesSceneView src{};
+            src.kind = ChartKind::Surface;
+            src.visible = true;
+            src.gridRows = keel::as<keel::u32>(nFreq);
+            src.gridCols = keel::as<keel::u32>(nTime);
+            src.x = tVec.as_ref();
+            src.y = fVec.as_ref();
+            src.z = zMat.as_ref();
+            src.cdata = cMat.as_ref();
+            src.cdataCols = 1u;
+            src.faceMode = ColorMode::Flat;
+            src.cMin = 0.0;
+            src.cMax = 0.0;
+
+            keel::Arena arena(4u * 1024u * 1024u);
+            SeriesSceneView dst{};
+            const bool didDec = Decimator::Decimate2DSurface(src, 131072u, arena, dst, false, true, false);
+            Check(didDec && dst.isPreDecimated, "Decimate2DSurface decimates 2049x600 spectrogram grid");
+            Check(keel::abs(dst.cMin - (-100.0)) < 1e-6 && keel::abs(dst.cMax - (-6.0)) < 1e-6,
+                  "Decimate2DSurface preserves exact global cMin/cMax");
+
+            // Check 1:1 preservation of low-frequency bins (first 15 rows: ~20..184 Hz)
+            bool bassExact = (dst.y.size() >= 15u);
+            for (keel::usize r = 0u; r < 15u && bassExact; ++r) {
+                if (keel::abs(dst.y[r] - fVec[r]) > 1e-9) bassExact = false;
+            }
+            Check(bassExact, "Log-Y Decimate2DSurface preserves low-frequency bass bins 1:1");
+
+            // Check -6 dB peak survived cMean-based pooling despite -100 dB dips
+            bool foundPeak = false;
+            for (keel::usize k = 0u; k < dst.cdata.size(); ++k) {
+                if (dst.cdata[k] > -7.0) { foundPeak = true; break; }
+            }
+            Check(foundPeak, "cMean cell pooling preserves -6 dB peak on -90 dB floor with -100 dB dips");
+
+            // Check zoomed-in viewport slicing returns exact native resolution subgrid
+            SeriesSceneView zoomDst{};
+            const bool didZoom = Decimator::Decimate2DSurface(
+                src, 131072u, arena, zoomDst, false, true, true, 4.5, 5.5, 13000.0, 15000.0);
+            Check(didZoom, "Viewport-sliced Decimate2DSurface activates on zoomed window");
+            Check(zoomDst.gridRows < nFreq && zoomDst.gridCols < nTime,
+                  "Viewport-sliced Decimate2DSurface narrows source grid dimensions");
+            Check(keel::abs(zoomDst.cMin - (-100.0)) < 1e-6 && keel::abs(zoomDst.cMax - (-6.0)) < 1e-6,
+                  "Viewport-sliced Decimate2DSurface retains global color limits");
+            bool zoomNativeStepY = (zoomDst.gridRows >= 4u);
+            for (keel::usize r = 1u; r < zoomDst.y.size() && zoomNativeStepY; ++r) {
+                if (keel::abs((zoomDst.y[r] - zoomDst.y[r - 1u]) - df) > 1e-6) zoomNativeStepY = false;
+            }
+            Check(zoomNativeStepY, "Zoomed spectrogram viewport reveals native 1:1 frequency bins");
+
+            // 4. Descending frequency vector (flipud(F)) preserves bass bins 1:1 and -6 dB peak identically
+            keel::Array<keel::f64> fDesc, cDesc;
+            fDesc.resize(nFreq);
+            cDesc.resize(nFreq * nTime);
+            for (keel::usize r = 0u; r < nFreq; ++r) {
+                const keel::usize sr = nFreq - 1u - r;
+                fDesc[r] = fVec[sr];
+                for (keel::usize c = 0u; c < nTime; ++c) {
+                    cDesc[r * nTime + c] = cMat[sr * nTime + c];
+                }
+            }
+            SeriesSceneView descSrc = src;
+            descSrc.y = fDesc.as_ref();
+            descSrc.cdata = cDesc.as_ref();
+            SeriesSceneView descDst{};
+            const bool didDesc = Decimator::Decimate2DSurface(descSrc, 131072u, arena, descDst, false, true, false);
+            Check(didDesc, "Descending-frequency Decimate2DSurface decimates grid");
+            bool descBassExact = (descDst.y.size() >= 15u);
+            for (keel::usize r = 0u; r < 15u && descBassExact; ++r) {
+                const keel::f64 got = descDst.y[descDst.y.size() - 1u - r];
+                if (keel::abs(got - fVec[r]) > 1e-9) descBassExact = false;
+            }
+            Check(descBassExact, "Descending log-Y Decimate2DSurface preserves bass bins 1:1");
+            bool descFoundPeak = false;
+            for (keel::usize k = 0u; k < descDst.cdata.size(); ++k) {
+                if (descDst.cdata[k] > -7.0) { descFoundPeak = true; break; }
+            }
+            Check(descFoundPeak, "Descending log-Y Decimate2DSurface preserves -6 dB peak");
+        }
+
+        // 5. SceneFinalizer::FinalizeFigure unifies autoXLo/autoXHi across linked X subplots
+        {
+            FigureDocument doc;
+            auto& ax1 = doc.AddAxes("Top");
+            ax1.linkGroupId = 0; ax1.linkX = true;
+            ax1.tightLimits = true;
+            ax1.AddLine("wave", {0.0, 14.0}, {-1.0, 1.0});
+
+            auto& ax2 = doc.AddAxes("Bottom");
+            ax2.linkGroupId = 0; ax2.linkX = true;
+            ax2.tightLimits = true;
+            ax2.AddLine("spec", {0.02, 13.97}, {20.0, 20000.0});
+
+            keel::Arena viewArena(128u * 1024u);
+            keel::Arena finArena(128u * 1024u);
+            const FigureSceneView rawScene = doc.BuildView(viewArena);
+            const FigureSceneView finScene = SceneFinalizer::FinalizeFigure(rawScene, finArena, 800u, false, {});
+            Check(finScene.axes.size() == 2u &&
+                  keel::abs(finScene.axes[0u].autoXLo - 0.0) <= 1e-9 &&
+                  keel::abs(finScene.axes[0u].autoXHi - 14.0) <= 1e-9 &&
+                  keel::abs(finScene.axes[1u].autoXLo - 0.0) <= 1e-9 &&
+                  keel::abs(finScene.axes[1u].autoXHi - 14.0) <= 1e-9,
+                  "SceneFinalizer unifies autoXLo/autoXHi across linked X subplots");
+        }
+
+        // 6. HitTester on log-Y 2D Surface returns colormap-sampled swatch color for hitC
+        {
+            const keel::f64 xs[2] = {0.0, 10.0};
+            const keel::f64 ys[2] = {20.0, 20000.0};
+            const keel::f64 zs[4] = {0.0, 0.0, 0.0, 0.0};
+            const keel::f64 cs[4] = {-100.0, -100.0, 0.0, 0.0};
+            FigureDocument doc;
+            auto& ax = doc.AddAxes("LogPcolor");
+            ax.hasExplicitXLim = true; ax.xLo = 0.0; ax.xHi = 10.0;
+            ax.hasExplicitYLim = true; ax.yLo = 20.0; ax.yHi = 20000.0;
+            ax.hasExplicitCLim = true; ax.cLo = -100.0; ax.cHi = 0.0;
+            ax.yLog = true;
+            ax.colormapName = keel::String::from("parula");
+            auto& sf = ax.AddSurface(xs, ys, zs, 2u, 2u);
+            ax.is3D = false;
+            ax.has3DContent = false;
+            sf.is3D = false;
+            sf.cdata.clear();
+            for (keel::usize k = 0u; k < 4u; ++k) sf.cdata.push_back(cs[k]);
+            sf.cdataCols = 1u;
+            sf.faceMode = ColorMode::Interp;
+            sf.color = Color(255u, 0u, 255u, 255u); // sentinel non-colormap color
+
+            keel::Arena viewArena(64u * 1024u);
+            keel::Arena finArena(64u * 1024u);
+            const FigureSceneView scene = SceneFinalizer::FinalizeFigure(doc.BuildView(viewArena), finArena, 800u, false, {});
+            AxesInteractiveState st;
+            st.axesNodeId = scene.axes[0u].nodeId;
+            st.SyncFromSceneIfIdle(scene.axes[0u]);
+            const Rect pr(0.0f, 0.0f, 400.0f, 300.0f);
+            const HitTestResult hr = HitTester::FindNearestPoint(scene.axes[0u], st, pr, pr.Center(), 16.0f);
+            Check(hr.found && hr.hasC, "HitTester hits log-Y 2D Surface at plot center");
+            if (hr.found && hr.hasC) {
+                Check(keel::abs(hr.exactC - (-50.0)) < 1.5, "HitTester interpolates CData accurately in log10 Y space");
+                const Color expected = SampleColormapLut(scene.axes[0u].colormapLut, hr.exactC, -100.0, 0.0, 255u);
+                Check(hr.seriesColor.r == expected.r && hr.seriesColor.g == expected.g && hr.seriesColor.b == expected.b,
+                      "HitTester colors Data Tip swatch using colormapLut instead of default series color");
+            }
+        }
+    }
+
+    // Quantized 1D prefetch window & retained 1D signal GPU layer cache + CPU fallback
+    {
+        using namespace guikit;
+        using namespace guikit::plot;
+
+        // 1. ComputeQuantized1DTile & Decimate1DMinMax(..., quantizeViewport=true)
+        {
+            const keel::usize n = 100000u;
+            keel::Array<keel::f64> x, y;
+            x.resize(n, 0.0);
+            y.resize(n, 0.0);
+            for (keel::usize i = 0u; i < n; ++i) {
+                x[i] = keel::as<keel::f64>(i) * 0.0001; // [0, 10)
+                y[i] = keel::sin(x[i] * 50.0);
+            }
+            const QuantizedAxisTileKey tA = Decimator::ComputeQuantized1DTile(0.0, 10.0, 3.10, 4.10, false);
+            const QuantizedAxisTileKey tB = Decimator::ComputeQuantized1DTile(0.0, 10.0, 3.35, 4.35, false);
+            Check(tA.active && tB.active, "Quantized 1D tile activates when zoomed in");
+            Check(tA.winLo <= 2.60 && tA.winHi >= 4.60, "Quantized 1D tile provides +/-50% prefetch margin");
+            Check(tA.scaleExp == tB.scaleExp && tA.qLoIdx == tB.qLoIdx && tA.qHiIdx == tB.qHiIdx,
+                  "Quantized 1D tile key stays invariant across small intra-tile pans");
+
+            keel::Arena arena(512u * 1024u);
+            keel::ArrayRef<keel::f64> qx{}, qy{}, ex{}, ey{};
+            const bool didQ = Decimator::Decimate1DMinMax(x.as_ref(), y.as_ref(), 3.0, 4.0, 1600u, arena, qx, qy, false, true);
+            const bool didE = Decimator::Decimate1DMinMax(x.as_ref(), y.as_ref(), 3.0, 4.0, 1600u, arena, ex, ey, false, false);
+            Check(didQ && qx.size() >= 2u && qx.front() < 2.6 && qx.back() > 4.4,
+                  "Decimate1DMinMax with quantizeViewport=true prefetches outside [xLo, xHi]");
+            Check(didE && ex.size() >= 2u && ex.front() >= 2.999 && ex.back() <= 4.001,
+                  "Decimate1DMinMax with quantizeViewport=false keeps tight [xLo, xHi] clip");
+        }
+
+        // 2. Cartesian2DRenderer::DrawSignalSeries retained layer caching, 1-ULP pan hysteresis,
+        //    >4096px deep-zoom sub-windowing, and CPU/non-retained fallback
+        {
+            struct SignalSpyCanvas final : guikit::NullCanvas, guikit::IRetainedLayerCanvas {
+                struct Rec { keel::u64 key = 0u; keel::u64 hash = 0u; Vec2 size{}; };
+                bool allowRetained = true;
+                keel::u32 bakeCount = 0u;
+                keel::u32 drawCachedCount = 0u;
+                keel::u32 pathCount = 0u;
+                Vec2 lastBakeSize{};
+                keel::Array<Rec> layers{};
+
+                guikit::IRetainedLayerCanvas* QueryRetainedLayerCanvas() noexcept override {
+                    return allowRetained ? this : nullptr;
+                }
+                const guikit::IRetainedLayerCanvas* QueryRetainedLayerCanvas() const noexcept override {
+                    return allowRetained ? this : nullptr;
+                }
+                void DrawPath(const guikit::VectorPath&, const guikit::PathPaint&) override { ++pathCount; }
+                bool IsCachedLayerValid(keel::u64 k, keel::u64 h, Vec2 sz, keel::f32) const noexcept override {
+                    for (const auto& r : layers) {
+                        if (r.key == k && r.hash == h &&
+                            keel::abs(r.size.x - sz.x) < 0.5f &&
+                            keel::abs(r.size.y - sz.y) < 0.5f) {
+                            return true;
+                        }
+                    }
+                    return false;
+                }
+                bool DrawCachedLayer(keel::u64 k, keel::u64 h, Rect dest) override {
+                    if (!IsCachedLayerValid(k, h, Vec2{dest.w, dest.h}, 1.0f)) return false;
+                    ++drawCachedCount;
+                    return true;
+                }
+                bool BakeCachedLayer(keel::u64 k, keel::u64 h, Vec2 sz, const guikit::DrawList& dl) override {
+                    ++bakeCount;
+                    lastBakeSize = sz;
+                    dl.Replay(*this);
+                    for (auto& r : layers) {
+                        if (r.key == k) { r.hash = h; r.size = sz; return true; }
+                    }
+                    layers.push_back(Rec{k, h, sz});
+                    return true;
+                }
+                void InvalidateCachedLayer(keel::u64 k) noexcept override {
+                    for (keel::usize i = 0u; i < layers.size(); ++i) {
+                        if (layers[i].key == k) { layers[i] = layers.back(); layers.pop_back(); return; }
+                    }
+                }
+            };
+
+            const keel::usize n = 2000u;
+            keel::Array<keel::f64> xs, ys;
+            xs.resize(n, 0.0);
+            ys.resize(n, 0.0);
+            for (keel::usize i = 0u; i < n; ++i) {
+                xs[i] = keel::as<keel::f64>(i) * 0.005; // [0, 10)
+                ys[i] = keel::sin(xs[i] * 6.0);
+            }
+            SeriesSceneView s{};
+            s.nodeId = 77;
+            s.kind = ChartKind::Line;
+            s.visible = true;
+            s.x = xs.as_ref();
+            s.y = ys.as_ref();
+            AxesSceneView ax{};
+            ax.nodeId = 7;
+            ax.series = keel::ArrayRef<SeriesSceneView>(&s, 1u);
+            ResolvedAxesBox box{};
+            box.plotRect = Rect(0.0f, 0.0f, 600.0f, 240.0f);
+            AxesInteractiveState st{};
+            st.axesNodeId = ax.nodeId;
+            st.xLo = 2.0; st.xHi = 6.0;
+            st.yLo = -1.2; st.yHi = 1.2;
+
+            PlotSurfaceCache cache{};
+            SignalSpyCanvas gpuSpy;
+            Cartesian2DRenderer::DrawSignalSeries(gpuSpy, ax, st, box, Color(255u, 255u, 255u, 255u), &cache, 1u);
+            // Pan with 1-ULP span jitter
+            st.xLo = 2.3; st.xHi = 6.3 + 1e-13;
+            Cartesian2DRenderer::DrawSignalSeries(gpuSpy, ax, st, box, Color(255u, 255u, 255u, 255u), &cache, 1u);
+            st.xLo = 2.7; st.xHi = 6.7 - 1e-13;
+            Cartesian2DRenderer::DrawSignalSeries(gpuSpy, ax, st, box, Color(255u, 255u, 255u, 255u), &cache, 1u);
+            Check(gpuSpy.bakeCount == 1u && gpuSpy.drawCachedCount == 3u,
+                  "Cartesian2DRenderer bakes dense 1D signal once and reuses GPU layer across pans with ULP jitter");
+
+            // Deep zoom where full data width exceeds 4092 px -> sub-windowed retained layer still bakes cleanly
+            SignalSpyCanvas deepSpy;
+            PlotSurfaceCache deepCache{};
+            st.xLo = 4.0; st.xHi = 4.2; // 10 / 0.2 * 600 = 30,000 px full span
+            Cartesian2DRenderer::DrawSignalSeries(deepSpy, ax, st, box, Color(255u, 255u, 255u, 255u), &deepCache, 2u);
+            st.xLo = 4.02; st.xHi = 4.22;
+            Cartesian2DRenderer::DrawSignalSeries(deepSpy, ax, st, box, Color(255u, 255u, 255u, 255u), &deepCache, 2u);
+            Check(deepSpy.bakeCount == 1u && deepSpy.drawCachedCount == 2u &&
+                  deepSpy.lastBakeSize.x <= 4096.0f && deepSpy.lastBakeSize.y <= 4096.0f,
+                  "Cartesian2DRenderer sub-windows deeply zoomed 1D signal inside 4096px GPU layer cap");
+
+            // Non-retained CPU fallback draws directly via DrawPath
+            SignalSpyCanvas cpuSpy;
+            cpuSpy.allowRetained = false;
+            st.xLo = 2.0; st.xHi = 6.0;
+            Cartesian2DRenderer::DrawSignalSeries(cpuSpy, ax, st, box, Color(255u, 255u, 255u, 255u), &cache, 3u);
+            Check(cpuSpy.bakeCount == 0u && cpuSpy.drawCachedCount == 0u && cpuSpy.pathCount >= 1u,
+                  "Cartesian2DRenderer falls back cleanly to direct CPU vector drawing without retained GPU layer");
+        }
+    }
+
     Check(keel::validate_heap(), "Keel heap validation passes with zero canary or quarantine corruption");
     Check(keel::memory_stats().violation_count == 0u, "Zero Keel memory diagnostics violations recorded during test_plot");
 

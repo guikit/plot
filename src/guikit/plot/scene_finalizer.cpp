@@ -829,7 +829,7 @@ AxesSceneView SceneFinalizer::FinalizeAxes(
                     : ax.xHi;
                 keel::ArrayRef<keel::f64> dx{};
                 keel::ArrayRef<keel::f64> dy{};
-                if (Decimator::Decimate1DMinMax(s.x, s.y, decXLo, decXHi, max1D, arena, dx, dy, ax.xLog)) {
+                if (Decimator::Decimate1DMinMax(s.x, s.y, decXLo, decXHi, max1D, arena, dx, dy, ax.xLog, true)) {
                     s.x = dx;
                     s.y = dy;
                     s.isPreDecimated = true;
@@ -878,9 +878,20 @@ AxesSceneView SceneFinalizer::FinalizeAxes(
                     s = dec;
                 }
             } else if (s.kind == ChartKind::Surface || s.kind == ChartKind::Contour) {
-                const keel::u32 maxGridCells = (!s.is3D && !ax.is3D && s.kind == ChartKind::Surface) ? 131072u : 14400u;
+                const bool clip2DSurf = (!s.is3D && !ax.is3D && !ax.polar && s.kind == ChartKind::Surface);
+                const keel::u32 maxGridCells = clip2DSurf ? 131072u : 14400u;
+                const bool hasLocal = (interactiveState != nullptr && interactiveState->hasLocalLimits);
+                const keel::f64 decXLo = hasLocal ? interactiveState->xLo : ax.xLo;
+                const keel::f64 decXHi = hasLocal ? interactiveState->xHi : ax.xHi;
+                const bool yLogEff = s.rightYAxis ? ax.y2Log : ax.yLog;
+                const keel::f64 decYLo = s.rightYAxis
+                    ? (hasLocal ? interactiveState->y2Lo : ax.y2Lo)
+                    : (hasLocal ? interactiveState->yLo : ax.yLo);
+                const keel::f64 decYHi = s.rightYAxis
+                    ? (hasLocal ? interactiveState->y2Hi : ax.y2Hi)
+                    : (hasLocal ? interactiveState->yHi : ax.yHi);
                 SeriesSceneView dec{};
-                if (Decimator::Decimate2DSurface(s, maxGridCells, arena, dec)) {
+                if (Decimator::Decimate2DSurface(s, maxGridCells, arena, dec, ax.xLog, yLogEff, clip2DSurf, decXLo, decXHi, decYLo, decYHi)) {
                     s = dec;
                 }
             }
@@ -1129,6 +1140,53 @@ FigureSceneView SceneFinalizer::FinalizeFigure(
                             }
                             finalized[i].legendEntries = keel::ArrayRef<LegendEntryView>(legMut.data(), nl);
                         }
+                    }
+                }
+            }
+        }
+        for (keel::usize i = 0u; i < nAxes; ++i) {
+            if (finalized[i].polar || finalized[i].linkGroupId < 0) continue;
+            if (finalized[i].linkX) {
+                bool valid = false;
+                keel::f64 uLo = 0.0;
+                keel::f64 uHi = 0.0;
+                for (keel::usize j = 0u; j < nAxes; ++j) {
+                    if (finalized[j].polar || finalized[j].linkGroupId != finalized[i].linkGroupId || !finalized[j].linkX) continue;
+                    const keel::f64 aLo = finalized[j].autoXLo;
+                    const keel::f64 aHi = finalized[j].autoXHi;
+                    if (!keel::is_finite(aLo) || !keel::is_finite(aHi) || !(aHi > aLo)) continue;
+                    if (finalized[i].xLog && !(aLo > 0.0)) continue;
+                    if (!valid) { uLo = aLo; uHi = aHi; valid = true; }
+                    else { uLo = keel::min(uLo, aLo); uHi = keel::max(uHi, aHi); }
+                }
+                if (valid && uHi > uLo) {
+                    finalized[i].autoXLo = uLo;
+                    finalized[i].autoXHi = uHi;
+                    if (!raw.axes[i].hasExplicitXLim) {
+                        finalized[i].xLo = uLo;
+                        finalized[i].xHi = uHi;
+                    }
+                }
+            }
+            if (finalized[i].linkY) {
+                bool valid = false;
+                keel::f64 uLo = 0.0;
+                keel::f64 uHi = 0.0;
+                for (keel::usize j = 0u; j < nAxes; ++j) {
+                    if (finalized[j].polar || finalized[j].linkGroupId != finalized[i].linkGroupId || !finalized[j].linkY) continue;
+                    const keel::f64 aLo = finalized[j].autoYLo;
+                    const keel::f64 aHi = finalized[j].autoYHi;
+                    if (!keel::is_finite(aLo) || !keel::is_finite(aHi) || !(aHi > aLo)) continue;
+                    if (finalized[i].yLog && !(aLo > 0.0)) continue;
+                    if (!valid) { uLo = aLo; uHi = aHi; valid = true; }
+                    else { uLo = keel::min(uLo, aLo); uHi = keel::max(uHi, aHi); }
+                }
+                if (valid && uHi > uLo) {
+                    finalized[i].autoYLo = uLo;
+                    finalized[i].autoYHi = uHi;
+                    if (!raw.axes[i].hasExplicitYLim) {
+                        finalized[i].yLo = uLo;
+                        finalized[i].yHi = uHi;
                     }
                 }
             }

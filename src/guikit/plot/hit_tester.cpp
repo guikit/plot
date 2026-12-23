@@ -242,8 +242,12 @@ HitTestResult HitTester::FindNearestPoint(
                         imageFallback.exactC = sd.cMin + (keel::as<keel::f64>(sd.imagePixels[pOff]) / 254.0) * (sd.cMax - sd.cMin);
                     }
                 }
+                const keel::f64 imgCLo = ax.cLo;
+                const keel::f64 imgCHi = (ax.cHi > ax.cLo) ? ax.cHi : ((sd.cMax > sd.cMin) ? sd.cMax : (imgCLo + 1.0));
                 imageFallback.rightYAxis = rightY;
-                imageFallback.seriesColor = sd.color;
+                imageFallback.seriesColor = (imageFallback.hasC && !ax.colormapLut.empty())
+                    ? SampleColormapLut(ax.colormapLut, imageFallback.exactC, imgCLo, imgCHi, 255u)
+                    : sd.color;
                 imageFallback.seriesLabel = keel::String::from(sd.label.empty() ? keel::StringRef("Image") : sd.label);
             }
             continue;
@@ -253,8 +257,18 @@ HitTestResult HitTester::FindNearestPoint(
             const keel::usize rows = keel::as<keel::usize>(sd.gridRows);
             const keel::usize cols = keel::as<keel::usize>(sd.gridCols);
             if (rows >= 2u && cols >= 2u && sd.z.size() >= rows * cols) {
+                auto mapNormAxisHit = [](keel::f64 val, keel::f64 lo, keel::f64 hi, bool isLog) noexcept -> keel::f64 {
+                    if (isLog) {
+                        if (!(val > 0.0) || !(lo > 0.0) || !(hi > lo)) return keel::kNaN;
+                        return (keel::log10(val) - keel::log10(lo)) / (keel::log10(hi) - keel::log10(lo));
+                    }
+                    return (hi > lo) ? ((val - lo) / (hi - lo)) : 0.0;
+                };
                 const keel::f64 qx = TickEngine::ScreenToDataX(cursorPx.x, state.xLo, state.xHi, ax.xLog, ax.xReverse, plotRect);
                 const keel::f64 qy = TickEngine::ScreenToDataY(cursorPx.y, yLo, yHi, yLog, yRev, plotRect);
+                const keel::f64 qnx = mapNormAxisHit(qx, state.xLo, state.xHi, ax.xLog);
+                const keel::f64 qny = mapNormAxisHit(qy, yLo, yHi, yLog);
+                if (!keel::is_finite(qnx) || !keel::is_finite(qny)) continue;
                 auto surfX = [&](keel::usize r, keel::usize c) noexcept -> keel::f64 {
                     if (rows >= 2u && sd.x.size() >= rows * cols) return sd.x[r * cols + c];
                     if (c < sd.x.size()) return sd.x[c];
@@ -298,12 +312,26 @@ HitTestResult HitTester::FindNearestPoint(
                         !keel::is_finite(x10) || !keel::is_finite(y10) || !keel::is_finite(z10)) {
                         return false;
                     }
-                    const keel::f64 minX = keel::min(keel::min(x00, x01), keel::min(x11, x10));
-                    const keel::f64 maxX = keel::max(keel::max(x00, x01), keel::max(x11, x10));
-                    if (qx < minX || qx > maxX) return false;
-                    const keel::f64 minY = keel::min(keel::min(y00, y01), keel::min(y11, y10));
-                    const keel::f64 maxY = keel::max(keel::max(y00, y01), keel::max(y11, y10));
-                    if (qy < minY || qy > maxY) return false;
+                    const keel::f64 nx00 = mapNormAxisHit(x00, state.xLo, state.xHi, ax.xLog);
+                    const keel::f64 ny00 = mapNormAxisHit(y00, yLo, yHi, yLog);
+                    const keel::f64 nx01 = mapNormAxisHit(x01, state.xLo, state.xHi, ax.xLog);
+                    const keel::f64 ny01 = mapNormAxisHit(y01, yLo, yHi, yLog);
+                    const keel::f64 nx11 = mapNormAxisHit(x11, state.xLo, state.xHi, ax.xLog);
+                    const keel::f64 ny11 = mapNormAxisHit(y11, yLo, yHi, yLog);
+                    const keel::f64 nx10 = mapNormAxisHit(x10, state.xLo, state.xHi, ax.xLog);
+                    const keel::f64 ny10 = mapNormAxisHit(y10, yLo, yHi, yLog);
+                    if (!keel::is_finite(nx00) || !keel::is_finite(ny00) ||
+                        !keel::is_finite(nx01) || !keel::is_finite(ny01) ||
+                        !keel::is_finite(nx11) || !keel::is_finite(ny11) ||
+                        !keel::is_finite(nx10) || !keel::is_finite(ny10)) {
+                        return false;
+                    }
+                    const keel::f64 minNX = keel::min(keel::min(nx00, nx01), keel::min(nx11, nx10));
+                    const keel::f64 maxNX = keel::max(keel::max(nx00, nx01), keel::max(nx11, nx10));
+                    if (qnx < minNX || qnx > maxNX) return false;
+                    const keel::f64 minNY = keel::min(keel::min(ny00, ny01), keel::min(ny11, ny10));
+                    const keel::f64 maxNY = keel::max(keel::max(ny00, ny01), keel::max(ny11, ny10));
+                    if (qny < minNY || qny > maxNY) return false;
 
                     const keel::f64 c00 = surfC(r, c);
                     const keel::f64 c01 = surfC(r, c + 1u);
@@ -321,10 +349,10 @@ HitTestResult HitTester::FindNearestPoint(
                     keel::f64 w0 = 0.0, w1 = 0.0, w2 = 0.0;
                     keel::f64 hitC = c00;
                     bool inCell = false;
-                    if (pointInTri(qx, qy, x00, y00, x01, y01, x11, y11, w0, w1, w2)) {
+                    if (pointInTri(qnx, qny, nx00, ny00, nx01, ny01, nx11, ny11, w0, w1, w2)) {
                         inCell = true;
                         if (isInterp) hitC = w0 * c00 + w1 * c01 + w2 * c11;
-                    } else if (pointInTri(qx, qy, x00, y00, x11, y11, x10, y10, w0, w1, w2)) {
+                    } else if (pointInTri(qnx, qny, nx00, ny00, nx11, ny11, nx10, ny10, w0, w1, w2)) {
                         inCell = true;
                         if (isInterp) hitC = w0 * c00 + w1 * c11 + w2 * c10;
                     }
@@ -332,12 +360,12 @@ HitTestResult HitTester::FindNearestPoint(
 
                     const keel::usize cornerR[4] = {r, r, r + 1u, r + 1u};
                     const keel::usize cornerC[4] = {c, c + 1u, c + 1u, c};
-                    const keel::f64 cornerX[4] = {x00, x01, x11, x10};
-                    const keel::f64 cornerY[4] = {y00, y01, y11, y10};
+                    const keel::f64 cornerNX[4] = {nx00, nx01, nx11, nx10};
+                    const keel::f64 cornerNY[4] = {ny00, ny01, ny11, ny10};
                     keel::usize nearI = 0u;
-                    keel::f64 nearD2 = (qx - cornerX[0]) * (qx - cornerX[0]) + (qy - cornerY[0]) * (qy - cornerY[0]);
+                    keel::f64 nearD2 = (qnx - cornerNX[0]) * (qnx - cornerNX[0]) + (qny - cornerNY[0]) * (qny - cornerNY[0]);
                     for (keel::usize k = 1u; k < 4u; ++k) {
-                        const keel::f64 d2 = (qx - cornerX[k]) * (qx - cornerX[k]) + (qy - cornerY[k]) * (qy - cornerY[k]);
+                        const keel::f64 d2 = (qnx - cornerNX[k]) * (qnx - cornerNX[k]) + (qny - cornerNY[k]) * (qny - cornerNY[k]);
                         if (d2 < nearD2) {
                             nearD2 = d2;
                             nearI = k;
@@ -351,10 +379,18 @@ HitTestResult HitTester::FindNearestPoint(
                     imageFallback.exactX = qx;
                     imageFallback.exactY = qy;
                     imageFallback.hasZ = false;
-                    imageFallback.hasC = keel::is_finite(hitC);
-                    imageFallback.exactC = hitC;
+                    imageFallback.hasC = (sd.faceMode != ColorMode::Fixed) && keel::is_finite(hitC);
+                    imageFallback.exactC = imageFallback.hasC ? hitC : 0.0;
                     imageFallback.rightYAxis = rightY;
-                    imageFallback.seriesColor = sd.color;
+                    if (sd.faceMode == ColorMode::Fixed) {
+                        imageFallback.seriesColor = sd.faceColor;
+                    } else if (imageFallback.hasC && !ax.colormapLut.empty()) {
+                        const keel::f64 surfCLo = ax.cLo;
+                        const keel::f64 surfCHi = (ax.cHi > ax.cLo) ? ax.cHi : ((sd.cMax > sd.cMin) ? sd.cMax : (surfCLo + 1.0));
+                        imageFallback.seriesColor = SampleColormapLut(ax.colormapLut, hitC, surfCLo, surfCHi, 255u);
+                    } else {
+                        imageFallback.seriesColor = sd.color;
+                    }
                     imageFallback.seriesLabel = keel::String::from(sd.label.empty() ? keel::StringRef("Surface") : sd.label);
                     return true;
                 };

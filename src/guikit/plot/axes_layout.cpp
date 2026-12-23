@@ -886,6 +886,13 @@ void ComputeCardRect(
     box.cardRect = Rect(cardL, cardT, keel::max(4.0f, cardR - cardL), keel::max(4.0f, cardB - cardT));
 }
 
+[[nodiscard]] bool HasManualAspectConstraint(const AxesSceneView& ax) noexcept {
+    if (ax.polar || ax.is3D) return true;
+    if (ax.hasDataAspect && ax.darX > 0.0 && ax.darY > 0.0) return true;
+    if (ax.hasPba && ax.pbaX > 0.0 && ax.pbaY > 0.0) return true;
+    return false;
+}
+
 void ApplyMetricsToBox(ResolvedAxesBox& box, const AxisChromeMetrics& cm, LodFlags flags) noexcept {
     box.tickFontSize = cm.tickFs;
     box.labelFontSize = cm.lblFs;
@@ -997,18 +1004,86 @@ void ComputeGridLayout(
 
             minInnerW = 1.0e9f;
             minInnerH = 1.0e9f;
+            keel::Array<keel::f32> pCarveL, pCarveR, pCarveT, pCarveB;
+            pCarveL.resize(nAxes, 0.0f);
+            pCarveR.resize(nAxes, 0.0f);
+            pCarveT.resize(nAxes, 0.0f);
+            pCarveB.resize(nAxes, 0.0f);
             for (keel::usize i = 0u; i < nAxes; ++i) {
+                const AxesSceneView& ax = fig.axes[i];
+                const AxisChromeMetrics& cm = metrics[i];
+                keel::f32 cL = cm.barCarveL;
+                keel::f32 cR = cm.barCarveR;
+                keel::f32 cT = cm.barCarveT;
+                keel::f32 cB = cm.barCarveB;
+                if (cm.hasOutsideLegend) {
+                    cL += (cm.hasColorbar && !cm.colorbarHorizontal && ax.colorbarLocation == "westoutside")
+                        ? keel::max(0.0f, cm.legCarveL - cm.barCarveL) : cm.legCarveL;
+                    cR += (cm.hasColorbar && !cm.colorbarHorizontal && ax.colorbarLocation != "westoutside")
+                        ? keel::max(0.0f, cm.legCarveR - cm.barCarveR) : cm.legCarveR;
+                    cT += (cm.hasColorbar && cm.colorbarHorizontal && ax.colorbarLocation == "northoutside")
+                        ? keel::max(0.0f, cm.legCarveT - cm.barCarveT) : cm.legCarveT;
+                    cB += (cm.hasColorbar && cm.colorbarHorizontal && ax.colorbarLocation != "northoutside")
+                        ? keel::max(0.0f, cm.legCarveB - cm.barCarveB) : cm.legCarveB;
+                }
+                pCarveL[i] = cL;
+                pCarveR[i] = cR;
+                pCarveT[i] = cT;
+                pCarveB[i] = cB;
+            }
+            for (keel::usize i = 0u; i < nAxes; ++i) {
+                const AxesSceneView& ax = fig.axes[i];
                 const GridAxisCell& cell = grid.cells[i];
                 keel::f32 spanW = keel::as<keel::f32>(cell.c1 - cell.c0 + 1u) * cW;
                 for (keel::usize c = cell.c0; c < cell.c1; ++c) spanW += colGutter[c];
                 keel::f32 spanH = keel::as<keel::f32>(cell.r1 - cell.r0 + 1u) * rH;
                 for (keel::usize r = cell.r0; r < cell.r1; ++r) spanH += rowGutter[r];
-                const keel::f32 innerWi = spanW - metrics[i].barCarveL - metrics[i].barCarveR - metrics[i].legCarveL - metrics[i].legCarveR;
-                const keel::f32 innerHi = spanH - metrics[i].barCarveT - metrics[i].barCarveB - metrics[i].legCarveT - metrics[i].legCarveB;
+                keel::f32 effL = pCarveL[i];
+                keel::f32 effR = pCarveR[i];
+                keel::f32 effT = pCarveT[i];
+                keel::f32 effB = pCarveB[i];
+                if (ax.visible && !HasManualAspectConstraint(ax) && ax.linkGroupId >= 0) {
+                    if (ax.linkX) {
+                        keel::f32 maxL = effL;
+                        keel::f32 maxR = effR;
+                        for (keel::usize j = 0u; j < nAxes; ++j) {
+                            const AxesSceneView& other = fig.axes[j];
+                            if (other.visible && !HasManualAspectConstraint(other) &&
+                                other.linkGroupId == ax.linkGroupId && other.linkX &&
+                                grid.cells[j].c0 == cell.c0 && grid.cells[j].c1 == cell.c1) {
+                                maxL = keel::max(maxL, pCarveL[j]);
+                                maxR = keel::max(maxR, pCarveR[j]);
+                            }
+                        }
+                        if (spanW - maxL - maxR >= 20.0f) {
+                            effL = maxL;
+                            effR = maxR;
+                        }
+                    }
+                    if (ax.linkY) {
+                        keel::f32 maxT = effT;
+                        keel::f32 maxB = effB;
+                        for (keel::usize j = 0u; j < nAxes; ++j) {
+                            const AxesSceneView& other = fig.axes[j];
+                            if (other.visible && !HasManualAspectConstraint(other) &&
+                                other.linkGroupId == ax.linkGroupId && other.linkY &&
+                                grid.cells[j].r0 == cell.r0 && grid.cells[j].r1 == cell.r1) {
+                                maxT = keel::max(maxT, pCarveT[j]);
+                                maxB = keel::max(maxB, pCarveB[j]);
+                            }
+                        }
+                        if (spanH - maxT - maxB >= 20.0f) {
+                            effT = maxT;
+                            effB = maxB;
+                        }
+                    }
+                }
+                const keel::f32 innerWi = spanW - effL - effR;
+                const keel::f32 innerHi = spanH - effT - effB;
                 minInnerW = keel::min(minInnerW, innerWi);
                 minInnerH = keel::min(minInnerH, innerHi);
-                estW[i] = keel::max(24.0f, spanW - metrics[i].barCarveL - metrics[i].barCarveR);
-                estH[i] = keel::max(24.0f, spanH - metrics[i].barCarveT - metrics[i].barCarveB);
+                estW[i] = keel::max(24.0f, innerWi);
+                estH[i] = keel::max(24.0f, innerHi);
             }
         }
 
@@ -1069,15 +1144,27 @@ void ComputeGridLayout(
     }
 
     const LodFlags flags = FlagsForTier(chosenTier);
-    outBoxes.reserve(nAxes);
+    keel::Array<Rect> outerSlots;
+    keel::Array<Rect> cellBounds;
+    keel::Array<keel::f32> carveL, carveR, carveT, carveB;
+    keel::Array<keel::f32> eastSpans, westSpans, northSpans, southSpans;
+    keel::Array<bool> barActive;
+    outerSlots.resize(nAxes);
+    cellBounds.resize(nAxes);
+    carveL.resize(nAxes, 0.0f);
+    carveR.resize(nAxes, 0.0f);
+    carveT.resize(nAxes, 0.0f);
+    carveB.resize(nAxes, 0.0f);
+    eastSpans.resize(nAxes, 0.0f);
+    westSpans.resize(nAxes, 0.0f);
+    northSpans.resize(nAxes, 0.0f);
+    southSpans.resize(nAxes, 0.0f);
+    barActive.resize(nAxes, false);
+
     for (keel::usize i = 0u; i < nAxes; ++i) {
         const AxesSceneView& ax = fig.axes[i];
         const GridAxisCell& cell = grid.cells[i];
-        AxisChromeMetrics cm = chosenMetrics[i];
-
-        ResolvedAxesBox box;
-        box.axesNodeId = ax.nodeId;
-        ApplyMetricsToBox(box, cm, flags);
+        AxisChromeMetrics& cm = chosenMetrics[i];
 
         const Rect outerSlot(
             colX[cell.c0],
@@ -1085,26 +1172,25 @@ void ComputeGridLayout(
             keel::max(16.0f, (colX[cell.c1] + colSlotW) - colX[cell.c0]),
             keel::max(16.0f, (rowY[cell.r1] + rowSlotH) - rowY[cell.r0])
         );
-        box.outerRect = outerSlot;
-        box.cellBoundRect = Rect(
+        outerSlots[i] = outerSlot;
+        cellBounds[i] = Rect(
             splitX[cell.c0],
             splitY[cell.r0],
             keel::max(8.0f, splitX[cell.c1 + 1u] - splitX[cell.c0]),
             keel::max(8.0f, splitY[cell.r1 + 1u] - splitY[cell.r0])
         );
-        box.maxTitleWidth = keel::max(0.0f, box.cellBoundRect.w - 6.0f);
 
-        Rect plotR = outerSlot;
+        keel::f32 cL = 0.0f, cR = 0.0f, cT = 0.0f, cB = 0.0f;
         if (cm.hasColorbar) {
-            const keel::f32 availBarW = plotR.w - cm.barCarveL - cm.barCarveR;
-            const keel::f32 availBarH = plotR.h - cm.barCarveT - cm.barCarveB;
+            const keel::f32 availBarW = outerSlot.w - cm.barCarveL - cm.barCarveR;
+            const keel::f32 availBarH = outerSlot.h - cm.barCarveT - cm.barCarveB;
             if (availBarW >= 16.0f && availBarH >= 16.0f) {
-                plotR.x += cm.barCarveL;
-                plotR.y += cm.barCarveT;
-                plotR.w = availBarW;
-                plotR.h = availBarH;
+                cL += cm.barCarveL;
+                cR += cm.barCarveR;
+                cT += cm.barCarveT;
+                cB += cm.barCarveB;
+                barActive[i] = true;
             } else {
-                box.hasColorbar = false;
                 cm.hasColorbar = false;
             }
         }
@@ -1117,17 +1203,93 @@ void ComputeGridLayout(
                 ? keel::max(0.0f, cm.legCarveT - cm.barCarveT) : cm.legCarveT;
             const keel::f32 legCarveOnlyB = (cm.hasColorbar && cm.colorbarHorizontal && ax.colorbarLocation != "northoutside")
                 ? keel::max(0.0f, cm.legCarveB - cm.barCarveB) : cm.legCarveB;
-            const keel::f32 availLegW = plotR.w - legCarveOnlyL - legCarveOnlyR;
-            const keel::f32 availLegH = plotR.h - legCarveOnlyT - legCarveOnlyB;
+            const keel::f32 availLegW = (outerSlot.w - cL - cR) - legCarveOnlyL - legCarveOnlyR;
+            const keel::f32 availLegH = (outerSlot.h - cT - cB) - legCarveOnlyT - legCarveOnlyB;
             if (availLegW >= 20.0f && availLegH >= 20.0f) {
-                plotR.x += legCarveOnlyL;
-                plotR.y += legCarveOnlyT;
-                plotR.w = availLegW;
-                plotR.h = availLegH;
+                cL += legCarveOnlyL;
+                cR += legCarveOnlyR;
+                cT += legCarveOnlyT;
+                cB += legCarveOnlyB;
             } else {
                 cm.hasOutsideLegend = false;
             }
         }
+        carveL[i] = cL;
+        carveR[i] = cR;
+        carveT[i] = cT;
+        carveB[i] = cB;
+
+        eastSpans[i] = (barActive[i] && !cm.colorbarHorizontal && ax.colorbarLocation != "westoutside")
+            ? (cm.barCarveR + cm.cbLabelExtra) : 0.0f;
+        westSpans[i] = (barActive[i] && !cm.colorbarHorizontal && ax.colorbarLocation == "westoutside")
+            ? (cm.barCarveL + cm.cbLabelExtra) : 0.0f;
+        northSpans[i] = (barActive[i] && cm.colorbarHorizontal && ax.colorbarLocation == "northoutside")
+            ? (cm.barCarveT + cm.cbLabelExtra) : 0.0f;
+        southSpans[i] = (barActive[i] && cm.colorbarHorizontal && ax.colorbarLocation == "southoutside")
+            ? (cm.barCarveB + cm.cbLabelExtra) : 0.0f;
+    }
+
+    outBoxes.reserve(nAxes);
+    for (keel::usize i = 0u; i < nAxes; ++i) {
+        const AxesSceneView& ax = fig.axes[i];
+        const GridAxisCell& cell = grid.cells[i];
+        const AxisChromeMetrics& cm = chosenMetrics[i];
+
+        ResolvedAxesBox box;
+        box.axesNodeId = ax.nodeId;
+        ApplyMetricsToBox(box, cm, flags);
+        box.hasColorbar = barActive[i];
+        box.outerRect = outerSlots[i];
+        box.cellBoundRect = cellBounds[i];
+        box.maxTitleWidth = keel::max(0.0f, box.cellBoundRect.w - 6.0f);
+
+        keel::f32 effL = carveL[i];
+        keel::f32 effR = carveR[i];
+        keel::f32 effT = carveT[i];
+        keel::f32 effB = carveB[i];
+        if (ax.visible && !HasManualAspectConstraint(ax) && ax.linkGroupId >= 0) {
+            if (ax.linkX) {
+                keel::f32 maxL = effL;
+                keel::f32 maxR = effR;
+                for (keel::usize j = 0u; j < nAxes; ++j) {
+                    const AxesSceneView& other = fig.axes[j];
+                    if (other.visible && !HasManualAspectConstraint(other) &&
+                        other.linkGroupId == ax.linkGroupId && other.linkX &&
+                        grid.cells[j].c0 == cell.c0 && grid.cells[j].c1 == cell.c1) {
+                        maxL = keel::max(maxL, carveL[j]);
+                        maxR = keel::max(maxR, carveR[j]);
+                    }
+                }
+                if (outerSlots[i].w - maxL - maxR >= 20.0f) {
+                    effL = maxL;
+                    effR = maxR;
+                }
+            }
+            if (ax.linkY) {
+                keel::f32 maxT = effT;
+                keel::f32 maxB = effB;
+                for (keel::usize j = 0u; j < nAxes; ++j) {
+                    const AxesSceneView& other = fig.axes[j];
+                    if (other.visible && !HasManualAspectConstraint(other) &&
+                        other.linkGroupId == ax.linkGroupId && other.linkY &&
+                        grid.cells[j].r0 == cell.r0 && grid.cells[j].r1 == cell.r1) {
+                        maxT = keel::max(maxT, carveT[j]);
+                        maxB = keel::max(maxB, carveB[j]);
+                    }
+                }
+                if (outerSlots[i].h - maxT - maxB >= 20.0f) {
+                    effT = maxT;
+                    effB = maxB;
+                }
+            }
+        }
+
+        Rect plotR(
+            outerSlots[i].x + effL,
+            outerSlots[i].y + effT,
+            keel::max(16.0f, outerSlots[i].w - effL - effR),
+            keel::max(16.0f, outerSlots[i].h - effT - effB)
+        );
 
         keel::f64 xLo = 0.0, xHi = 1.0, yLo = 0.0, yHi = 1.0, y2Lo = 0.0, y2Hi = 1.0;
         ResolveInteractiveLimits(ax, interactiveStates, xLo, xHi, yLo, yHi, y2Lo, y2Hi);
@@ -1140,18 +1302,9 @@ void ComputeGridLayout(
             keel::max(16.0f, keel::round(plotR.h))
         );
 
-        const keel::f32 eastSpan = (box.hasColorbar && !box.colorbarHorizontal && ax.colorbarLocation != "westoutside")
-            ? (cm.barCarveR + cm.cbLabelExtra) : 0.0f;
-        const keel::f32 westSpan = (box.hasColorbar && !box.colorbarHorizontal && ax.colorbarLocation == "westoutside")
-            ? (cm.barCarveL + cm.cbLabelExtra) : 0.0f;
-        const keel::f32 northSpan = (box.hasColorbar && box.colorbarHorizontal && ax.colorbarLocation == "northoutside")
-            ? (cm.barCarveT + cm.cbLabelExtra) : 0.0f;
-        const keel::f32 southSpan = (box.hasColorbar && box.colorbarHorizontal && ax.colorbarLocation == "southoutside")
-            ? (cm.barCarveB + cm.cbLabelExtra) : 0.0f;
-
         PlaceColorbarFromPlotRect(ax, cm, box.cellBoundRect, box);
         PlaceLegend(ax, cm, box, box.cellBoundRect,
-                    eastSpan, westSpan, northSpan, southSpan,
+                    eastSpans[i], westSpans[i], northSpans[i], southSpans[i],
                     xLo, xHi, yLo, yHi, chosenFontScale, flags.allowLegend, canvas);
         ComputeCardRect(ax, cm, box.cellBoundRect, box, canvas);
 
@@ -1555,6 +1708,83 @@ void ComputeFallbackLayout(
 
     // Partition non-overlapping neighbor cardRects and cellBoundRects on multi-axis non-grid layouts.
     if (nAxes > 1u && !singleFocus) {
+        // Align plotRect edges symmetrically across linked axes with matching normalized column/row spans.
+        keel::Array<bool> alignedModified;
+        alignedModified.resize(outBoxes.size(), false);
+        for (keel::usize i = 0u; i < nAxes; ++i) {
+            const AxesSceneView& ax = fig.axes[i];
+            if (!ax.visible || HasManualAspectConstraint(ax) || ax.linkGroupId < 0) continue;
+            if (ax.linkX) {
+                keel::f32 maxLeft = outBoxes[i].plotRect.x;
+                keel::f32 minRight = outBoxes[i].plotRect.Right();
+                for (keel::usize j = 0u; j < nAxes; ++j) {
+                    const AxesSceneView& other = fig.axes[j];
+                    if (other.visible && !HasManualAspectConstraint(other) &&
+                        other.linkGroupId == ax.linkGroupId && other.linkX &&
+                        keel::abs(other.posLeft - ax.posLeft) <= 1e-4 &&
+                        keel::abs(other.posWidth - ax.posWidth) <= 1e-4) {
+                        maxLeft = keel::max(maxLeft, outBoxes[j].plotRect.x);
+                        minRight = keel::min(minRight, outBoxes[j].plotRect.Right());
+                    }
+                }
+                if (minRight - maxLeft >= 24.0f) {
+                    if (keel::abs(outBoxes[i].plotRect.x - maxLeft) > 0.5f ||
+                        keel::abs(outBoxes[i].plotRect.Right() - minRight) > 0.5f) {
+                        outBoxes[i].plotRect.x = keel::round(maxLeft);
+                        outBoxes[i].plotRect.w = keel::round(minRight - maxLeft);
+                        alignedModified[i] = true;
+                    }
+                }
+            }
+            if (ax.linkY) {
+                keel::f32 maxTop = outBoxes[i].plotRect.y;
+                keel::f32 minBot = outBoxes[i].plotRect.Bottom();
+                for (keel::usize j = 0u; j < nAxes; ++j) {
+                    const AxesSceneView& other = fig.axes[j];
+                    if (other.visible && !HasManualAspectConstraint(other) &&
+                        other.linkGroupId == ax.linkGroupId && other.linkY &&
+                        keel::abs(other.posBottom - ax.posBottom) <= 1e-4 &&
+                        keel::abs(other.posHeight - ax.posHeight) <= 1e-4) {
+                        maxTop = keel::max(maxTop, outBoxes[j].plotRect.y);
+                        minBot = keel::min(minBot, outBoxes[j].plotRect.Bottom());
+                    }
+                }
+                if (minBot - maxTop >= 24.0f) {
+                    if (keel::abs(outBoxes[i].plotRect.y - maxTop) > 0.5f ||
+                        keel::abs(outBoxes[i].plotRect.Bottom() - minBot) > 0.5f) {
+                        outBoxes[i].plotRect.y = keel::round(maxTop);
+                        outBoxes[i].plotRect.h = keel::round(minBot - maxTop);
+                        alignedModified[i] = true;
+                    }
+                }
+            }
+        }
+        Rect alignClampR = canvasBounds;
+        if (fig.superTitleVisible && !fig.superTitle.empty() && superTitleRect.h > 0.0f) {
+            alignClampR.y = keel::max(alignClampR.y, superTitleRect.Bottom() + 1.0f);
+            alignClampR.h = keel::max(8.0f, canvasBounds.Bottom() - alignClampR.y);
+        }
+        for (keel::usize i = 0u; i < nAxes; ++i) {
+            if (!alignedModified[i]) continue;
+            const AxesSceneView& ax = fig.axes[i];
+            const AxisChromeMetrics& cm = allMetrics[i];
+            ResolvedAxesBox& box = outBoxes[i];
+            const keel::f32 eastSpan = (box.hasColorbar && !box.colorbarHorizontal && ax.colorbarLocation != "westoutside")
+                ? (cm.barCarveR + cm.cbLabelExtra) : 0.0f;
+            const keel::f32 westSpan = (box.hasColorbar && !box.colorbarHorizontal && ax.colorbarLocation == "westoutside")
+                ? (cm.barCarveL + cm.cbLabelExtra) : 0.0f;
+            const keel::f32 northSpan = (box.hasColorbar && box.colorbarHorizontal && ax.colorbarLocation == "northoutside")
+                ? (cm.barCarveT + cm.cbLabelExtra) : 0.0f;
+            const keel::f32 southSpan = (box.hasColorbar && box.colorbarHorizontal && ax.colorbarLocation == "southoutside")
+                ? (cm.barCarveB + cm.cbLabelExtra) : 0.0f;
+            keel::f64 xLo = 0.0, xHi = 1.0, yLo = 0.0, yHi = 1.0, y2Lo = 0.0, y2Hi = 1.0;
+            ResolveInteractiveLimits(ax, interactiveStates, xLo, xHi, yLo, yHi, y2Lo, y2Hi);
+            PlaceColorbarFromPlotRect(ax, cm, work, box);
+            PlaceLegend(ax, cm, box, work, eastSpan, westSpan, northSpan, southSpan,
+                        xLo, xHi, yLo, yHi, chosenFontScale, flags.allowLegend, canvas);
+            ComputeCardRect(ax, cm, alignClampR, box, canvas);
+        }
+
         for (keel::usize i = 0u; i < outBoxes.size(); ++i) {
             for (keel::usize j = i + 1u; j < outBoxes.size(); ++j) {
                 ResolvedAxesBox& a = outBoxes[i];

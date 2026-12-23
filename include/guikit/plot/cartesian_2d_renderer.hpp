@@ -22,7 +22,9 @@ public:
         const AxesSceneView& ax,
         const AxesInteractiveState& st,
         const ResolvedAxesBox& box,
-        Color figBg
+        Color figBg,
+        PlotSurfaceCache* surfaceCache = nullptr,
+        keel::u64 sceneGeneration = 0u
     );
 
     static void DrawTextAtScreenPoint(

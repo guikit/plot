@@ -2,9 +2,12 @@
 
 #include "keel/arena.h"
 #include "keel/format.h"
+#include "keel/hash.h"
 #include "keel/math.h"
+#include "keel/memory.h"
 #include "keel/small_array.h"
 #include "keel/static_array.h"
+#include "guikit/graphics/draw_list.hpp"
 #include "guikit/plot/marker_painter.hpp"
 #include "guikit/plot/tick_engine.hpp"
 #include "guikit/text/text_util.hpp"
@@ -36,6 +39,178 @@ void resolveMarkerColors(
         out_face = WithPlotAlpha(s.color);
         out_draw_face = true;
     }
+}
+
+[[nodiscard]] keel::u64 hashDoubleBits(keel::f64 v) noexcept {
+    keel::u64 bits = 0u;
+    keel::mem_copy(&bits, &v, sizeof(bits));
+    return bits;
+}
+
+template <typename T>
+void hashArrayFast(keel::Fnv1aHasher& h, keel::ArrayRef<T> arr, keel::u64 sceneGeneration) noexcept {
+    const keel::usize n = arr.size();
+    h.add_int(n);
+    const void* ptr = arr.data();
+    h.add_bytes(&ptr, sizeof(ptr));
+    if (n == 0u) return;
+    if (n <= 4096u) {
+        h.add_bytes(arr.data(), n * sizeof(T));
+        return;
+    }
+    const keel::usize sampleCount = (sceneGeneration > 0u) ? 9u : 64u;
+    for (keel::usize k = 0u; k < sampleCount; ++k) {
+        const keel::usize idx = (k + 1u == sampleCount) ? (n - 1u) : ((k * (n - 1u)) / (sampleCount - 1u));
+        h.add_bytes(&arr[idx], sizeof(T));
+    }
+}
+
+[[nodiscard]] bool isMonotonicNonDecreasingFast(keel::ArrayRef<keel::f64> x, keel::usize n) noexcept {
+    if (n < 2u || x.size() < n) return false;
+    const keel::usize step = keel::max<keel::usize>(1u, n / 32u);
+    keel::f64 prev = -1e308;
+    bool havePrev = false;
+    for (keel::usize i = 0u; i < n; i += step) {
+        const keel::f64 v = x[i];
+        if (!keel::is_finite(v)) return false;
+        if (havePrev && v < prev) return false;
+        prev = v;
+        havePrev = true;
+    }
+    if (n <= 4096u) {
+        prev = x[0u];
+        if (!keel::is_finite(prev)) return false;
+        for (keel::usize i = 1u; i < n; ++i) {
+            const keel::f64 v = x[i];
+            if (!keel::is_finite(v) || v < prev) return false;
+            prev = v;
+        }
+    }
+    return true;
+}
+
+void computeMonotonicXSlice(
+    keel::ArrayRef<keel::f64> x,
+    keel::usize n,
+    keel::f64 xLo,
+    keel::f64 xHi,
+    keel::usize& outStart,
+    keel::usize& outEnd
+) noexcept {
+    outStart = 0u;
+    outEnd = n;
+    if (n < 64u || !keel::is_finite(xLo) || !keel::is_finite(xHi)) return;
+    if (!isMonotonicNonDecreasingFast(x, n)) return;
+    const keel::f64 loVal = keel::min(xLo, xHi);
+    const keel::f64 hiVal = keel::max(xLo, xHi);
+
+    keel::usize lo = 0u;
+    keel::usize hi = n;
+    while (lo < hi) {
+        const keel::usize mid = lo + (hi - lo) / 2u;
+        if (x[mid] < loVal) lo = mid + 1u;
+        else hi = mid;
+    }
+    outStart = (lo > 0u) ? (lo - 1u) : 0u;
+
+    lo = outStart;
+    hi = n;
+    while (lo < hi) {
+        const keel::usize mid = lo + (hi - lo) / 2u;
+        if (x[mid] <= hiVal) lo = mid + 1u;
+        else hi = mid;
+    }
+    outEnd = keel::min(n, lo + 1u);
+}
+
+[[nodiscard]] bool resolveSignalTransformedBBox(
+    const SeriesSceneView& s,
+    keel::usize n,
+    bool xLog,
+    bool yLog,
+    keel::f64 axisUSpan,
+    keel::f64 axisVSpan,
+    PlotSurfaceCacheEntry* entry,
+    keel::i32 axesId,
+    keel::i32 seriesId,
+    keel::u64 sceneGeneration,
+    keel::f64& outUMin,
+    keel::f64& outUMax,
+    keel::f64& outVMin,
+    keel::f64& outVMax
+) noexcept {
+    keel::Fnv1aHasher bh;
+    bh.add_int(0x53494742424F5831ULL);
+    bh.add_int(sceneGeneration);
+    bh.add_int(axesId);
+    bh.add_int(seriesId);
+    bh.add_int(keel::to_underlying(s.kind));
+    bh.add_int(xLog ? 1 : 0);
+    bh.add_int(yLog ? 1 : 0);
+    bh.add_int(hashDoubleBits(s.baseValue));
+    hashArrayFast(bh, s.x, sceneGeneration);
+    hashArrayFast(bh, s.y, sceneGeneration);
+    const keel::u64 bboxHash = bh.state;
+
+    if (entry != nullptr && entry->bboxHash == bboxHash) {
+        outUMin = entry->uMin;
+        outUMax = entry->uMax;
+        outVMin = entry->vMin;
+        outVMax = entry->vMax;
+        return entry->bboxValid;
+    }
+
+    keel::f64 uMin = 0.0, uMax = 0.0, vMin = 0.0, vMax = 0.0;
+    bool uHas = false, vHas = false;
+    for (keel::usize i = 0u; i < n; ++i) {
+        const keel::f64 xv = s.x[i];
+        const keel::f64 yv = s.y[i];
+        if (!keel::is_finite(xv) || !keel::is_finite(yv)) continue;
+        if ((xLog && xv <= 0.0) || (yLog && yv <= 0.0)) continue;
+        const keel::f64 u = xLog ? keel::log10(xv) : xv;
+        const keel::f64 v = yLog ? keel::log10(yv) : yv;
+        if (!keel::is_finite(u) || !keel::is_finite(v)) continue;
+        if (!uHas) { uMin = uMax = u; uHas = true; }
+        else { uMin = keel::min(uMin, u); uMax = keel::max(uMax, u); }
+        if (!vHas) { vMin = vMax = v; vHas = true; }
+        else { vMin = keel::min(vMin, v); vMax = keel::max(vMax, v); }
+    }
+    if ((s.kind == ChartKind::Area || s.kind == ChartKind::Stem) && keel::is_finite(s.baseValue)) {
+        if (!yLog || s.baseValue > 0.0) {
+            const keel::f64 vb = yLog ? keel::log10(s.baseValue) : s.baseValue;
+            if (keel::is_finite(vb)) {
+                if (!vHas) { vMin = vMax = vb; vHas = true; }
+                else { vMin = keel::min(vMin, vb); vMax = keel::max(vMax, vb); }
+            }
+        }
+    }
+
+    const bool valid = uHas && vHas;
+    if (valid) {
+        if ((uMax - uMin) < 1e-12) {
+            const keel::f64 pad = 0.5 * keel::max(1e-9, axisUSpan * 0.01);
+            uMin -= pad;
+            uMax += pad;
+        }
+        if ((vMax - vMin) < 1e-12) {
+            const keel::f64 pad = 0.5 * keel::max(1e-9, axisVSpan * 0.01);
+            vMin -= pad;
+            vMax += pad;
+        }
+    }
+    if (entry != nullptr) {
+        entry->bboxHash = bboxHash;
+        entry->uMin = uMin;
+        entry->uMax = uMax;
+        entry->vMin = vMin;
+        entry->vMax = vMax;
+        entry->bboxValid = valid;
+    }
+    outUMin = uMin;
+    outUMax = uMax;
+    outVMin = vMin;
+    outVMax = vMax;
+    return valid;
 }
 
 } // namespace
@@ -276,7 +451,9 @@ void Cartesian2DRenderer::DrawSignalSeries(
     const AxesSceneView& ax,
     const AxesInteractiveState& st,
     const ResolvedAxesBox& box,
-    Color fig_bg
+    Color fig_bg,
+    PlotSurfaceCache* surfaceCache,
+    keel::u64 sceneGeneration
 ) {
     const Rect pr = box.plotRect;
     if (pr.w <= 1.0f || pr.h <= 1.0f) return;
@@ -285,6 +462,9 @@ void Cartesian2DRenderer::DrawSignalSeries(
     keel::ArenaTemp scratch = keel::get_scratch();
     keel::Array<Vec2> seg_pts(scratch.allocator());
     seg_pts.reserve(4096u);
+    auto* gpuLayer = (!canvas.UsesCpuFramebuffer() && surfaceCache != nullptr)
+        ? canvas.QueryRetainedLayerCanvas()
+        : nullptr;
 
     for (keel::usize si = 0u; si < ax.series.size(); ++si) {
         const SeriesSceneView& s = ax.series[si];
@@ -302,6 +482,168 @@ void Cartesian2DRenderer::DrawSignalSeries(
                 TickEngine::DataToScreenX(x, st.xLo, st.xHi, ax.xLog, ax.xReverse, pr),
                 TickEngine::DataToScreenY(y, yLo, yHi, yLog, y_rev, pr)
             );
+        };
+
+        auto renderSignalCachedOrDirect = [&](keel::usize n, auto&& emitFn) {
+            bool drewGpu = false;
+            if (gpuLayer != nullptr && surfaceCache != nullptr && n >= 512u &&
+                keel::is_finite(st.xLo) && keel::is_finite(st.xHi) && (st.xHi > st.xLo) &&
+                keel::is_finite(yLo) && keel::is_finite(yHi) && (yHi > yLo)) {
+                const keel::f64 uLo = ax.xLog ? keel::log10(keel::max(1e-300, st.xLo)) : st.xLo;
+                const keel::f64 uHi = ax.xLog ? keel::log10(keel::max(1e-300, st.xHi)) : st.xHi;
+                const keel::f64 vLo = yLog ? keel::log10(keel::max(1e-300, yLo)) : yLo;
+                const keel::f64 vHi = yLog ? keel::log10(keel::max(1e-300, yHi)) : yHi;
+                const keel::f64 uAxisSpan = uHi - uLo;
+                const keel::f64 vAxisSpan = vHi - vLo;
+                if (uAxisSpan > 0.0 && vAxisSpan > 0.0 &&
+                    keel::is_finite(uLo) && keel::is_finite(uHi) &&
+                    keel::is_finite(vLo) && keel::is_finite(vHi)) {
+                    surfaceCache->EnsureLayerInstanceId();
+                    const keel::i32 cacheSeriesId = (s.nodeId >= 0)
+                        ? s.nodeId
+                        : -(keel::as<keel::i32>(ax.nodeId >= 0 ? ax.nodeId : 0) * 1024 + keel::as<keel::i32>(si) + 2);
+                    PlotSurfaceCacheEntry* ce = surfaceCache->FindOrAllocEntry(ax.nodeId, cacheSeriesId, si);
+                    if (ce != nullptr) ce->lastUsedTick = ++surfaceCache->tick;
+
+                    keel::f64 uMin = 0.0, uMax = 0.0, vMin = 0.0, vMax = 0.0;
+                    const bool bboxOk = resolveSignalTransformedBBox(
+                        s, n, ax.xLog, yLog, uAxisSpan, vAxisSpan, ce, ax.nodeId, cacheSeriesId, sceneGeneration,
+                        uMin, uMax, vMin, vMax
+                    );
+                    if (bboxOk) {
+                        const keel::f32 effScale = keel::max(0.25f, canvas.GetScale());
+                        const keel::f32 markerPad = s.marker.empty()
+                            ? 0.0f
+                            : (keel::clamp(s.markerSize * 0.55f, 0.8f, 64.0f) + lw);
+                        const keel::i64 padPx = keel::as<keel::i64>(keel::ceil(
+                            keel::as<keel::f64>((keel::max(lw, markerPad) + 2.5f) * effScale)
+                        ));
+                        const BakedAxisSubWindow winX = ComputeBakedAxisSubWindow(
+                            uMin, uMax, uLo, uHi, keel::as<keel::f64>(pr.w * effScale), padPx
+                        );
+                        const BakedAxisSubWindow winY = ComputeBakedAxisSubWindow(
+                            vMin, vMax, vLo, vHi, keel::as<keel::f64>(pr.h * effScale), padPx
+                        );
+                        if (!winX.visible || !winY.visible) {
+                            return;
+                        }
+                        if (winX.canBake && winY.canBake) {
+                            keel::i64 spanPxW = winX.spanPx;
+                            keel::i64 spanPxH = winY.spanPx;
+                            const keel::u64 domainKey = keel::hash_args(
+                                hashDoubleBits(winX.bakeLo),
+                                hashDoubleBits(winX.bakeHi),
+                                hashDoubleBits(winY.bakeLo),
+                                hashDoubleBits(winY.bakeHi),
+                                ax.xLog ? 1 : 0,
+                                yLog ? 1 : 0,
+                                keel::round_i64(keel::as<keel::f64>(effScale) * 100.0)
+                            );
+                            if (ce != nullptr) {
+                                if (ce->layerDomainKey == domainKey) {
+                                    if (ce->lastSpanPxW >= 2 && keel::abs(spanPxW - ce->lastSpanPxW) <= 1) {
+                                        spanPxW = ce->lastSpanPxW;
+                                    }
+                                    if (ce->lastSpanPxH >= 2 && keel::abs(spanPxH - ce->lastSpanPxH) <= 1) {
+                                        spanPxH = ce->lastSpanPxH;
+                                    }
+                                }
+                                ce->layerDomainKey = domainKey;
+                                ce->lastSpanPxW = spanPxW;
+                                ce->lastSpanPxH = spanPxH;
+                            }
+                            const keel::i64 totalPxW = spanPxW + 2 * padPx;
+                            const keel::i64 totalPxH = spanPxH + 2 * padPx;
+                            if (spanPxW >= 2 && spanPxH >= 2 && totalPxW <= 4096 && totalPxH <= 4096) {
+                                const keel::f32 padLogical = keel::as<keel::f32>(padPx) / effScale;
+                                const keel::f32 innerW = keel::as<keel::f32>(spanPxW) / effScale;
+                                const keel::f32 innerH = keel::as<keel::f32>(spanPxH) / effScale;
+                                const keel::f32 bakedW = keel::as<keel::f32>(totalPxW) / effScale;
+                                const keel::f32 bakedH = keel::as<keel::f32>(totalPxH) / effScale;
+                                const keel::f64 fx = ax.xReverse ? ((uHi - winX.bakeHi) / uAxisSpan) : ((winX.bakeLo - uLo) / uAxisSpan);
+                                const keel::f64 fy = y_rev ? ((winY.bakeLo - vLo) / vAxisSpan) : ((vHi - winY.bakeHi) / vAxisSpan);
+                                const Rect destRect(
+                                    pr.x + keel::as<keel::f32>(fx) * pr.w - padLogical,
+                                    pr.y + keel::as<keel::f32>(fy) * pr.h - padLogical,
+                                    bakedW,
+                                    bakedH
+                                );
+
+                                keel::Fnv1aHasher lh;
+                                lh.add_int(0x53494732445F4C59ULL);
+                                lh.add_int(sceneGeneration);
+                                lh.add_int(ax.nodeId);
+                                lh.add_int(s.nodeId);
+                                lh.add_int(keel::to_underlying(s.kind));
+                                lh.add_int(totalPxW);
+                                lh.add_int(totalPxH);
+                                lh.add_int(line_col.r); lh.add_int(line_col.g); lh.add_int(line_col.b); lh.add_int(line_col.a);
+                                lh.add_int(fig_bg.r); lh.add_int(fig_bg.g); lh.add_int(fig_bg.b); lh.add_int(fig_bg.a);
+                                lh.add_int(keel::to_underlying(s.lineStyle));
+                                lh.add_int(keel::round_i64(keel::as<keel::f64>(lw) * 100.0));
+                                lh.add_bytes(s.marker.data(), s.marker.size());
+                                lh.add_int(keel::round_i64(keel::as<keel::f64>(s.markerSize) * 100.0));
+                                lh.add_int(keel::to_underlying(s.markerEdgeMode));
+                                lh.add_int(s.markerEdgeColor.r); lh.add_int(s.markerEdgeColor.g); lh.add_int(s.markerEdgeColor.b);
+                                lh.add_int(keel::to_underlying(s.markerFaceMode));
+                                lh.add_int(s.markerFaceColor.r); lh.add_int(s.markerFaceColor.g); lh.add_int(s.markerFaceColor.b);
+                                lh.add_int(keel::to_underlying(s.faceMode));
+                                lh.add_int(s.faceColor.r); lh.add_int(s.faceColor.g); lh.add_int(s.faceColor.b);
+                                lh.add_int(keel::round_i64(keel::as<keel::f64>(s.faceAlpha) * 1000.0));
+                                lh.add_int(keel::to_underlying(s.edgeMode));
+                                lh.add_int(s.edgeColor.r); lh.add_int(s.edgeColor.g); lh.add_int(s.edgeColor.b);
+                                lh.add_int(hashDoubleBits(s.baseValue));
+                                lh.add_int(ax.xLog ? 1 : 0);
+                                lh.add_int(yLog ? 1 : 0);
+                                lh.add_int(ax.xReverse ? 1 : 0);
+                                lh.add_int(y_rev ? 1 : 0);
+                                lh.add_int(s.isPreDecimated ? 1 : 0);
+                                if (winX.subWindowed || winY.subWindowed) {
+                                    lh.add_int(1);
+                                    lh.add_int(hashDoubleBits(winX.bakeLo));
+                                    lh.add_int(hashDoubleBits(winX.bakeHi));
+                                    lh.add_int(hashDoubleBits(winY.bakeLo));
+                                    lh.add_int(hashDoubleBits(winY.bakeHi));
+                                }
+                                hashArrayFast(lh, s.x, sceneGeneration);
+                                hashArrayFast(lh, s.y, sceneGeneration);
+                                const keel::u64 layerKey = keel::hash_args(
+                                    0x53494732445F4C59ULL,
+                                    surfaceCache->layerInstanceId,
+                                    surfaceCache->layerEpoch,
+                                    ax.nodeId,
+                                    s.nodeId,
+                                    si
+                                );
+                                const keel::u64 layerHash = lh.state;
+                                if (gpuLayer->DrawCachedLayer(layerKey, layerHash, destRect)) {
+                                    drewGpu = true;
+                                } else {
+                                    const keel::f64 bakeXLo = ax.xLog ? keel::pow(10.0, winX.bakeLo) : winX.bakeLo;
+                                    const keel::f64 bakeXHi = ax.xLog ? keel::pow(10.0, winX.bakeHi) : winX.bakeHi;
+                                    const keel::f64 bakeYLo = yLog ? keel::pow(10.0, winY.bakeLo) : winY.bakeLo;
+                                    const keel::f64 bakeYHi = yLog ? keel::pow(10.0, winY.bakeHi) : winY.bakeHi;
+                                    DrawList localList;
+                                    DrawListRecorder localRec(localList, &canvas);
+                                    localRec.Begin(keel::as<keel::u32>(totalPxW), keel::as<keel::u32>(totalPxH), effScale);
+                                    emitFn(
+                                        localRec,
+                                        Rect(padLogical, padLogical, innerW, innerH),
+                                        bakeXLo, bakeXHi, bakeYLo, bakeYHi,
+                                        winX.subWindowed
+                                    );
+                                    if (gpuLayer->BakeCachedLayer(layerKey, layerHash, Vec2{bakedW, bakedH}, localList)) {
+                                        drewGpu = gpuLayer->DrawCachedLayer(layerKey, layerHash, destRect);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (!drewGpu) {
+                emitFn(canvas, pr, st.xLo, st.xHi, yLo, yHi, true);
+            }
         };
 
         switch (s.kind) {
@@ -368,75 +710,117 @@ void Cartesian2DRenderer::DrawSignalSeries(
             const keel::usize n = keel::min(s.x.size(), s.y.size());
             if (n == 0u) break;
 
-            if (s.lineStyle != LineStyle::None && n >= 2u) {
-                seg_pts.clear();
-                for (keel::usize i = 0u; i < n; ++i) {
-                    const keel::f64 xv = s.x[i];
-                    const keel::f64 yv = s.y[i];
-                    if (!keel::is_finite(xv) || !keel::is_finite(yv) ||
-                        (ax.xLog && xv <= 0.0) || (yLog && yv <= 0.0)) {
-                        if (seg_pts.size() >= 2u) {
-                            MarkerPainter::DrawStyledPolyline(canvas, seg_pts, s.lineStyle, line_col, lw);
-                        }
-                        seg_pts.clear();
-                        continue;
-                    }
-                    seg_pts.push_back(mapPt(xv, yv));
+            auto emitLine = [&](ICanvas& target, Rect mapRect,
+                                keel::f64 mapXLo, keel::f64 mapXHi,
+                                keel::f64 mapYLo, keel::f64 mapYHi,
+                                bool cullMonotonicX) {
+                keel::usize iStart = 0u;
+                keel::usize iEnd = n;
+                if (cullMonotonicX) {
+                    computeMonotonicXSlice(s.x, n, mapXLo, mapXHi, iStart, iEnd);
                 }
-                if (seg_pts.size() >= 2u) {
-                    MarkerPainter::DrawStyledPolyline(canvas, seg_pts, s.lineStyle, line_col, lw);
-                }
-            } else if (n == 1u && s.marker.empty() && keel::is_finite(s.x[0u]) && keel::is_finite(s.y[0u])) {
-                const Vec2 p = mapPt(s.x[0u], s.y[0u]);
-                canvas.DrawRoundRect(Rect(p.x - 2.0f, p.y - 2.0f, 4.0f, 4.0f), 2.0f, line_col);
-            }
+                if (iEnd <= iStart) return;
 
-            if (!s.marker.empty()) {
-                Color me{}, mf{};
-                bool de = false, df = false;
-                resolveMarkerColors(s, fig_bg, me, de, mf, df);
-                const keel::f32 mr = keel::clamp(s.markerSize * 0.55f, 0.8f, 64.0f);
-                const keel::usize stride = (s.isPreDecimated && n > 1200u) ? (n / 600u) : 1u;
-                for (keel::usize i = 0u; i < n; i += stride) {
-                    if (!keel::is_finite(s.x[i]) || !keel::is_finite(s.y[i])) continue;
-                    MarkerPainter::DrawMarker(canvas, mapPt(s.x[i], s.y[i]), s.marker, mr, me, de, mf, df, lw);
+                auto mapLocal = [&](keel::f64 x, keel::f64 y) -> Vec2 {
+                    return Vec2(
+                        TickEngine::DataToScreenX(x, mapXLo, mapXHi, ax.xLog, ax.xReverse, mapRect),
+                        TickEngine::DataToScreenY(y, mapYLo, mapYHi, yLog, y_rev, mapRect)
+                    );
+                };
+
+                if (s.lineStyle != LineStyle::None && n >= 2u) {
+                    seg_pts.clear();
+                    for (keel::usize i = iStart; i < iEnd; ++i) {
+                        const keel::f64 xv = s.x[i];
+                        const keel::f64 yv = s.y[i];
+                        if (!keel::is_finite(xv) || !keel::is_finite(yv) ||
+                            (ax.xLog && xv <= 0.0) || (yLog && yv <= 0.0)) {
+                            if (seg_pts.size() >= 2u) {
+                                MarkerPainter::DrawStyledPolyline(target, seg_pts, s.lineStyle, line_col, lw);
+                            }
+                            seg_pts.clear();
+                            continue;
+                        }
+                        seg_pts.push_back(mapLocal(xv, yv));
+                    }
+                    if (seg_pts.size() >= 2u) {
+                        MarkerPainter::DrawStyledPolyline(target, seg_pts, s.lineStyle, line_col, lw);
+                    }
+                } else if (n == 1u && s.marker.empty() && keel::is_finite(s.x[0u]) && keel::is_finite(s.y[0u])) {
+                    const Vec2 p = mapLocal(s.x[0u], s.y[0u]);
+                    target.DrawRoundRect(Rect(p.x - 2.0f, p.y - 2.0f, 4.0f, 4.0f), 2.0f, line_col);
                 }
-            }
+
+                if (!s.marker.empty()) {
+                    Color me{}, mf{};
+                    bool de = false, df = false;
+                    resolveMarkerColors(s, fig_bg, me, de, mf, df);
+                    const keel::f32 mr = keel::clamp(s.markerSize * 0.55f, 0.8f, 64.0f);
+                    const keel::usize stride = (s.isPreDecimated && n > 1200u) ? (n / 600u) : 1u;
+                    const keel::usize mStart = ((iStart + stride - 1u) / stride) * stride;
+                    for (keel::usize i = mStart; i < iEnd; i += stride) {
+                        if (!keel::is_finite(s.x[i]) || !keel::is_finite(s.y[i])) continue;
+                        MarkerPainter::DrawMarker(target, mapLocal(s.x[i], s.y[i]), s.marker, mr, me, de, mf, df, lw);
+                    }
+                }
+            };
+            renderSignalCachedOrDirect(n, emitLine);
             break;
         }
         case ChartKind::Stairs: {
             const keel::usize n = keel::min(s.x.size(), s.y.size());
             if (n == 0u) break;
-            seg_pts.clear();
-            for (keel::usize i = 0u; i < n; ++i) {
-                if (!keel::is_finite(s.x[i]) || !keel::is_finite(s.y[i])) {
-                    if (seg_pts.size() >= 2u) {
-                        MarkerPainter::DrawStyledPolyline(canvas, seg_pts, s.lineStyle, line_col, lw);
+
+            auto emitStairs = [&](ICanvas& target, Rect mapRect,
+                                  keel::f64 mapXLo, keel::f64 mapXHi,
+                                  keel::f64 mapYLo, keel::f64 mapYHi,
+                                  bool cullMonotonicX) {
+                keel::usize iStart = 0u;
+                keel::usize iEnd = n;
+                if (cullMonotonicX) {
+                    computeMonotonicXSlice(s.x, n, mapXLo, mapXHi, iStart, iEnd);
+                }
+                if (iEnd <= iStart) return;
+
+                auto mapLocal = [&](keel::f64 x, keel::f64 y) -> Vec2 {
+                    return Vec2(
+                        TickEngine::DataToScreenX(x, mapXLo, mapXHi, ax.xLog, ax.xReverse, mapRect),
+                        TickEngine::DataToScreenY(y, mapYLo, mapYHi, yLog, y_rev, mapRect)
+                    );
+                };
+
+                seg_pts.clear();
+                for (keel::usize i = iStart; i < iEnd; ++i) {
+                    if (!keel::is_finite(s.x[i]) || !keel::is_finite(s.y[i])) {
+                        if (seg_pts.size() >= 2u) {
+                            MarkerPainter::DrawStyledPolyline(target, seg_pts, s.lineStyle, line_col, lw);
+                        }
+                        seg_pts.clear();
+                        continue;
                     }
-                    seg_pts.clear();
-                    continue;
+                    const Vec2 cur = mapLocal(s.x[i], s.y[i]);
+                    if (!seg_pts.empty()) {
+                        const Vec2 prev = seg_pts.back();
+                        seg_pts.push_back(Vec2(cur.x, prev.y));
+                    }
+                    seg_pts.push_back(cur);
                 }
-                const Vec2 cur = mapPt(s.x[i], s.y[i]);
-                if (!seg_pts.empty()) {
-                    const Vec2 prev = seg_pts.back();
-                    seg_pts.push_back(Vec2(cur.x, prev.y));
+                if (seg_pts.size() >= 2u) {
+                    MarkerPainter::DrawStyledPolyline(target, seg_pts, s.lineStyle, line_col, lw);
                 }
-                seg_pts.push_back(cur);
-            }
-            if (seg_pts.size() >= 2u) {
-                MarkerPainter::DrawStyledPolyline(canvas, seg_pts, s.lineStyle, line_col, lw);
-            }
-            if (!s.marker.empty()) {
-                Color me{}, mf{};
-                bool de = false, df = false;
-                resolveMarkerColors(s, fig_bg, me, de, mf, df);
-                const keel::f32 mr = keel::clamp(s.markerSize * 0.55f, 0.8f, 64.0f);
-                for (keel::usize i = 0u; i < n; ++i) {
-                    if (keel::is_finite(s.x[i]) && keel::is_finite(s.y[i])) {
-                        MarkerPainter::DrawMarker(canvas, mapPt(s.x[i], s.y[i]), s.marker, mr, me, de, mf, df, lw);
+                if (!s.marker.empty()) {
+                    Color me{}, mf{};
+                    bool de = false, df = false;
+                    resolveMarkerColors(s, fig_bg, me, de, mf, df);
+                    const keel::f32 mr = keel::clamp(s.markerSize * 0.55f, 0.8f, 64.0f);
+                    for (keel::usize i = iStart; i < iEnd; ++i) {
+                        if (keel::is_finite(s.x[i]) && keel::is_finite(s.y[i])) {
+                            MarkerPainter::DrawMarker(target, mapLocal(s.x[i], s.y[i]), s.marker, mr, me, de, mf, df, lw);
+                        }
                     }
                 }
-            }
+            };
+            renderSignalCachedOrDirect(n, emitStairs);
             break;
         }
         case ChartKind::Stem: {
@@ -449,60 +833,97 @@ void Cartesian2DRenderer::DrawSignalSeries(
             );
             canvas.DrawLine(Vec2(pr.x, base_y), Vec2(pr.Right(), base_y), ResolveFigureInk(fig_bg).WithAlpha(165u), 1.0f);
 
-            Color me{}, mf{};
-            bool de = false, df = false;
-            resolveMarkerColors(s, fig_bg, me, de, mf, df);
-            const keel::f32 mr = keel::clamp(s.markerSize * 0.55f, 0.8f, 64.0f);
-
-            for (keel::usize i = 0u; i < n; ++i) {
-                if (!keel::is_finite(s.x[i]) || !keel::is_finite(s.y[i])) continue;
-                const Vec2 pt = mapPt(s.x[i], s.y[i]);
-                MarkerPainter::DrawStyledSegment(canvas, Vec2(pt.x, base_y), pt, s.lineStyle, line_col, lw);
-                if (!s.marker.empty()) {
-                    MarkerPainter::DrawMarker(canvas, pt, s.marker, mr, me, de, mf, df, lw);
+            auto emitStem = [&](ICanvas& target, Rect mapRect,
+                                keel::f64 mapXLo, keel::f64 mapXHi,
+                                keel::f64 mapYLo, keel::f64 mapYHi,
+                                bool cullMonotonicX) {
+                keel::usize iStart = 0u;
+                keel::usize iEnd = n;
+                if (cullMonotonicX) {
+                    computeMonotonicXSlice(s.x, n, mapXLo, mapXHi, iStart, iEnd);
                 }
-            }
+                if (iEnd <= iStart) return;
+
+                const keel::f32 localBaseY = TickEngine::DataToScreenY(
+                    yLog ? keel::max(mapYLo, s.baseValue > 0.0 ? s.baseValue : mapYLo) : s.baseValue,
+                    mapYLo, mapYHi, yLog, y_rev, mapRect
+                );
+                Color me{}, mf{};
+                bool de = false, df = false;
+                resolveMarkerColors(s, fig_bg, me, de, mf, df);
+                const keel::f32 mr = keel::clamp(s.markerSize * 0.55f, 0.8f, 64.0f);
+
+                for (keel::usize i = iStart; i < iEnd; ++i) {
+                    if (!keel::is_finite(s.x[i]) || !keel::is_finite(s.y[i])) continue;
+                    const Vec2 pt(
+                        TickEngine::DataToScreenX(s.x[i], mapXLo, mapXHi, ax.xLog, ax.xReverse, mapRect),
+                        TickEngine::DataToScreenY(s.y[i], mapYLo, mapYHi, yLog, y_rev, mapRect)
+                    );
+                    MarkerPainter::DrawStyledSegment(target, Vec2(pt.x, localBaseY), pt, s.lineStyle, line_col, lw);
+                    if (!s.marker.empty()) {
+                        MarkerPainter::DrawMarker(target, pt, s.marker, mr, me, de, mf, df, lw);
+                    }
+                }
+            };
+            renderSignalCachedOrDirect(n, emitStem);
             break;
         }
         case ChartKind::Area: {
             const keel::usize n = keel::min(s.x.size(), s.y.size());
             if (n < 2u) break;
-            const keel::f32 base_y = TickEngine::DataToScreenY(
-                yLog ? keel::max(yLo, s.baseValue > 0.0 ? s.baseValue : yLo) : s.baseValue,
-                yLo, yHi, yLog, y_rev, pr
-            );
             const keel::u8 alpha = keel::as<keel::u8>(keel::clamp(s.faceAlpha, 0.0f, 1.0f) * 210.0f);
             const Color fill_col = WithPlotAlpha(s.faceColor, alpha);
 
-            VectorPath poly;
-            seg_pts.clear();
-            auto flushArea = [&]() {
-                if (seg_pts.size() < 2u) { seg_pts.clear(); return; }
-                poly.Clear();
-                poly.MoveTo(Vec2(seg_pts[0u].x, base_y));
-                for (keel::usize k = 0u; k < seg_pts.size(); ++k) {
-                    poly.LineTo(seg_pts[k]);
+            auto emitArea = [&](ICanvas& target, Rect mapRect,
+                                keel::f64 mapXLo, keel::f64 mapXHi,
+                                keel::f64 mapYLo, keel::f64 mapYHi,
+                                bool cullMonotonicX) {
+                keel::usize iStart = 0u;
+                keel::usize iEnd = n;
+                if (cullMonotonicX) {
+                    computeMonotonicXSlice(s.x, n, mapXLo, mapXHi, iStart, iEnd);
                 }
-                poly.LineTo(Vec2(seg_pts.back().x, base_y));
-                poly.Close();
-                PathPaint pp{};
-                pp.fillColor = fill_col;
-                pp.renderFill = (s.faceMode != ColorMode::None);
-                canvas.DrawPath(poly, pp);
-                if (s.edgeMode != ColorMode::None && s.lineStyle != LineStyle::None) {
-                    MarkerPainter::DrawStyledPolyline(canvas, seg_pts, s.lineStyle, WithPlotAlpha(s.edgeColor), lw);
-                }
-                seg_pts.clear();
-            };
+                if (iEnd <= iStart + 1u) return;
 
-            for (keel::usize i = 0u; i < n; ++i) {
-                if (!keel::is_finite(s.x[i]) || !keel::is_finite(s.y[i])) {
-                    flushArea();
-                    continue;
+                const keel::f32 localBaseY = TickEngine::DataToScreenY(
+                    yLog ? keel::max(mapYLo, s.baseValue > 0.0 ? s.baseValue : mapYLo) : s.baseValue,
+                    mapYLo, mapYHi, yLog, y_rev, mapRect
+                );
+
+                VectorPath poly;
+                seg_pts.clear();
+                auto flushArea = [&]() {
+                    if (seg_pts.size() < 2u) { seg_pts.clear(); return; }
+                    poly.Clear();
+                    poly.MoveTo(Vec2(seg_pts[0u].x, localBaseY));
+                    for (keel::usize k = 0u; k < seg_pts.size(); ++k) {
+                        poly.LineTo(seg_pts[k]);
+                    }
+                    poly.LineTo(Vec2(seg_pts.back().x, localBaseY));
+                    poly.Close();
+                    PathPaint pp{};
+                    pp.fillColor = fill_col;
+                    pp.renderFill = (s.faceMode != ColorMode::None);
+                    target.DrawPath(poly, pp);
+                    if (s.edgeMode != ColorMode::None && s.lineStyle != LineStyle::None) {
+                        MarkerPainter::DrawStyledPolyline(target, seg_pts, s.lineStyle, WithPlotAlpha(s.edgeColor), lw);
+                    }
+                    seg_pts.clear();
+                };
+
+                for (keel::usize i = iStart; i < iEnd; ++i) {
+                    if (!keel::is_finite(s.x[i]) || !keel::is_finite(s.y[i])) {
+                        flushArea();
+                        continue;
+                    }
+                    seg_pts.push_back(Vec2(
+                        TickEngine::DataToScreenX(s.x[i], mapXLo, mapXHi, ax.xLog, ax.xReverse, mapRect),
+                        TickEngine::DataToScreenY(s.y[i], mapYLo, mapYHi, yLog, y_rev, mapRect)
+                    ));
                 }
-                seg_pts.push_back(mapPt(s.x[i], s.y[i]));
-            }
-            flushArea();
+                flushArea();
+            };
+            renderSignalCachedOrDirect(n, emitArea);
             break;
         }
         case ChartKind::ErrorBar: {

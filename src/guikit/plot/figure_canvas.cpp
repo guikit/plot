@@ -5,6 +5,7 @@
 #include "guikit/graphics/draw_list.hpp"
 #include "guikit/overlays/context_menu.hpp"
 #include "guikit/plot/axes_layout.hpp"
+#include "guikit/plot/decimator.hpp"
 #include "guikit/plot/figure_exporter.hpp"
 #include "guikit/plot/figure_painter.hpp"
 #include "guikit/plot/hit_tester.hpp"
@@ -799,7 +800,54 @@ void HashAxesStateForCache(keel::Fnv1aHasher& h, const AxesInteractiveState& s) 
     return h.state;
 }
 
-[[nodiscard]] bool AxesHasViewportDependentHostLod(const AxesSceneView& ax) noexcept {
+[[nodiscard]] bool IsAxisZoomedInForTile(
+    keel::f64 limLo,
+    keel::f64 limHi,
+    keel::f64 autoLo,
+    keel::f64 autoHi,
+    bool isLog
+) noexcept {
+    if (!keel::is_finite(limLo) || !keel::is_finite(limHi) || !(limHi > limLo) ||
+        !keel::is_finite(autoLo) || !keel::is_finite(autoHi) || !(autoHi > autoLo)) {
+        return false;
+    }
+    if (isLog && (!(limHi > 0.0) || !(autoHi > 0.0))) return false;
+    const keel::f64 uLo = isLog ? keel::log10(keel::max(1e-300, limLo)) : limLo;
+    const keel::f64 uHi = isLog ? keel::log10(keel::max(1e-300, limHi)) : limHi;
+    const keel::f64 aLo = isLog ? keel::log10(keel::max(1e-300, autoLo)) : autoLo;
+    const keel::f64 aHi = isLog ? keel::log10(keel::max(1e-300, autoHi)) : autoHi;
+    const keel::f64 aSpan = aHi - aLo;
+    const keel::f64 uSpan = uHi - uLo;
+    return (aSpan > 1e-12 && uSpan > 0.0 && uSpan < 0.78 * aSpan);
+}
+
+void HashQuantizedTileAxis(keel::Fnv1aHasher& h, keel::f64 limLo, keel::f64 limHi, bool isLog) noexcept {
+    if (!keel::is_finite(limLo) || !keel::is_finite(limHi) || !(limHi > limLo) || (isLog && !(limHi > 0.0))) {
+        h.add_int(0);
+        return;
+    }
+    const keel::f64 uLo = isLog ? keel::log10(keel::max(1e-300, limLo)) : limLo;
+    const keel::f64 uHi = isLog ? keel::log10(keel::max(1e-300, limHi)) : limHi;
+    const keel::f64 uSpan = uHi - uLo;
+    if (!(uSpan > 0.0) || !keel::is_finite(uSpan)) {
+        h.add_int(0);
+        return;
+    }
+    const keel::f64 exp2 = keel::floor(keel::log2(uSpan) + 1e-9);
+    const keel::f64 step = keel::pow(2.0, exp2) * 0.5;
+    if (!(step > 0.0) || !keel::is_finite(step)) {
+        h.add_int(0);
+        return;
+    }
+    h.add_int(keel::round_i64(keel::floor((uLo - 0.5 * uSpan) / step)));
+    h.add_int(keel::round_i64(keel::ceil((uHi + 0.5 * uSpan) / step)));
+    h.add_int(keel::round_i64(exp2));
+}
+
+[[nodiscard]] bool AxesHasViewportDependentHostLod(
+    const AxesSceneView& ax,
+    const AxesInteractiveState* st
+) noexcept {
     if (ax.is3D || ax.polar) return false;
     for (keel::usize s = 0u; s < ax.series.size(); ++s) {
         const SeriesSceneView& sd = ax.series[s];
@@ -809,25 +857,132 @@ void HashAxesStateForCache(keel::Fnv1aHasher& h, const AxesInteractiveState& s) 
             sd.kind == ChartKind::Scatter) {
             return true;
         }
+        if (sd.kind == ChartKind::Surface && !sd.is3D && st != nullptr && st->hasLocalLimits) {
+            const bool ry = sd.rightYAxis && ax.yyEnabled;
+            const bool zoomedX = IsAxisZoomedInForTile(st->xLo, st->xHi, ax.autoXLo, ax.autoXHi, ax.xLog);
+            const bool zoomedY = IsAxisZoomedInForTile(
+                ry ? st->y2Lo : st->yLo,
+                ry ? st->y2Hi : st->yHi,
+                ry ? ax.autoY2Lo : ax.autoYLo,
+                ry ? ax.autoY2Hi : ax.autoYHi,
+                ry ? ax.y2Log : ax.yLog
+            );
+            if (zoomedX || zoomedY) return true;
+        }
     }
     return false;
 }
 
 [[nodiscard]] bool AxesNeedsLiveHostViewportLod(
     const FigureSceneView& scene,
-    const AxesSceneView& draggedAx
+    const AxesSceneView& draggedAx,
+    keel::ArrayRef<AxesInteractiveState> states
 ) noexcept {
-    if (AxesHasViewportDependentHostLod(draggedAx)) return true;
+    auto findState = [&](keel::i32 id) noexcept -> const AxesInteractiveState* {
+        for (keel::usize i = 0u; i < states.size(); ++i) {
+            if (states[i].axesNodeId == id) return &states[i];
+        }
+        return nullptr;
+    };
+    if (AxesHasViewportDependentHostLod(draggedAx, findState(draggedAx.nodeId))) return true;
     if (draggedAx.linkGroupId >= 0) {
         for (keel::usize i = 0u; i < scene.axes.size(); ++i) {
             const AxesSceneView& other = scene.axes[i];
             if (other.nodeId == draggedAx.nodeId) continue;
             if (other.linkGroupId == draggedAx.linkGroupId && (other.linkX || other.linkY)) {
-                if (AxesHasViewportDependentHostLod(other)) return true;
+                if (AxesHasViewportDependentHostLod(other, findState(other.nodeId))) return true;
             }
         }
     }
     return false;
+}
+
+[[nodiscard]] keel::u64 ComputeHostViewportLodHash(
+    const FigureSceneView& scene,
+    keel::ArrayRef<AxesInteractiveState> states
+) noexcept {
+    keel::Fnv1aHasher h;
+    h.add_int(0x484F53544C4F4431ULL);
+    h.add_int(scene.figNodeId);
+    auto findState = [&](keel::i32 id) noexcept -> const AxesInteractiveState* {
+        for (keel::usize i = 0u; i < states.size(); ++i) {
+            if (states[i].axesNodeId == id) return &states[i];
+        }
+        return nullptr;
+    };
+    for (keel::usize i = 0u; i < scene.axes.size(); ++i) {
+        const AxesSceneView& ax = scene.axes[i];
+        if (ax.is3D || ax.polar) continue;
+        const AxesInteractiveState* st = findState(ax.nodeId);
+        if (st == nullptr || !st->hasLocalLimits) continue;
+        bool has1DPreDec = false;
+        bool hasSurfPreDec = false;
+        bool surfY2 = false;
+        bool hasScatterPreDec = false;
+        bool scatterY2 = false;
+        for (keel::usize s = 0u; s < ax.series.size(); ++s) {
+            const SeriesSceneView& sd = ax.series[s];
+            if (!sd.visible || !sd.isPreDecimated) continue;
+            if (sd.kind == ChartKind::Line || sd.kind == ChartKind::Stairs ||
+                sd.kind == ChartKind::Area || sd.kind == ChartKind::Stem) {
+                has1DPreDec = true;
+            } else if (sd.kind == ChartKind::Surface && !sd.is3D) {
+                hasSurfPreDec = true;
+                if (sd.rightYAxis && ax.yyEnabled) surfY2 = true;
+            } else if (sd.kind == ChartKind::Scatter && !sd.is3D) {
+                hasScatterPreDec = true;
+                if (sd.rightYAxis && ax.yyEnabled) scatterY2 = true;
+            }
+        }
+        if (!has1DPreDec && !hasSurfPreDec && !hasScatterPreDec) continue;
+        h.add_int(ax.nodeId);
+        if (has1DPreDec) {
+            const QuantizedAxisTileKey tx = Decimator::ComputeQuantized1DTile(ax.autoXLo, ax.autoXHi, st->xLo, st->xHi, ax.xLog);
+            h.add_int(tx.active ? 1 : 0);
+            h.add_int(tx.scaleExp);
+            h.add_int(tx.qLoIdx);
+            h.add_int(tx.qHiIdx);
+        }
+        if (hasSurfPreDec) {
+            const bool zx = IsAxisZoomedInForTile(st->xLo, st->xHi, ax.autoXLo, ax.autoXHi, ax.xLog);
+            const bool zy = IsAxisZoomedInForTile(
+                surfY2 ? st->y2Lo : st->yLo,
+                surfY2 ? st->y2Hi : st->yHi,
+                surfY2 ? ax.autoY2Lo : ax.autoYLo,
+                surfY2 ? ax.autoY2Hi : ax.autoYHi,
+                surfY2 ? ax.y2Log : ax.yLog
+            );
+            h.add_int(zx ? 1 : 0);
+            h.add_int(zy ? 1 : 0);
+            if (zx) HashQuantizedTileAxis(h, st->xLo, st->xHi, ax.xLog);
+            if (zy) HashQuantizedTileAxis(h, surfY2 ? st->y2Lo : st->yLo, surfY2 ? st->y2Hi : st->yHi, surfY2 ? ax.y2Log : ax.yLog);
+        }
+        if (hasScatterPreDec) {
+            auto hashQuarterSpan = [&](keel::f64 lo, keel::f64 hi, bool isLog) noexcept {
+                if (!keel::is_finite(lo) || !keel::is_finite(hi) || !(hi > lo) || (isLog && !(hi > 0.0))) {
+                    h.add_int(0);
+                    return;
+                }
+                const keel::f64 uLo = isLog ? keel::log10(keel::max(1e-300, lo)) : lo;
+                const keel::f64 uHi = isLog ? keel::log10(keel::max(1e-300, hi)) : hi;
+                const keel::f64 span = uHi - uLo;
+                if (!(span > 0.0) || !keel::is_finite(span)) {
+                    h.add_int(0);
+                    return;
+                }
+                const keel::f64 step = keel::pow(2.0, keel::floor(keel::log2(span) + 1e-9)) * 0.25;
+                if (!(step > 0.0) || !keel::is_finite(step)) {
+                    h.add_int(0);
+                    return;
+                }
+                h.add_int(keel::round_i64(keel::floor(uLo / step)));
+                h.add_int(keel::round_i64(keel::ceil(uHi / step)));
+            };
+            hashQuarterSpan(st->xLo, st->xHi, ax.xLog);
+            hashQuarterSpan(scatterY2 ? st->y2Lo : st->yLo, scatterY2 ? st->y2Hi : st->yHi, scatterY2 ? ax.y2Log : ax.yLog);
+        }
+    }
+    return h.state;
 }
 
 [[nodiscard]] keel::u64 ComputeSceneCacheHash(
@@ -906,6 +1061,7 @@ void FigureCanvas::Reset() noexcept {
     m_hoveredAutoBadgeRight = false;
     CancelPendingWheelCommit();
     m_lastPanLodSec = 0.0;
+    m_lastEmittedHostLodHash = 0u;
     m_baseCache.Invalidate();
     m_surfaceCache.Clear();
     ++m_layerEpoch;
@@ -950,6 +1106,7 @@ void FigureCanvas::SyncStatesFromScene(const FigureSceneView& scene) {
         m_finalizedSceneKey = 0u;
         m_lastNotifiedViewportW = 0u;
         m_lastNotifiedViewportH = 0u;
+        m_lastEmittedHostLodHash = 0u;
         m_hasHoverTip = false;
         m_hoveredSubplotId = -1;
         m_dragMoved = false;
@@ -1089,6 +1246,7 @@ void FigureCanvas::EmitViewportOverrides(const FigureSceneView& scene, IFigureHo
     const keel::u32 vh = keel::max<keel::u32>(64u, keel::as<keel::u32>(m_lastCanvasBounds.h));
     m_lastNotifiedViewportW = vw;
     m_lastNotifiedViewportH = vh;
+    m_lastEmittedHostLodHash = ComputeHostViewportLodHash(scene, m_axesStates.as_ref());
     host->NotifyViewportOverrides(
         scene.figNodeId,
         vw,
@@ -1202,12 +1360,43 @@ void FigureCanvas::RestoreAxesAutoView(const FigureSceneView& scene, keel::i32 a
     }
     st->ClearAllLocalLimits();
     st->autoFitMask = 0u;
+    m_lastEmittedHostLodHash = 0u;
     if (host != nullptr) {
         st->history.clear();
         st->historyPos = 0u;
         PropagateLinkedAxes(scene, *ax, *st);
         m_baseCache.Invalidate();
         host->ResetAxesView(scene.figNodeId, axesId);
+        if (ax->linkGroupId >= 0 && (ax->linkX || ax->linkY)) {
+            for (keel::usize i = 0u; i < scene.axes.size(); ++i) {
+                const AxesSceneView& other = scene.axes[i];
+                if (other.nodeId == axesId || other.linkGroupId != ax->linkGroupId) continue;
+                keel::u8 resetMask = 0u;
+                if (ax->linkX && other.linkX) resetMask |= kAxisMaskX;
+                if (ax->linkY && other.linkY) resetMask |= kAxisMaskY;
+                if (resetMask == 0u) continue;
+                const AxesInteractiveState* ost = FindAxesState(other.nodeId);
+                if (ost == nullptr) continue;
+                if (ost->localLimitMask == 0u && ost->autoFitMask == 0u && !other.is3D) {
+                    host->ResetAxesView(scene.figNodeId, other.nodeId);
+                } else {
+                    FigureStylePatch sp;
+                    sp.op = FigurePatchOp::ResetCategory;
+                    sp.u8Param = keel::to_underlying(StyleResetCategory::Fit);
+                    sp.axisMask = resetMask;
+                    host->ApplyStylePatch(scene.figNodeId, other.nodeId, sp);
+                    if (ost->autoFitMask != 0u) {
+                        AxesLimitsCommit sc;
+                        if ((ost->autoFitMask & kAxisMaskY) != 0u) { sc.hasYLim = true; sc.yLo = ost->yLo; sc.yHi = ost->yHi; }
+                        if (other.yyEnabled && (ost->autoFitMask & kAxisMaskY2) != 0u) { sc.hasY2Lim = true; sc.y2Lo = ost->y2Lo; sc.y2Hi = ost->y2Hi; }
+                        if (sc.hasYLim || sc.hasY2Lim) {
+                            host->CommitAxesLimits(scene.figNodeId, other.nodeId, sc);
+                        }
+                    }
+                }
+            }
+            EmitViewportOverrides(scene, host);
+        }
     } else {
         st->PushHistorySnapshot();
         PropagateLinkedAxes(scene, *ax, *st);
@@ -1232,6 +1421,7 @@ void FigureCanvas::RestoreSingleAxisAutoView(const FigureSceneView& scene, keel:
     if ((axisMask & kAxisMaskR) != 0u) { st->rLo = ax->autoRLo; st->rHi = ax->autoRHi; }
     st->autoFitMask = keel::as<keel::u8>(st->autoFitMask & ~axisMask);
     st->ClearLocalLimitAxes(axisMask);
+    m_lastEmittedHostLodHash = 0u;
     if (st->autoFitMask != 0u) {
         keel::discard(ApplyAutoFitToState(*ax, *st));
     }
@@ -1569,6 +1759,7 @@ FigureCanvasResponse FigureCanvas::Render(
         m_finalizedSceneKey = 0u;
         m_lastNotifiedViewportW = 0u;
         m_lastNotifiedViewportH = 0u;
+        m_lastEmittedHostLodHash = 0u;
         m_hasHoverTip = false;
         m_hoveredSubplotId = -1;
         m_dragMoved = false;
@@ -1769,19 +1960,34 @@ FigureCanvasResponse FigureCanvas::Render(
             }
         }
         if (const AxesInteractiveState* st = FindAxesState(ax.nodeId)) {
-            bool axesHasViewportClientDecimation = false;
+            bool axesHasScatterClientDecimation = false;
+            bool axesHasLineTileDecimation = false;
+            bool axesHasSurfaceTileDecimation = false;
+            bool surfTileY2 = false;
+            const keel::usize max1DClient = keel::as<keel::usize>(keel::clamp<keel::u32>(approxW * 4u, 800u, 8192u));
             for (keel::usize si = 0u; si < ax.series.size(); ++si) {
                 const SeriesSceneView& sd = ax.series[si];
                 if (!sd.visible || sd.isPreDecimated || st->IsSeriesHidden(sd.nodeId)) continue;
                 const bool is2DLineLike = (sd.kind == ChartKind::Line || sd.kind == ChartKind::Stairs || sd.kind == ChartKind::Area) &&
-                                          !ax.polar && !sd.is3D;
-                const bool is2DScatter = (sd.kind == ChartKind::Scatter && !sd.is3D && !ax.polar);
-                if (is2DLineLike || is2DScatter) {
-                    axesHasViewportClientDecimation = true;
+                                          !ax.polar && !sd.is3D &&
+                                          keel::min(sd.x.size(), sd.y.size()) > max1DClient;
+                const bool is2DScatter = (sd.kind == ChartKind::Scatter && !sd.is3D && !ax.polar &&
+                                          keel::min(sd.x.size(), sd.y.size()) > 25000u);
+                const bool is2DDenseSurface = (sd.kind == ChartKind::Surface && !sd.is3D && !ax.is3D && !ax.polar &&
+                                               keel::as<keel::usize>(sd.gridRows) * keel::as<keel::usize>(sd.gridCols) > 131072u);
+                if (is2DScatter) {
+                    axesHasScatterClientDecimation = true;
                     break;
                 }
+                if (is2DLineLike) {
+                    axesHasLineTileDecimation = true;
+                }
+                if (is2DDenseSurface) {
+                    axesHasSurfaceTileDecimation = true;
+                    if (sd.rightYAxis && ax.yyEnabled) surfTileY2 = true;
+                }
             }
-            if (axesHasViewportClientDecimation) {
+            if (axesHasScatterClientDecimation) {
                 fk.add_int(st->hasLocalLimits ? 1 : 0);
                 fk.add_int(st->localLimitMask);
                 if (st->hasLocalLimits) {
@@ -1791,6 +1997,25 @@ FigureCanvasResponse FigureCanvas::Render(
                     hashF64Bits(fk, st->yHi);
                     hashF64Bits(fk, st->y2Lo);
                     hashF64Bits(fk, st->y2Hi);
+                }
+            } else if (axesHasLineTileDecimation || axesHasSurfaceTileDecimation) {
+                fk.add_int(st->hasLocalLimits ? 1 : 0);
+                if (st->hasLocalLimits) {
+                    if (axesHasLineTileDecimation) {
+                        const QuantizedAxisTileKey tx = Decimator::ComputeQuantized1DTile(ax.autoXLo, ax.autoXHi, st->xLo, st->xHi, ax.xLog);
+                        fk.add_int(tx.active ? 1 : 0);
+                        fk.add_int(tx.scaleExp);
+                        fk.add_int(tx.qLoIdx);
+                        fk.add_int(tx.qHiIdx);
+                    } else {
+                        HashQuantizedTileAxis(fk, st->xLo, st->xHi, ax.xLog);
+                    }
+                    if (axesHasSurfaceTileDecimation) {
+                        HashQuantizedTileAxis(fk, st->yLo, st->yHi, ax.yLog);
+                        if (surfTileY2) {
+                            HashQuantizedTileAxis(fk, st->y2Lo, st->y2Hi, ax.y2Log);
+                        }
+                    }
                 }
             }
             fk.add_int(st->hasGridOverride ? 1 : 0);
@@ -3224,12 +3449,15 @@ FigureCanvasResponse FigureCanvas::Render(
                     PropagateLinkedAxes(scene, *dax, *st);
                     m_baseCache.Invalidate();
 
-                    // Live streaming LOD refresh during sustained drag for remote hosts with viewport-dependent series
+                    // Live streaming LOD refresh during sustained drag when a quantized tile boundary changes
                     if (opts.host != nullptr &&
-                        AxesNeedsLiveHostViewportLod(scene, *dax) &&
+                        AxesNeedsLiveHostViewportLod(scene, *dax, m_axesStates.as_ref()) &&
                         (ui.GetCurrentTimeSec() - m_lastPanLodSec) >= 0.05) {
-                        EmitViewportOverrides(scene, opts.host);
-                        m_lastPanLodSec = ui.GetCurrentTimeSec();
+                        const keel::u64 curLodHash = ComputeHostViewportLodHash(scene, m_axesStates.as_ref());
+                        if (curLodHash != m_lastEmittedHostLodHash) {
+                            EmitViewportOverrides(scene, opts.host);
+                            m_lastPanLodSec = ui.GetCurrentTimeSec();
+                        }
                     }
                 }
             } else if (m_dragMode == DragMode::Orbit3D && m_dragMoved) {

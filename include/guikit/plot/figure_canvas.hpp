@@ -180,6 +180,7 @@ private:
     keel::i32 m_wheelAxesId = -1;
     keel::f64 m_lastWheelSec = 0.0;
     keel::f64 m_lastPanLodSec = 0.0;
+    keel::u64 m_lastEmittedHostLodHash = 0u;
 
     bool m_hasHoverReadout = false;
     keel::i32 m_hoverAxesId = -1;

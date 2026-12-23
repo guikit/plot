@@ -376,7 +376,7 @@ void FigurePainter::PaintSingleAxes(
         Cartesian2DRenderer::DrawBackdropAndGrids(canvas, ax, st, box, figBg);
         MatrixContourRenderer::DrawMatrixAndContourSeries(canvas, ax, st, box, figBg, surfaceCache, figData.sceneGeneration);
         StatisticalRenderer::DrawStatisticalSeries(canvas, ax, st, box, figBg);
-        Cartesian2DRenderer::DrawSignalSeries(canvas, ax, st, box, figBg);
+        Cartesian2DRenderer::DrawSignalSeries(canvas, ax, st, box, figBg, surfaceCache, figData.sceneGeneration);
         MatrixContourRenderer::DrawScatterAndQuiverSeries(canvas, ax, st, box);
         Cartesian2DRenderer::DrawTextSeries(canvas, ax, st, box, figBg);
         Cartesian2DRenderer::DrawAxesBorderAndTitles(canvas, ax, st, box, isActive, figBg, activeAccent);
