@@ -552,6 +552,11 @@ struct AxesViewSnapshot {
     keel::f64 rHi = 1.0;
     keel::f64 viewAz = 0.0;
     keel::f64 viewEl = 90.0;
+    keel::f64 zoom3D = 1.0;
+    keel::f64 pan3DX = 0.0;
+    keel::f64 pan3DY = 0.0;
+    bool hasLocalLimits = false;
+    bool hasLocalView = false;
 };
 
 /// Pinned or hovered data-cursor callout card anchored in data space.
@@ -673,6 +678,9 @@ struct AxesInteractiveState {
     keel::f64 rHi = 1.0;
     keel::f64 viewAz = 0.0;
     keel::f64 viewEl = 90.0;
+    keel::f64 zoom3D = 1.0;
+    keel::f64 pan3DX = 0.0;
+    keel::f64 pan3DY = 0.0;
 
     keel::Array<AxesViewSnapshot> history{};
     keel::usize historyPos = 0u;
@@ -760,6 +768,9 @@ struct AxesInteractiveState {
         if (!hasLocalView) {
             viewAz = ax.viewAz;
             viewEl = ax.viewEl;
+            zoom3D = 1.0;
+            pan3DX = 0.0;
+            pan3DY = 0.0;
         }
         if (history.empty()) {
             history.push_back(CurrentSnapshot());
@@ -769,7 +780,7 @@ struct AxesInteractiveState {
 
     [[nodiscard]] AxesViewSnapshot CurrentSnapshot() const noexcept {
         return AxesViewSnapshot{
-            xLo, xHi, yLo, yHi, y2Lo, y2Hi, zLo, zHi, rLo, rHi, viewAz, viewEl
+            xLo, xHi, yLo, yHi, y2Lo, y2Hi, zLo, zHi, rLo, rHi, viewAz, viewEl, zoom3D, pan3DX, pan3DY, hasLocalLimits, hasLocalView
         };
     }
 
@@ -782,8 +793,10 @@ struct AxesInteractiveState {
             const AxesViewSnapshot& prev = history.back();
             if (prev.xLo == snap.xLo && prev.xHi == snap.xHi &&
                 prev.yLo == snap.yLo && prev.yHi == snap.yHi &&
+                prev.zLo == snap.zLo && prev.zHi == snap.zHi &&
                 prev.rLo == snap.rLo && prev.rHi == snap.rHi &&
-                prev.viewAz == snap.viewAz && prev.viewEl == snap.viewEl) {
+                prev.viewAz == snap.viewAz && prev.viewEl == snap.viewEl &&
+                prev.zoom3D == snap.zoom3D && prev.pan3DX == snap.pan3DX && prev.pan3DY == snap.pan3DY) {
                 return;
             }
         }
@@ -794,7 +807,16 @@ struct AxesInteractiveState {
         historyPos = history.size() - 1u;
     }
 
-    void ApplySnapshot(const AxesViewSnapshot& s) noexcept {
+    void ApplySnapshotFrom(const AxesViewSnapshot& prev, const AxesViewSnapshot& s) noexcept {
+        const bool limitsChanged =
+            (prev.xLo != s.xLo || prev.xHi != s.xHi ||
+             prev.yLo != s.yLo || prev.yHi != s.yHi ||
+             prev.y2Lo != s.y2Lo || prev.y2Hi != s.y2Hi ||
+             prev.zLo != s.zLo || prev.zHi != s.zHi ||
+             prev.rLo != s.rLo || prev.rHi != s.rHi);
+        const bool viewChanged =
+            (prev.viewAz != s.viewAz || prev.viewEl != s.viewEl ||
+             prev.zoom3D != s.zoom3D || prev.pan3DX != s.pan3DX || prev.pan3DY != s.pan3DY);
         xLo = s.xLo;
         xHi = s.xHi;
         yLo = s.yLo;
@@ -807,9 +829,16 @@ struct AxesInteractiveState {
         rHi = s.rHi;
         viewAz = s.viewAz;
         viewEl = s.viewEl;
-        hasLocalLimits = true;
-        hasLocalView = true;
-        lodRefreshNeeded = true;
+        zoom3D = s.zoom3D;
+        pan3DX = s.pan3DX;
+        pan3DY = s.pan3DY;
+        hasLocalLimits = s.hasLocalLimits || limitsChanged;
+        hasLocalView = s.hasLocalView || viewChanged;
+        lodRefreshNeeded = hasLocalLimits;
+    }
+
+    void ApplySnapshot(const AxesViewSnapshot& s) noexcept {
+        ApplySnapshotFrom(CurrentSnapshot(), s);
     }
 
     [[nodiscard]] bool CanUndo() const noexcept {
@@ -822,15 +851,17 @@ struct AxesInteractiveState {
 
     bool Undo() noexcept {
         if (!CanUndo()) return false;
+        const AxesViewSnapshot prev = history[historyPos];
         --historyPos;
-        ApplySnapshot(history[historyPos]);
+        ApplySnapshotFrom(prev, history[historyPos]);
         return true;
     }
 
     bool Redo() noexcept {
         if (!CanRedo()) return false;
+        const AxesViewSnapshot prev = history[historyPos];
         ++historyPos;
-        ApplySnapshot(history[historyPos]);
+        ApplySnapshotFrom(prev, history[historyPos]);
         return true;
     }
 };

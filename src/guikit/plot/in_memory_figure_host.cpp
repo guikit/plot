@@ -76,6 +76,7 @@ void InMemoryFigureHost::CommitAxesLimits(keel::i32 figId, keel::i32 axesId, con
     if (doc == nullptr) return;
     AxesDocument* ax = doc->FindAxes(axesId);
     if (ax == nullptr) return;
+    ax->CaptureBaselineIfNeeded();
     if (commit.hasXLim && commit.xHi > commit.xLo) {
         ax->xLo = commit.xLo;
         ax->xHi = commit.xHi;
@@ -105,14 +106,22 @@ void InMemoryFigureHost::ResetAxesView(keel::i32 figId, keel::i32 axesId) {
     if (doc == nullptr) return;
     AxesDocument* ax = doc->FindAxes(axesId);
     if (ax == nullptr) return;
-    ax->hasExplicitXLim = false;
-    ax->hasExplicitYLim = false;
-    ax->hasExplicitY2Lim = false;
-    ax->hasExplicitZLim = false;
-    ax->hasExplicitRLim = false;
+    ax->CaptureBaselineIfNeeded();
+    const auto& b = ax->baseline;
+    ax->hasExplicitXLim = b.hasExplicitXLim;
+    ax->hasExplicitYLim = b.hasExplicitYLim;
+    ax->hasExplicitY2Lim = b.hasExplicitY2Lim;
+    ax->hasExplicitZLim = b.hasExplicitZLim;
+    ax->hasExplicitRLim = b.hasExplicitRLim;
+    ax->xLo = b.xLo; ax->xHi = b.xHi;
+    ax->yLo = b.yLo; ax->yHi = b.yHi;
+    ax->y2Lo = b.y2Lo; ax->y2Hi = b.y2Hi;
+    ax->zLo = b.zLo; ax->zHi = b.zHi;
+    ax->rLo = b.rLo; ax->rHi = b.rHi;
+    ax->tightLimits = b.tightLimits;
     if (ax->is3D) {
-        ax->viewAz = -37.5;
-        ax->viewEl = 30.0;
+        ax->viewAz = b.viewAz;
+        ax->viewEl = b.viewEl;
     }
     doc->TouchGeneration();
     ++m_sceneGen;
@@ -123,6 +132,7 @@ void InMemoryFigureHost::CommitAxesView3D(keel::i32 figId, keel::i32 axesId, kee
     if (doc == nullptr) return;
     AxesDocument* ax = doc->FindAxes(axesId);
     if (ax == nullptr) return;
+    ax->CaptureBaselineIfNeeded();
     ax->viewAz = azDeg;
     ax->viewEl = elDeg;
     doc->TouchGeneration();

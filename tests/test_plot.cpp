@@ -3807,6 +3807,7 @@ void TestHardware3DBatchedContourAndRetainedGpuCache() {
 
         AxesInteractiveState state;
         state.axesNodeId = view.axes[0u].nodeId;
+        state.SyncFromSceneIfIdle(view.axes[0u]);
         Surface3DRenderer::DrawAxes3D(spy, view.axes[0u], state, boxes[0u], false, Color(255u, 255u, 255u, 255u));
         Check(spy.drawScene3DCount == 1u, "Surface3DRenderer emits single batched DrawScene3D pass");
         Check(spy.opaqueVertexCount > 1000u && spy.opaqueIndexCount > 3000u,
@@ -4729,6 +4730,346 @@ int main(int argc, char** argv) { // keel-lint: ignore
                   fin.axes[0u].legendEntries[0u].faceMode == ColorMode::Fixed &&
                   fin.axes[0u].legendEntries[0u].faceColor.r == 217u,
                   "Scatter auto-legend preserves LineStyle::None and fixed markerFaceColor");
+        }
+    }
+
+    // 3D camera wheel zoom (decoupled from data limits, cursor-anchored, undo/redo, reset) + 6-plane cube clipping
+    {
+        using namespace guikit;
+        using namespace guikit::plot;
+
+        constexpr keel::u32 kM = 28u;
+        keel::Array<keel::f64> xm, ym, zm;
+        for (keel::u32 i = 0u; i < kM; ++i) {
+            const keel::f64 v = -4.0 + 8.0 * keel::as<keel::f64>(i) / (kM - 1u);
+            xm.push_back(v);
+            ym.push_back(v);
+        }
+        for (keel::u32 r = 0u; r < kM; ++r) {
+            for (keel::u32 c = 0u; c < kM; ++c) {
+                const keel::f64 rm = keel::sqrt(xm[c] * xm[c] + ym[r] * ym[r]) + 1e-9;
+                zm.push_back(keel::sin(2.1 * rm) / (0.55 * rm + 0.4));
+            }
+        }
+
+        // 1. Wheel zoom keeps [XLim, YLim, ZLim] unchanged, updates zoom3D/pan3D, undo/redo & reset work
+        {
+            FigureDocument doc;
+            auto& ax = doc.AddAxes("Surfc Zoom");
+            ax.SetView3D(-37.5, 30.0);
+            ax.AddSurfc(xm.as_ref(), ym.as_ref(), zm.as_ref(), kM, kM, 10u);
+
+            keel::Arena arena(512u * 1024u);
+            const FigureSceneView view = doc.BuildView(arena);
+            FigureCanvas fc;
+            Context ui;
+            NullCanvas nullCanvas;
+            FigureCanvasOptions opts;
+
+            ui.BeginFrame({480.0f, 360.0f});
+            keel::discard(fc.Render(ui, view, opts));
+            ui.EndFrame(nullCanvas);
+
+            Check(!fc.InteractiveStates().empty() && !fc.LayoutBoxes().empty(), "3D wheel zoom initializes state and layout");
+            const keel::f64 origXLo = fc.InteractiveStates()[0u].xLo;
+            const keel::f64 origXHi = fc.InteractiveStates()[0u].xHi;
+            const keel::f64 origYLo = fc.InteractiveStates()[0u].yLo;
+            const keel::f64 origYHi = fc.InteractiveStates()[0u].yHi;
+            const keel::f64 origZLo = fc.InteractiveStates()[0u].zLo;
+            const keel::f64 origZHi = fc.InteractiveStates()[0u].zHi;
+            const Rect pr = fc.LayoutBoxes()[0u].plotRect;
+            const Vec2 offCenter(pr.x + pr.w * 0.72f, pr.y + pr.h * 0.32f);
+
+            ui.BeginFrame({480.0f, 360.0f});
+            ui.OnMouseMove(offCenter);
+            ui.OnMouseWheel(0.0f, 1.0f);
+            keel::discard(fc.Render(ui, view, opts));
+            ui.EndFrame(nullCanvas);
+
+            const AxesInteractiveState& stAfter = fc.InteractiveStates()[0u];
+            Check(keel::abs(stAfter.xLo - origXLo) < 1e-9 && keel::abs(stAfter.xHi - origXHi) < 1e-9 &&
+                  keel::abs(stAfter.yLo - origYLo) < 1e-9 && keel::abs(stAfter.yHi - origYHi) < 1e-9 &&
+                  keel::abs(stAfter.zLo - origZLo) < 1e-9 && keel::abs(stAfter.zHi - origZHi) < 1e-9,
+                  "3D wheel zoom leaves XLim/YLim/ZLim unchanged");
+            Check(stAfter.zoom3D > 1.0 && (keel::abs(stAfter.pan3DX) > 1e-4 || keel::abs(stAfter.pan3DY) > 1e-4),
+                  "3D off-center wheel zoom increases zoom3D and adjusts pan3DX/Y");
+
+            // Flush debounced history snapshot
+            ui.AdvanceTime(0.2);
+            ui.BeginFrame({480.0f, 360.0f});
+            keel::discard(fc.Render(ui, view, opts));
+            ui.EndFrame(nullCanvas);
+
+            const keel::f64 zoomedVal = fc.InteractiveStates()[0u].zoom3D;
+            Check(fc.InteractiveStates()[0u].CanUndo(), "3D wheel zoom pushes undo history snapshot");
+            fc.ApplyHistoryStep(view, false, nullptr);
+            Check(keel::abs(fc.InteractiveStates()[0u].zoom3D - 1.0) < 1e-9 &&
+                  keel::abs(fc.InteractiveStates()[0u].pan3DX) < 1e-9 &&
+                  keel::abs(fc.InteractiveStates()[0u].pan3DY) < 1e-9,
+                  "3D wheel zoom Undo restores zoom3D=1 and pan3D=0");
+            fc.ApplyHistoryStep(view, true, nullptr);
+            Check(keel::abs(fc.InteractiveStates()[0u].zoom3D - zoomedVal) < 1e-9,
+                  "3D wheel zoom Redo restores zoomed camera scale");
+
+            fc.RestoreAxesAutoView(view, view.axes[0u].nodeId, nullptr);
+            Check(keel::abs(fc.InteractiveStates()[0u].zoom3D - 1.0) < 1e-9 &&
+                  keel::abs(fc.InteractiveStates()[0u].pan3DX) < 1e-9 &&
+                  keel::abs(fc.InteractiveStates()[0u].pan3DY) < 1e-9,
+                  "RestoreAxesAutoView resets 3D camera zoom and pan");
+        }
+
+        // 2. 6-plane cube clipping keeps outer corners of canvas pure white when surfc exceeds limits
+        {
+            FigureDocument doc;
+            auto& ax = doc.AddAxes("Clipped Surfc");
+            ax.SetView3D(-37.5, 30.0);
+            ax.SetXLim(-1.5, 1.5).SetYLim(-1.5, 1.5).SetZLim(-0.2, 0.6);
+            ax.AddSurfc(xm.as_ref(), ym.as_ref(), zm.as_ref(), kM, kM, 10u);
+
+            keel::Arena arena(512u * 1024u);
+            const FigureSceneView view = doc.BuildView(arena);
+            keel::Array<keel::u32> pixels;
+            constexpr keel::u32 kW = 480u;
+            constexpr keel::u32 kH = 360u;
+            const bool okPng = FigureExporter::RenderPngPixels(view, kW, kH, pixels);
+            Check(okPng && pixels.size() == keel::as<keel::usize>(kW) * keel::as<keel::usize>(kH),
+                  "Clipped surfc renders PNG pixels");
+
+            auto isWhite = [&](keel::u32 x, keel::u32 y) -> bool {
+                const keel::u32 px = pixels[keel::as<keel::usize>(y) * kW + x];
+                return (px & 0x00FFFFFFu) == 0x00FFFFFFu;
+            };
+            Check(isWhite(12u, 12u) && isWhite(kW - 12u, 12u) && isWhite(12u, kH - 12u) && isWhite(kW - 12u, kH - 12u),
+                  "Clipped surfc leaves outer corners pure white");
+            Check(isWhite(70u, 80u) && isWhite(kW - 70u, 80u) && isWhite(70u, kH - 60u) && isWhite(kW - 70u, kH - 60u),
+                  "Clipped surfc does not bleed outside 3D box walls");
+
+            keel::usize interiorNonWhite = 0u;
+            for (keel::u32 y = kH / 3u; y < (kH * 2u) / 3u; y += 3u) {
+                for (keel::u32 x = kW / 3u; x < (kW * 2u) / 3u; x += 3u) {
+                    if (!isWhite(x, y)) ++interiorNonWhite;
+                }
+            }
+            Check(interiorNonWhite > 50u, "Clipped surfc still renders interior geometry inside cube");
+        }
+
+        // 3. Tool dispatch (default 3D Orbit, explicit Pan -> 3D pan, Orbit3D on 2D -> 2D pan) + Undo keeps hasLocalLimits false
+        {
+            FigureDocument doc;
+            auto& ax = doc.AddAxes("3D Tools");
+            ax.SetView3D(36.0, 26.0);
+            ax.AddSurfc(xm.as_ref(), ym.as_ref(), zm.as_ref(), kM, kM, 10u);
+            keel::Arena arena(512u * 1024u);
+            const FigureSceneView view = doc.BuildView(arena);
+
+            FigureCanvas fc;
+            Context ui;
+            NullCanvas nullCanvas;
+            FigureCanvasOptions opts;
+
+            ui.BeginFrame({480.0f, 360.0f});
+            keel::discard(fc.Render(ui, view, opts));
+            ui.EndFrame(nullCanvas);
+
+            const Rect pr = fc.LayoutBoxes()[0u].plotRect;
+            const Vec2 startPt = pr.Center();
+
+            // Default tool on 3D orbits
+            ui.BeginFrame({480.0f, 360.0f});
+            ui.OnMouseMove(startPt);
+            ui.OnMouseDown(MouseButton::Left);
+            keel::discard(fc.Render(ui, view, opts));
+            ui.EndFrame(nullCanvas);
+
+            ui.BeginFrame({480.0f, 360.0f});
+            ui.OnMouseMove({startPt.x + 50.0f, startPt.y - 20.0f});
+            keel::discard(fc.Render(ui, view, opts));
+            ui.EndFrame(nullCanvas);
+
+            ui.BeginFrame({480.0f, 360.0f});
+            ui.OnMouseUp(MouseButton::Left);
+            keel::discard(fc.Render(ui, view, opts));
+            ui.EndFrame(nullCanvas);
+
+            Check(keel::abs(fc.InteractiveStates()[0u].viewAz - 36.0) > 5.0,
+                  "Default left-drag on 3D axes orbits camera");
+            Check(!fc.InteractiveStates()[0u].hasLocalLimits,
+                  "3D orbit does not set hasLocalLimits");
+
+            // Wheel zoom + Undo keeps hasLocalLimits == false
+            ui.BeginFrame({480.0f, 360.0f});
+            ui.OnMouseMove(startPt);
+            ui.OnMouseWheel(0.0f, 1.0f);
+            keel::discard(fc.Render(ui, view, opts));
+            ui.EndFrame(nullCanvas);
+            ui.AdvanceTime(0.2);
+            ui.BeginFrame({480.0f, 360.0f});
+            keel::discard(fc.Render(ui, view, opts));
+            ui.EndFrame(nullCanvas);
+            fc.ApplyHistoryStep(view, false, nullptr);
+            Check(!fc.InteractiveStates()[0u].hasLocalLimits,
+                  "3D camera zoom Undo keeps hasLocalLimits false");
+
+            // Explicit Pan tool on 3D pans camera without changing viewAz
+            const keel::f64 azBeforePan = fc.InteractiveStates()[0u].viewAz;
+            fc.SetActiveTool(PlotTool::Pan);
+            ui.AdvanceTime(1.0);
+            ui.BeginFrame({480.0f, 360.0f});
+            ui.OnMouseMove(startPt);
+            ui.OnMouseDown(MouseButton::Left);
+            keel::discard(fc.Render(ui, view, opts));
+            ui.EndFrame(nullCanvas);
+
+            ui.BeginFrame({480.0f, 360.0f});
+            ui.OnMouseMove({startPt.x + 40.0f, startPt.y + 25.0f});
+            keel::discard(fc.Render(ui, view, opts));
+            ui.EndFrame(nullCanvas);
+
+            ui.BeginFrame({480.0f, 360.0f});
+            ui.OnMouseUp(MouseButton::Left);
+            keel::discard(fc.Render(ui, view, opts));
+            ui.EndFrame(nullCanvas);
+
+            Check(keel::abs(fc.InteractiveStates()[0u].viewAz - azBeforePan) < 1e-6 &&
+                  keel::abs(fc.InteractiveStates()[0u].pan3DX) > 0.05 &&
+                  keel::abs(fc.InteractiveStates()[0u].pan3DY) > 0.05,
+                  "Explicit PlotTool::Pan left-drag pans 3D camera without orbiting");
+
+            // Orbit3D on a 2D axes falls back to 2D pan
+            FigureDocument doc2d;
+            auto& ax2 = doc2d.AddAxes("2D Fallback");
+            const keel::f64 x2[2] = {0.0, 10.0};
+            const keel::f64 y2[2] = {0.0, 10.0};
+            ax2.AddLine("l", keel::ArrayRef<keel::f64>(x2, 2u), keel::ArrayRef<keel::f64>(y2, 2u));
+            ax2.SetXLim(0.0, 10.0).SetYLim(0.0, 10.0);
+            keel::Arena arena2d(64u * 1024u);
+            const FigureSceneView view2d = doc2d.BuildView(arena2d);
+            FigureCanvas fc2d;
+            fc2d.SetActiveTool(PlotTool::Orbit3D);
+            ui.AdvanceTime(1.0);
+
+            ui.BeginFrame({480.0f, 360.0f});
+            keel::discard(fc2d.Render(ui, view2d, opts));
+            ui.EndFrame(nullCanvas);
+            const Rect pr2 = fc2d.LayoutBoxes()[0u].plotRect;
+            const Vec2 c2 = pr2.Center();
+
+            ui.BeginFrame({480.0f, 360.0f});
+            ui.OnMouseMove(c2);
+            ui.OnMouseDown(MouseButton::Left);
+            keel::discard(fc2d.Render(ui, view2d, opts));
+            ui.EndFrame(nullCanvas);
+            ui.BeginFrame({480.0f, 360.0f});
+            ui.OnMouseMove({c2.x + 50.0f, c2.y});
+            keel::discard(fc2d.Render(ui, view2d, opts));
+            ui.EndFrame(nullCanvas);
+            ui.BeginFrame({480.0f, 360.0f});
+            ui.OnMouseUp(MouseButton::Left);
+            keel::discard(fc2d.Render(ui, view2d, opts));
+            ui.EndFrame(nullCanvas);
+            Check(fc2d.InteractiveStates()[0u].xLo < -0.1,
+                  "PlotTool::Orbit3D on 2D axes falls back to 2D pan");
+        }
+
+        // 4. Custom SetView3D(36, 26) baseline restored via InMemoryFigureHost::ResetAxesView
+        {
+            InMemoryFigureHost host;
+            auto& fig = host.AddFigure("Custom View 3D");
+            auto& ax = fig.AddAxes("Surfc");
+            ax.SetView3D(36.0, 26.0);
+            ax.AddSurfc(xm.as_ref(), ym.as_ref(), zm.as_ref(), kM, kM, 10u);
+            host.CommitAxesView3D(fig.figNodeId, ax.nodeId, 110.0, 12.0);
+            Check(keel::abs(ax.viewAz - 110.0) < 1e-9 && keel::abs(ax.viewEl - 12.0) < 1e-9,
+                  "CommitAxesView3D updates camera angle");
+
+            keel::Arena arena(256u * 1024u);
+            FigureSceneView v1{};
+            Check(host.TryGetFigureScene(fig.figNodeId, fig.generation, arena, v1), "TryGetFigureScene ok");
+            FigureCanvas fc;
+            Context ui;
+            NullCanvas nullCanvas;
+            ui.BeginFrame({480.0f, 360.0f});
+            keel::discard(fc.Render(ui, v1, {.host = &host}));
+            ui.EndFrame(nullCanvas);
+            fc.RestoreAxesAutoView(v1, ax.nodeId, &host);
+            Check(keel::abs(ax.viewAz - 36.0) < 1e-9 && keel::abs(ax.viewEl - 26.0) < 1e-9,
+                  "RestoreAxesAutoView + InMemoryFigureHost restores custom SetView3D(36, 26) baseline");
+        }
+
+        // 5. Standalone C++ toolbar Fit resets zoom3D (preserving viewAz/El) and View preset sets Top (XY)
+        {
+            FigureDocument doc;
+            auto& ax = doc.AddAxes("Standalone 3D Toolbar");
+            ax.SetView3D(25.0, 35.0);
+            ax.AddSurfc(xm.as_ref(), ym.as_ref(), zm.as_ref(), kM, kM, 10u);
+            keel::Arena arena(512u * 1024u);
+            const FigureSceneView view = doc.BuildView(arena);
+
+            FigureCanvas fc;
+            FigureCanvasOptions opts;
+            opts.showToolbar = true;
+            opts.host = nullptr;
+
+            guikit::TestDriver drv({900.0f, 520.0f});
+            drv.Mount([&](guikit::Context& ui) {
+                keel::discard(fc.Render(ui, view, opts));
+            });
+            drv.Settle(2u);
+
+            fc.ApplyStepZoom(view, 0.5, nullptr);
+            const Vec2 c3d = fc.LayoutBoxes()[0u].plotRect.Center();
+            drv.Drag(c3d, {c3d.x + 50.0f, c3d.y - 25.0f});
+            drv.Settle(2u);
+            const keel::f64 rotatedAz = fc.InteractiveStates()[0u].viewAz;
+            const keel::f64 rotatedEl = fc.InteractiveStates()[0u].viewEl;
+            Check(fc.InteractiveStates()[0u].zoom3D > 1.5 && keel::abs(rotatedAz - 25.0) > 5.0,
+                  "Standalone 3D ApplyStepZoom and orbit adjust camera");
+
+            drv.Click(drv.GetBounds("Fit").Center());
+            drv.Settle(2u);
+            drv.Click(drv.GetBounds("All").Center());
+            drv.Settle(2u);
+            Check(keel::abs(fc.InteractiveStates()[0u].zoom3D - 1.0) < 1e-9 &&
+                  keel::abs(fc.InteractiveStates()[0u].viewAz - rotatedAz) < 1e-9 &&
+                  keel::abs(fc.InteractiveStates()[0u].viewEl - rotatedEl) < 1e-9,
+                  "Standalone toolbar Fit->All resets zoom3D while preserving viewAz/viewEl");
+
+            drv.Click(drv.GetBounds("View").Center());
+            drv.Settle(2u);
+            drv.Click(drv.GetBounds("Top (XY)").Center());
+            drv.Settle(2u);
+            Check(keel::abs(fc.InteractiveStates()[0u].viewAz - 0.0) < 1e-9 &&
+                  keel::abs(fc.InteractiveStates()[0u].viewEl - 90.0) < 1e-9 &&
+                  keel::abs(fc.InteractiveStates()[0u].zoom3D - 1.0) < 1e-9,
+                  "Standalone toolbar View->Top (XY) sets viewAz=0, viewEl=90");
+        }
+
+        // 6. 3D ChartKind::Text with textClip=true outside cube is culled
+        {
+            FigureDocument doc3d;
+            auto& ax = doc3d.AddAxes("3D Text Clip");
+            ax.is3D = true;
+            ax.SetXLim(0.0, 10.0).SetYLim(0.0, 10.0).SetZLim(0.0, 10.0);
+            auto& t = ax.AddText(15.0, 5.0, "OUT", Color(33u, 33u, 33u, 255u), 12.0f);
+            t.z.push_back(5.0);
+            t.textClip = true;
+            t.textBox = true;
+            t.textMargin = 4.0f;
+            t.faceMode = ColorMode::Fixed;
+            t.faceColor = Color(102u, 153u, 204u, 255u);
+            t.edgeMode = ColorMode::None;
+
+            keel::Arena arena(64u * 1024u);
+            keel::Array<keel::u32> px;
+            const bool ok = FigureExporter::RenderPngPixels(doc3d.BuildView(arena), 320u, 240u, px);
+            keel::usize blueHits = 0u;
+            for (keel::u32 p : px) {
+                const keel::u32 r = p & 0xFFu;
+                const keel::u32 g = (p >> 8u) & 0xFFu;
+                const keel::u32 b = (p >> 16u) & 0xFFu;
+                if (r >= 94u && r <= 112u && g >= 145u && g <= 163u && b >= 196u && b <= 214u) ++blueHits;
+            }
+            Check(ok && blueHits == 0u, "3D ChartKind::Text with textClip=true outside limits is culled");
         }
     }
 

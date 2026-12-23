@@ -37,6 +37,9 @@ struct FigureToolbarOptions {
     const AxesSceneView* activeAxes = nullptr;
     bool anyAxes3D = false;
     PlotTool activeTool = PlotTool::Pan;
+    bool hasActiveViewOverride = false;
+    keel::f64 activeViewAz = -37.5;
+    keel::f64 activeViewEl = 30.0;
     ExportBackgroundMode exportBgMode = ExportBackgroundMode::AsShown;
     bool canBack = false;
     bool canForward = false;

@@ -181,10 +181,12 @@ struct Camera3D {
     const keel::f32 avail_w = keel::max(24.0f, pr.w - 2.0f * pad_x);
     const keel::f32 avail_h = keel::max(24.0f, pr.h - 2.0f * pad_y);
 
-    cam.scale_px = keel::min(avail_w / keel::as<keel::f32>(span_u), avail_h / keel::as<keel::f32>(span_v));
+    const keel::f32 base_scale = keel::min(avail_w / keel::as<keel::f32>(span_u), avail_h / keel::as<keel::f32>(span_v));
+    const keel::f32 zoom_f = keel::clamp(keel::as<keel::f32>(st.zoom3D), 0.25f, 16.0f);
+    cam.scale_px = base_scale * zoom_f;
     cam.center_px = {
-        pr.x + pr.w * 0.5f - keel::as<keel::f32>(0.5 * (u_min + u_max)) * cam.scale_px,
-        pr.y + pr.h * 0.5f + keel::as<keel::f32>(0.5 * (v_min + v_max)) * cam.scale_px
+        pr.x + pr.w * 0.5f + keel::as<keel::f32>(st.pan3DX) * pr.w - keel::as<keel::f32>(0.5 * (u_min + u_max)) * cam.scale_px,
+        pr.y + pr.h * 0.5f + keel::as<keel::f32>(st.pan3DY) * pr.h + keel::as<keel::f32>(0.5 * (v_min + v_max)) * cam.scale_px
     };
     return cam;
 }
@@ -581,6 +583,210 @@ void triangulatePolygon3D(
     }
 }
 
+constexpr keel::f64 kCubeClipEps = 1e-5;
+constexpr keel::u8 kOutXMin = 1u;
+constexpr keel::u8 kOutXMax = 2u;
+constexpr keel::u8 kOutYMin = 4u;
+constexpr keel::u8 kOutYMax = 8u;
+constexpr keel::u8 kOutZMin = 16u;
+constexpr keel::u8 kOutZMax = 32u;
+
+[[nodiscard]] keel::u8 cubeOutcode(Vec3 p, Vec3 bh) noexcept {
+    keel::u8 code = 0u;
+    if (p.x < -bh.x - kCubeClipEps) code |= kOutXMin;
+    else if (p.x > bh.x + kCubeClipEps) code |= kOutXMax;
+    if (p.y < -bh.y - kCubeClipEps) code |= kOutYMin;
+    else if (p.y > bh.y + kCubeClipEps) code |= kOutYMax;
+    if (p.z < -bh.z - kCubeClipEps) code |= kOutZMin;
+    else if (p.z > bh.z + kCubeClipEps) code |= kOutZMax;
+    return code;
+}
+
+[[nodiscard]] bool clipSegmentToCube(
+    Vec3 a, Vec3 b, Vec3 bh,
+    Vec3& outA, Vec3& outB,
+    keel::f64* outT0 = nullptr, keel::f64* outT1 = nullptr
+) noexcept {
+    const keel::f64 d[3] = {b.x - a.x, b.y - a.y, b.z - a.z};
+    const keel::f64 p0[3] = {a.x, a.y, a.z};
+    const keel::f64 lo[3] = {-bh.x, -bh.y, -bh.z};
+    const keel::f64 hi[3] = {bh.x, bh.y, bh.z};
+    keel::f64 t0 = 0.0;
+    keel::f64 t1 = 1.0;
+    for (keel::usize axis = 0u; axis < 3u; ++axis) {
+        if (keel::abs(d[axis]) < 1e-15) {
+            if (p0[axis] < lo[axis] - kCubeClipEps || p0[axis] > hi[axis] + kCubeClipEps) {
+                return false;
+            }
+        } else {
+            keel::f64 ta = (lo[axis] - p0[axis]) / d[axis];
+            keel::f64 tb = (hi[axis] - p0[axis]) / d[axis];
+            if (ta > tb) {
+                const keel::f64 tmp = ta; ta = tb; tb = tmp;
+            }
+            if (ta > t0) t0 = ta;
+            if (tb < t1) t1 = tb;
+            if (t0 > t1) return false;
+        }
+    }
+    if (outT0 != nullptr) *outT0 = t0;
+    if (outT1 != nullptr) *outT1 = t1;
+    outA = {a.x + d[0] * t0, a.y + d[1] * t0, a.z + d[2] * t0};
+    outB = {a.x + d[0] * t1, a.y + d[1] * t1, a.z + d[2] * t1};
+    return true;
+}
+
+struct CubeColVert {
+    Vec3 pos{};
+    keel::f32 r = 0.0f;
+    keel::f32 g = 0.0f;
+    keel::f32 b = 0.0f;
+    keel::f32 a = 255.0f;
+};
+
+[[nodiscard]] CubeColVert makeCubeColVert(Vec3 pos, Color col) noexcept {
+    return CubeColVert{
+        pos,
+        keel::as<keel::f32>(col.r),
+        keel::as<keel::f32>(col.g),
+        keel::as<keel::f32>(col.b),
+        keel::as<keel::f32>(col.a)
+    };
+}
+
+[[nodiscard]] Color cubeColVertColor(const CubeColVert& v) noexcept {
+    return Color(
+        keel::as<keel::u8>(keel::clamp(keel::round_i64(keel::as<keel::f64>(v.r)), keel::i64(0), keel::i64(255))),
+        keel::as<keel::u8>(keel::clamp(keel::round_i64(keel::as<keel::f64>(v.g)), keel::i64(0), keel::i64(255))),
+        keel::as<keel::u8>(keel::clamp(keel::round_i64(keel::as<keel::f64>(v.b)), keel::i64(0), keel::i64(255))),
+        keel::as<keel::u8>(keel::clamp(keel::round_i64(keel::as<keel::f64>(v.a)), keel::i64(0), keel::i64(255)))
+    );
+}
+
+[[nodiscard]] CubeColVert lerpCubeColVert(const CubeColVert& a, const CubeColVert& b, keel::f64 t) noexcept {
+    const keel::f32 tf = keel::as<keel::f32>(t);
+    return CubeColVert{
+        {a.pos.x + (b.pos.x - a.pos.x) * t, a.pos.y + (b.pos.y - a.pos.y) * t, a.pos.z + (b.pos.z - a.pos.z) * t},
+        a.r + (b.r - a.r) * tf,
+        a.g + (b.g - a.g) * tf,
+        a.b + (b.b - a.b) * tf,
+        a.a + (b.a - a.a) * tf
+    };
+}
+
+[[nodiscard]] keel::usize clipPolygonToCube(
+    const CubeColVert* inVerts,
+    keel::usize inCount,
+    Vec3 bh,
+    keel::StaticArray<CubeColVert, 24>& outVerts
+) noexcept {
+    if (inCount < 3u) return 0u;
+    keel::StaticArray<CubeColVert, 24> bufA{};
+    keel::StaticArray<CubeColVert, 24> bufB{};
+    keel::usize n = keel::min(inCount, keel::usize(24u));
+    for (keel::usize i = 0u; i < n; ++i) bufA[i] = inVerts[i];
+
+    auto clipAxisPlane = [](const keel::StaticArray<CubeColVert, 24>& src, keel::usize srcN,
+                            keel::StaticArray<CubeColVert, 24>& dst,
+                            keel::usize axis, keel::f64 bound, keel::f64 sign) noexcept -> keel::usize {
+        if (srcN == 0u) return 0u;
+        auto coord = [axis](const Vec3& p) noexcept -> keel::f64 {
+            return (axis == 0u) ? p.x : ((axis == 1u) ? p.y : p.z);
+        };
+        keel::usize outN = 0u;
+        CubeColVert prev = src[srcN - 1u];
+        keel::f64 prevD = (coord(prev.pos) - bound) * sign;
+        bool prevIn = (prevD >= -kCubeClipEps);
+        for (keel::usize i = 0u; i < srcN; ++i) {
+            const CubeColVert cur = src[i];
+            const keel::f64 curD = (coord(cur.pos) - bound) * sign;
+            const bool curIn = (curD >= -kCubeClipEps);
+            if (curIn) {
+                if (!prevIn && outN < 24u) {
+                    const keel::f64 denom = prevD - curD;
+                    const keel::f64 t = (keel::abs(denom) > 1e-15) ? keel::clamp(prevD / denom, 0.0, 1.0) : 0.0;
+                    dst[outN++] = lerpCubeColVert(prev, cur, t);
+                }
+                if (outN < 24u) dst[outN++] = cur;
+            } else if (prevIn && outN < 24u) {
+                const keel::f64 denom = prevD - curD;
+                const keel::f64 t = (keel::abs(denom) > 1e-15) ? keel::clamp(prevD / denom, 0.0, 1.0) : 0.0;
+                dst[outN++] = lerpCubeColVert(prev, cur, t);
+            }
+            prev = cur;
+            prevD = curD;
+            prevIn = curIn;
+        }
+        return outN;
+    };
+
+    n = clipAxisPlane(bufA, n, bufB, 0u, -bh.x, 1.0);
+    n = clipAxisPlane(bufB, n, bufA, 0u, bh.x, -1.0);
+    n = clipAxisPlane(bufA, n, bufB, 1u, -bh.y, 1.0);
+    n = clipAxisPlane(bufB, n, bufA, 1u, bh.y, -1.0);
+    n = clipAxisPlane(bufA, n, bufB, 2u, -bh.z, 1.0);
+    n = clipAxisPlane(bufB, n, outVerts, 2u, bh.z, -1.0);
+    return (n >= 3u) ? n : 0u;
+}
+
+void emitClippedCubePoly(
+    const Camera3D& cam,
+    const CubeColVert* verts,
+    keel::usize count,
+    keel::Array<Vertex3D>& opaque_verts,
+    keel::Array<keel::u32>& opaque_idx,
+    keel::Array<TranslucentTri3D>& trans_tris
+) {
+    if (count < 3u) return;
+    keel::StaticArray<Vertex3D, 24> pv{};
+    bool all_opaque = true;
+    bool any_visible = false;
+    for (keel::usize i = 0u; i < count; ++i) {
+        keel::f32 dp = 0.0f;
+        const Vec2 sp = cam.projectCube(verts[i].pos, &dp);
+        const Color col = cubeColVertColor(verts[i]);
+        if (col.a < 250u) all_opaque = false;
+        if (col.a > 0u) any_visible = true;
+        pv[i] = Vertex3D{sp, dp, col};
+    }
+    if (!any_visible) return;
+    if (all_opaque) {
+        const keel::u32 base = keel::as<keel::u32>(opaque_verts.size());
+        for (keel::usize i = 0u; i < count; ++i) opaque_verts.push_back(pv[i]);
+        for (keel::usize i = 1u; i + 1u < count; ++i) {
+            opaque_idx.push_back(base);
+            opaque_idx.push_back(base + keel::as<keel::u32>(i));
+            opaque_idx.push_back(base + keel::as<keel::u32>(i + 1u));
+        }
+    } else {
+        for (keel::usize i = 1u; i + 1u < count; ++i) {
+            const keel::f32 d = (pv[0u].depth + pv[i].depth + pv[i + 1u].depth) * (1.0f / 3.0f);
+            trans_tris.push_back(TranslucentTri3D{pv[0u], pv[i], pv[i + 1u], d});
+        }
+    }
+}
+
+void emitClippedLine3D(
+    const Camera3D& cam,
+    Vec3 a, Vec3 b,
+    keel::f32 bias,
+    LineStyle style,
+    Color col,
+    keel::f32 width,
+    keel::Array<Line3D>& out_lines
+) {
+    const keel::u8 oa = cubeOutcode(a, cam.box_half);
+    const keel::u8 ob = cubeOutcode(b, cam.box_half);
+    if ((oa & ob) != 0u) return;
+    Vec3 ca = a;
+    Vec3 cb = b;
+    if ((oa | ob) != 0u && !clipSegmentToCube(a, b, cam.box_half, ca, cb)) return;
+    keel::f32 da = 0.0f, db = 0.0f;
+    const Vec2 pa = cam.projectCube(ca, &da);
+    const Vec2 pb = cam.projectCube(cb, &db);
+    emitStyledLine3D(pa, pb, da + bias, db + bias, style, col, width, out_lines);
+}
+
 } // namespace
 
 void Surface3DRenderer::DrawAxes3D(
@@ -614,6 +820,30 @@ void Surface3DRenderer::DrawAxes3D(
     const keel::f64 back_y = (cam.view_dir.y >= 0.0) ? -hy : hy;
     const keel::f64 front_y = -back_y;
     const keel::f64 back_z = (cam.view_dir.z >= 0.0) ? -hz : hz;
+
+    Rect clipRect3D = (box.cellBoundRect.w > 8.0f && box.cellBoundRect.h > 8.0f)
+        ? box.cellBoundRect
+        : Rect(pr.x - 28.0f, pr.y, pr.w + 52.0f, pr.h + 24.0f);
+    const keel::f32 minClipTop = pr.y - 2.0f;
+    if (clipRect3D.y < minClipTop) {
+        const keel::f32 delta = minClipTop - clipRect3D.y;
+        clipRect3D.y = minClipTop;
+        clipRect3D.h = keel::max(4.0f, clipRect3D.h - delta);
+    }
+    if (box.hasColorbar && box.colorbarRect.w > 2.0f && box.colorbarRect.h > 2.0f) {
+        if (box.colorbarHorizontal) {
+            const keel::f32 maxBottom = box.colorbarRect.y - 4.0f;
+            if (clipRect3D.Bottom() > maxBottom) {
+                clipRect3D.h = keel::max(4.0f, maxBottom - clipRect3D.y);
+            }
+        } else {
+            const keel::f32 maxRight = box.colorbarRect.x - 4.0f;
+            if (clipRect3D.Right() > maxRight) {
+                clipRect3D.w = keel::max(4.0f, maxRight - clipRect3D.x);
+            }
+        }
+    }
+    canvas.PushClip(clipRect3D);
 
     // 1. Back 3 walls of 3D Plot Box (single batched DrawTriangles call, zero DrawPath)
     if (ax.visible) {
@@ -742,9 +972,13 @@ void Surface3DRenderer::DrawAxes3D(
     keel::Array<Vec2> grid_px;
     keel::Array<keel::f32> grid_depth;
     keel::Array<keel::u8> grid_valid;
+    keel::Array<keel::u8> grid_outcode;
     keel::Array<Vec3> grid_nrm;
     keel::Array<keel::u32> grid_vert_map;
+    keel::Array<Color> grid_vcol;
     keel::Array<Vertex3D> patch_ring;
+    keel::Array<Vec3> patch_cube;
+    keel::Array<Color> patch_col;
     keel::Array<keel::usize> ear_idx;
 
     for (keel::usize si = 0u; si < ax.series.size(); ++si) {
@@ -772,6 +1006,8 @@ void Surface3DRenderer::DrawAxes3D(
             grid_px.resize(total);
             grid_depth.resize(total);
             grid_valid.resize(total);
+            grid_outcode.resize(total);
+            keel::u8 any_outcode = 0u;
 
             for (keel::usize r = 0u; r < rows; ++r) {
                 for (keel::usize c = 0u; c < cols; ++c) {
@@ -779,16 +1015,21 @@ void Surface3DRenderer::DrawAxes3D(
                     const keel::f64 zv = s.z[idx];
                     if (!keel::is_finite(zv)) {
                         grid_valid[idx] = 0u;
+                        grid_outcode[idx] = 0u;
                         continue;
                     }
                     const Vec3 cp = cam.dataToCube(gridCoordX3D(s, r, c, cols), gridCoordY3D(s, r, c, cols), zv);
                     if (!keel::is_finite(cp.x) || !keel::is_finite(cp.y) || !keel::is_finite(cp.z)) {
                         grid_valid[idx] = 0u;
+                        grid_outcode[idx] = 0u;
                         continue;
                     }
                     grid_cube[idx] = cp;
                     grid_px[idx] = cam.projectCube(cp, &grid_depth[idx]);
                     grid_valid[idx] = 1u;
+                    const keel::u8 oc = cubeOutcode(cp, cam.box_half);
+                    grid_outcode[idx] = oc;
+                    any_outcode |= oc;
                 }
             }
 
@@ -797,6 +1038,7 @@ void Surface3DRenderer::DrawAxes3D(
                     // Smooth central-difference vertex normals + shared-vertex Gouraud mesh (zero seams!)
                     grid_nrm.resize(total);
                     grid_vert_map.resize(total);
+                    if (any_outcode != 0u) grid_vcol.resize(total);
                     opaque_verts.reserve(opaque_verts.size() + total);
                     opaque_idx.reserve(opaque_idx.size() + (rows - 1u) * (cols - 1u) * 6u);
 
@@ -821,24 +1063,58 @@ void Surface3DRenderer::DrawAxes3D(
                             if (is_shaded) {
                                 vc = applyBlinnPhong(vc, nrm, light_dir, cam.view_dir);
                             }
+                            if (any_outcode != 0u) grid_vcol[idx] = vc;
                             grid_vert_map[idx] = keel::as<keel::u32>(opaque_verts.size());
                             opaque_verts.push_back(Vertex3D{grid_px[idx], grid_depth[idx], vc});
                         }
                     }
 
-                    for (keel::usize r = 0u; r + 1u < rows; ++r) {
-                        for (keel::usize c = 0u; c + 1u < cols; ++c) {
-                            const keel::usize i00 = r * cols + c;
-                            const keel::usize i01 = r * cols + (c + 1u);
-                            const keel::usize i11 = (r + 1u) * cols + (c + 1u);
-                            const keel::usize i10 = (r + 1u) * cols + c;
-                            if (!grid_valid[i00] || !grid_valid[i01] || !grid_valid[i11] || !grid_valid[i10]) continue;
-                            opaque_idx.push_back(grid_vert_map[i00]);
-                            opaque_idx.push_back(grid_vert_map[i01]);
-                            opaque_idx.push_back(grid_vert_map[i11]);
-                            opaque_idx.push_back(grid_vert_map[i00]);
-                            opaque_idx.push_back(grid_vert_map[i11]);
-                            opaque_idx.push_back(grid_vert_map[i10]);
+                    if (any_outcode == 0u) {
+                        for (keel::usize r = 0u; r + 1u < rows; ++r) {
+                            for (keel::usize c = 0u; c + 1u < cols; ++c) {
+                                const keel::usize i00 = r * cols + c;
+                                const keel::usize i01 = r * cols + (c + 1u);
+                                const keel::usize i11 = (r + 1u) * cols + (c + 1u);
+                                const keel::usize i10 = (r + 1u) * cols + c;
+                                if (!grid_valid[i00] || !grid_valid[i01] || !grid_valid[i11] || !grid_valid[i10]) continue;
+                                opaque_idx.push_back(grid_vert_map[i00]);
+                                opaque_idx.push_back(grid_vert_map[i01]);
+                                opaque_idx.push_back(grid_vert_map[i11]);
+                                opaque_idx.push_back(grid_vert_map[i00]);
+                                opaque_idx.push_back(grid_vert_map[i11]);
+                                opaque_idx.push_back(grid_vert_map[i10]);
+                            }
+                        }
+                    } else {
+                        keel::StaticArray<CubeColVert, 24> clipped{};
+                        for (keel::usize r = 0u; r + 1u < rows; ++r) {
+                            for (keel::usize c = 0u; c + 1u < cols; ++c) {
+                                const keel::usize i00 = r * cols + c;
+                                const keel::usize i01 = r * cols + (c + 1u);
+                                const keel::usize i11 = (r + 1u) * cols + (c + 1u);
+                                const keel::usize i10 = (r + 1u) * cols + c;
+                                if (!grid_valid[i00] || !grid_valid[i01] || !grid_valid[i11] || !grid_valid[i10]) continue;
+                                const keel::u8 ocAnd = grid_outcode[i00] & grid_outcode[i01] & grid_outcode[i11] & grid_outcode[i10];
+                                if (ocAnd != 0u) continue;
+                                const keel::u8 ocOr = grid_outcode[i00] | grid_outcode[i01] | grid_outcode[i11] | grid_outcode[i10];
+                                if (ocOr == 0u) {
+                                    opaque_idx.push_back(grid_vert_map[i00]);
+                                    opaque_idx.push_back(grid_vert_map[i01]);
+                                    opaque_idx.push_back(grid_vert_map[i11]);
+                                    opaque_idx.push_back(grid_vert_map[i00]);
+                                    opaque_idx.push_back(grid_vert_map[i11]);
+                                    opaque_idx.push_back(grid_vert_map[i10]);
+                                } else {
+                                    const CubeColVert q[4] = {
+                                        makeCubeColVert(grid_cube[i00], grid_vcol[i00]),
+                                        makeCubeColVert(grid_cube[i01], grid_vcol[i01]),
+                                        makeCubeColVert(grid_cube[i11], grid_vcol[i11]),
+                                        makeCubeColVert(grid_cube[i10], grid_vcol[i10])
+                                    };
+                                    const keel::usize nClip = clipPolygonToCube(q, 4u, cam.box_half, clipped);
+                                    if (nClip >= 3u) emitClippedCubePoly(cam, clipped.data(), nClip, opaque_verts, opaque_idx, trans_tris);
+                                }
+                            }
                         }
                     }
                 } else {
@@ -846,6 +1122,7 @@ void Surface3DRenderer::DrawAxes3D(
                         opaque_verts.reserve(opaque_verts.size() + (rows - 1u) * (cols - 1u) * 4u);
                         opaque_idx.reserve(opaque_idx.size() + (rows - 1u) * (cols - 1u) * 6u);
                     }
+                    keel::StaticArray<CubeColVert, 24> clipped{};
                     for (keel::usize r = 0u; r + 1u < rows; ++r) {
                         for (keel::usize c = 0u; c + 1u < cols; ++c) {
                             const keel::usize i00 = r * cols + c;
@@ -853,6 +1130,9 @@ void Surface3DRenderer::DrawAxes3D(
                             const keel::usize i11 = (r + 1u) * cols + (c + 1u);
                             const keel::usize i10 = (r + 1u) * cols + c;
                             if (!grid_valid[i00] || !grid_valid[i01] || !grid_valid[i11] || !grid_valid[i10]) continue;
+                            const keel::u8 ocAnd = grid_outcode[i00] & grid_outcode[i01] & grid_outcode[i11] & grid_outcode[i10];
+                            if (ocAnd != 0u) continue;
+                            const keel::u8 ocOr = grid_outcode[i00] | grid_outcode[i01] | grid_outcode[i11] | grid_outcode[i10];
 
                             const Vec3 nrm = cross3(sub3(grid_cube[i01], grid_cube[i00]), sub3(grid_cube[i10], grid_cube[i00]));
                             if (is_interp) {
@@ -861,13 +1141,25 @@ void Surface3DRenderer::DrawAxes3D(
                                     Color vc = SampleColormapLut(ax.colormapLut, cv, clo, chi, alpha);
                                     return is_shaded ? applyBlinnPhong(vc, nrm, light_dir, cam.view_dir) : vc;
                                 };
-                                emitQuad3D(
-                                    Vertex3D{grid_px[i00], grid_depth[i00], vColor(i00)},
-                                    Vertex3D{grid_px[i01], grid_depth[i01], vColor(i01)},
-                                    Vertex3D{grid_px[i11], grid_depth[i11], vColor(i11)},
-                                    Vertex3D{grid_px[i10], grid_depth[i10], vColor(i10)},
-                                    opaque_verts, opaque_idx, trans_tris
-                                );
+                                const Color c00 = vColor(i00), c01 = vColor(i01), c11 = vColor(i11), c10 = vColor(i10);
+                                if (ocOr == 0u) {
+                                    emitQuad3D(
+                                        Vertex3D{grid_px[i00], grid_depth[i00], c00},
+                                        Vertex3D{grid_px[i01], grid_depth[i01], c01},
+                                        Vertex3D{grid_px[i11], grid_depth[i11], c11},
+                                        Vertex3D{grid_px[i10], grid_depth[i10], c10},
+                                        opaque_verts, opaque_idx, trans_tris
+                                    );
+                                } else {
+                                    const CubeColVert q[4] = {
+                                        makeCubeColVert(grid_cube[i00], c00),
+                                        makeCubeColVert(grid_cube[i01], c01),
+                                        makeCubeColVert(grid_cube[i11], c11),
+                                        makeCubeColVert(grid_cube[i10], c10)
+                                    };
+                                    const keel::usize nClip = clipPolygonToCube(q, 4u, cam.box_half, clipped);
+                                    if (nClip >= 3u) emitClippedCubePoly(cam, clipped.data(), nClip, opaque_verts, opaque_idx, trans_tris);
+                                }
                             } else {
                                 const keel::f64 cv = has_cdata ? s.cdata[i00] : (0.25 * (s.z[i00] + s.z[i01] + s.z[i11] + s.z[i10]));
                                 Color fc = (s.faceMode == ColorMode::Fixed)
@@ -876,13 +1168,24 @@ void Surface3DRenderer::DrawAxes3D(
                                 if (is_shaded) {
                                     fc = applyBlinnPhong(fc, nrm, light_dir, cam.view_dir);
                                 }
-                                emitQuad3D(
-                                    Vertex3D{grid_px[i00], grid_depth[i00], fc},
-                                    Vertex3D{grid_px[i01], grid_depth[i01], fc},
-                                    Vertex3D{grid_px[i11], grid_depth[i11], fc},
-                                    Vertex3D{grid_px[i10], grid_depth[i10], fc},
-                                    opaque_verts, opaque_idx, trans_tris
-                                );
+                                if (ocOr == 0u) {
+                                    emitQuad3D(
+                                        Vertex3D{grid_px[i00], grid_depth[i00], fc},
+                                        Vertex3D{grid_px[i01], grid_depth[i01], fc},
+                                        Vertex3D{grid_px[i11], grid_depth[i11], fc},
+                                        Vertex3D{grid_px[i10], grid_depth[i10], fc},
+                                        opaque_verts, opaque_idx, trans_tris
+                                    );
+                                } else {
+                                    const CubeColVert q[4] = {
+                                        makeCubeColVert(grid_cube[i00], fc),
+                                        makeCubeColVert(grid_cube[i01], fc),
+                                        makeCubeColVert(grid_cube[i11], fc),
+                                        makeCubeColVert(grid_cube[i10], fc)
+                                    };
+                                    const keel::usize nClip = clipPolygonToCube(q, 4u, cam.box_half, clipped);
+                                    if (nClip >= 3u) emitClippedCubePoly(cam, clipped.data(), nClip, opaque_verts, opaque_idx, trans_tris);
+                                }
                             }
                         }
                     }
@@ -896,28 +1199,31 @@ void Surface3DRenderer::DrawAxes3D(
                 const bool flat_edge = (s.edgeMode != ColorMode::Fixed);
                 lines_3d.reserve(lines_3d.size() + rows * (cols - 1u) + (rows - 1u) * cols);
 
+                auto emitEdge = [&](keel::usize a, keel::usize b) {
+                    if (!grid_valid[a] || !grid_valid[b]) return;
+                    const keel::u8 oa = grid_outcode[a];
+                    const keel::u8 ob = grid_outcode[b];
+                    if ((oa & ob) != 0u) return;
+                    const Color ec = flat_edge
+                        ? SampleColormapLut(ax.colormapLut, 0.5 * ((has_cdata ? s.cdata[a] : s.z[a]) + (has_cdata ? s.cdata[b] : s.z[b])), clo, chi, 240u)
+                        : WithPlotAlpha(s.edgeColor, ea);
+                    if ((oa | ob) == 0u) {
+                        emitStyledLine3D(grid_px[a], grid_px[b], grid_depth[a] + bias, grid_depth[b] + bias, s.lineStyle, ec, ew, lines_3d);
+                    } else {
+                        emitClippedLine3D(cam, grid_cube[a], grid_cube[b], bias, s.lineStyle, ec, ew, lines_3d);
+                    }
+                };
+
                 // Deduplicated horizontal edges
                 for (keel::usize r = 0u; r < rows; ++r) {
                     for (keel::usize c = 0u; c + 1u < cols; ++c) {
-                        const keel::usize a = r * cols + c;
-                        const keel::usize b = r * cols + (c + 1u);
-                        if (!grid_valid[a] || !grid_valid[b]) continue;
-                        const Color ec = flat_edge
-                            ? SampleColormapLut(ax.colormapLut, 0.5 * ((has_cdata ? s.cdata[a] : s.z[a]) + (has_cdata ? s.cdata[b] : s.z[b])), clo, chi, 240u)
-                            : WithPlotAlpha(s.edgeColor, ea);
-                        emitStyledLine3D(grid_px[a], grid_px[b], grid_depth[a] + bias, grid_depth[b] + bias, s.lineStyle, ec, ew, lines_3d);
+                        emitEdge(r * cols + c, r * cols + (c + 1u));
                     }
                 }
                 // Deduplicated vertical edges
                 for (keel::usize r = 0u; r + 1u < rows; ++r) {
                     for (keel::usize c = 0u; c < cols; ++c) {
-                        const keel::usize a = r * cols + c;
-                        const keel::usize b = (r + 1u) * cols + c;
-                        if (!grid_valid[a] || !grid_valid[b]) continue;
-                        const Color ec = flat_edge
-                            ? SampleColormapLut(ax.colormapLut, 0.5 * ((has_cdata ? s.cdata[a] : s.z[a]) + (has_cdata ? s.cdata[b] : s.z[b])), clo, chi, 240u)
-                            : WithPlotAlpha(s.edgeColor, ea);
-                        emitStyledLine3D(grid_px[a], grid_px[b], grid_depth[a] + bias, grid_depth[b] + bias, s.lineStyle, ec, ew, lines_3d);
+                        emitEdge(r * cols + c, (r + 1u) * cols + c);
                     }
                 }
             }
@@ -975,10 +1281,7 @@ void Surface3DRenderer::DrawAxes3D(
                             return {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t};
                         };
                         auto emitSeg3 = [&](Vec3 a, Vec3 b) {
-                            keel::f32 da = 0.0f, db = 0.0f;
-                            const Vec2 pa = cam.projectCube(a, &da);
-                            const Vec2 pb = cam.projectCube(b, &db);
-                            emitStyledLine3D(pa, pb, da + bias, db + bias, s.lineStyle, lc, lw, lines_3d);
+                            emitClippedLine3D(cam, a, b, bias, s.lineStyle, lc, lw, lines_3d);
                         };
 
                         const Vec3 eb = lerp3(p0, p1, z0, z1);
@@ -1012,12 +1315,17 @@ void Surface3DRenderer::DrawAxes3D(
                 for (keel::usize c = 0u; c < nby; ++c) {
                     const keel::f64 cnt = s.z[r * nby + c];
                     if (!keel::is_finite(cnt) || cnt <= 0.0) continue;
+                    const keel::f64 bx0 = keel::max(s.aux1[r], state.xLo);
+                    const keel::f64 bx1 = keel::min(s.aux1[r + 1u], state.xHi);
+                    const keel::f64 by0 = keel::max(s.aux2[c], state.yLo);
+                    const keel::f64 by1 = keel::min(s.aux2[c + 1u], state.yHi);
+                    const keel::f64 bz0 = keel::max(0.0, state.zLo);
+                    const keel::f64 bz1 = keel::min(cnt, state.zHi);
+                    if (bx1 <= bx0 || by1 <= by0 || bz1 <= bz0) continue;
                     const Color fc = SampleColormapLut(ax.colormapLut, cnt, clo, chi, keel::max<keel::u8>(200u, alpha));
                     emitBox3DPrism(
                         cam, light_dir,
-                        s.aux1[r], s.aux1[r + 1u],
-                        s.aux2[c], s.aux2[c + 1u],
-                        keel::max(0.0, state.zLo), cnt,
+                        bx0, bx1, by0, by1, bz0, bz1,
                         fc, ec, opaque_verts, opaque_idx, lines_3d, trans_tris
                     );
                 }
@@ -1036,9 +1344,13 @@ void Surface3DRenderer::DrawAxes3D(
 
             for (keel::usize f = 0u; f < nf; ++f) {
                 patch_ring.clear();
+                patch_cube.clear();
+                patch_col.clear();
                 const keel::usize base = f * vpf;
                 Vec3 face_p0{}, face_p1{}, face_p2{};
                 keel::usize valid_cnt = 0u;
+                keel::u8 faceOcOr = 0u;
+                keel::u8 faceOcAnd = 0x3Fu;
                 for (keel::usize k = 0u; k < vpf && (base + k) < s.x.size() && (base + k) < s.y.size(); ++k) {
                     const keel::f64 xv = s.x[base + k];
                     const keel::f64 yv = s.y[base + k];
@@ -1051,8 +1363,10 @@ void Surface3DRenderer::DrawAxes3D(
                     else if (valid_cnt == 2u) face_p2 = cp;
                     ++valid_cnt;
 
-                    keel::f32 dp = 0.0f;
-                    const Vec2 sp = cam.projectCube(cp, &dp);
+                    const keel::u8 oc = cubeOutcode(cp, cam.box_half);
+                    faceOcOr |= oc;
+                    faceOcAnd &= oc;
+
                     Color vc = WithPlotAlpha(s.faceColor, alpha);
                     if (per_vertex_c) {
                         vc = SampleColormapLut(ax.colormapLut, s.cdata[base + k], clo, chi, alpha);
@@ -1063,32 +1377,76 @@ void Surface3DRenderer::DrawAxes3D(
                     } else if (s.faceMode != ColorMode::Fixed && !s.cdata.empty()) {
                         vc = SampleColormapLut(ax.colormapLut, s.cdata[0u], clo, chi, alpha);
                     }
-                    patch_ring.push_back(Vertex3D{sp, dp, vc});
+                    patch_cube.push_back(cp);
+                    patch_col.push_back(vc);
                 }
-                if (patch_ring.size() < 3u) continue;
+                if (patch_cube.size() < 3u || faceOcAnd != 0u) continue;
 
                 // Subtle face shading for non-curtain 3D patches
                 if (has_fill && valid_cnt >= 3u && vpf <= 4u) {
                     const Vec3 nrm = cross3(sub3(face_p1, face_p0), sub3(face_p2, face_p0));
-                    for (keel::usize k = 0u; k < patch_ring.size(); ++k) {
-                        patch_ring[k].color = applyBlinnPhong(patch_ring[k].color, nrm, light_dir, cam.view_dir);
+                    for (keel::usize k = 0u; k < patch_col.size(); ++k) {
+                        patch_col[k] = applyBlinnPhong(patch_col[k], nrm, light_dir, cam.view_dir);
                     }
                 }
 
-                if (has_fill) {
-                    triangulatePolygon3D(patch_ring.as_ref(), opaque_verts, opaque_idx, trans_tris, ear_idx);
-                }
-                if (has_edge) {
-                    const keel::f32 ew = keel::max(0.75f, s.lineWidth);
-                    const keel::f32 bias = has_fill ? 0.0025f : 0.0f;
-                    const bool flat_edge = (s.edgeMode == ColorMode::Flat || s.edgeMode == ColorMode::Interp);
-                    for (keel::usize k = 0u; k < patch_ring.size(); ++k) {
-                        const Vertex3D& a = patch_ring[k];
-                        const Vertex3D& b = patch_ring[(k + 1u) % patch_ring.size()];
-                        const Color ec = flat_edge
-                            ? Color::Lerp(a.color, b.color, 0.5f).WithAlpha(240u)
-                            : WithPlotAlpha(s.edgeColor, 225u);
-                        emitStyledLine3D(a.pos, b.pos, a.depth + bias, b.depth + bias, s.lineStyle, ec, ew, lines_3d);
+                if (faceOcOr == 0u) {
+                    for (keel::usize k = 0u; k < patch_cube.size(); ++k) {
+                        keel::f32 dp = 0.0f;
+                        const Vec2 sp = cam.projectCube(patch_cube[k], &dp);
+                        patch_ring.push_back(Vertex3D{sp, dp, patch_col[k]});
+                    }
+                    if (has_fill) {
+                        triangulatePolygon3D(patch_ring.as_ref(), opaque_verts, opaque_idx, trans_tris, ear_idx);
+                    }
+                    if (has_edge) {
+                        const keel::f32 ew = keel::max(0.75f, s.lineWidth);
+                        const keel::f32 bias = has_fill ? 0.0025f : 0.0f;
+                        const bool flat_edge = (s.edgeMode == ColorMode::Flat || s.edgeMode == ColorMode::Interp);
+                        for (keel::usize k = 0u; k < patch_ring.size(); ++k) {
+                            const Vertex3D& a = patch_ring[k];
+                            const Vertex3D& b = patch_ring[(k + 1u) % patch_ring.size()];
+                            const Color ec = flat_edge
+                                ? Color::Lerp(a.color, b.color, 0.5f).WithAlpha(240u)
+                                : WithPlotAlpha(s.edgeColor, 225u);
+                            emitStyledLine3D(a.pos, b.pos, a.depth + bias, b.depth + bias, s.lineStyle, ec, ew, lines_3d);
+                        }
+                    }
+                } else {
+                    if (has_fill) {
+                        if (patch_cube.size() <= 24u) {
+                            keel::StaticArray<CubeColVert, 24> inV{};
+                            keel::StaticArray<CubeColVert, 24> clipped{};
+                            for (keel::usize k = 0u; k < patch_cube.size(); ++k) {
+                                inV[k] = makeCubeColVert(patch_cube[k], patch_col[k]);
+                            }
+                            const keel::usize nClip = clipPolygonToCube(inV.data(), patch_cube.size(), cam.box_half, clipped);
+                            if (nClip >= 3u) emitClippedCubePoly(cam, clipped.data(), nClip, opaque_verts, opaque_idx, trans_tris);
+                        } else {
+                            // Clip triangulated fan/faces against cube for large arbitrary patches
+                            for (keel::usize k = 1u; k + 1u < patch_cube.size(); ++k) {
+                                const CubeColVert tri[3] = {
+                                    makeCubeColVert(patch_cube[0u], patch_col[0u]),
+                                    makeCubeColVert(patch_cube[k], patch_col[k]),
+                                    makeCubeColVert(patch_cube[k + 1u], patch_col[k + 1u])
+                                };
+                                keel::StaticArray<CubeColVert, 24> clipped{};
+                                const keel::usize nClip = clipPolygonToCube(tri, 3u, cam.box_half, clipped);
+                                if (nClip >= 3u) emitClippedCubePoly(cam, clipped.data(), nClip, opaque_verts, opaque_idx, trans_tris);
+                            }
+                        }
+                    }
+                    if (has_edge) {
+                        const keel::f32 ew = keel::max(0.75f, s.lineWidth);
+                        const keel::f32 bias = has_fill ? 0.0025f : 0.0f;
+                        const bool flat_edge = (s.edgeMode == ColorMode::Flat || s.edgeMode == ColorMode::Interp);
+                        for (keel::usize k = 0u; k < patch_cube.size(); ++k) {
+                            const keel::usize kn = (k + 1u) % patch_cube.size();
+                            const Color ec = flat_edge
+                                ? Color::Lerp(patch_col[k], patch_col[kn], 0.5f).WithAlpha(240u)
+                                : WithPlotAlpha(s.edgeColor, 225u);
+                            emitClippedLine3D(cam, patch_cube[k], patch_cube[kn], bias, s.lineStyle, ec, ew, lines_3d);
+                        }
                     }
                 }
             }
@@ -1110,10 +1468,7 @@ void Surface3DRenderer::DrawAxes3D(
                     const Vec3 c0 = cam.dataToCube(s.x[i], s.y[i], z0);
                     const Vec3 c1 = cam.dataToCube(s.x[i + 1u], s.y[i + 1u], z1);
                     if (!keel::is_finite(c0.x) || !keel::is_finite(c1.x)) continue;
-                    keel::f32 d0 = 0.0f, d1 = 0.0f;
-                    const Vec2 p0 = cam.projectCube(c0, &d0);
-                    const Vec2 p1 = cam.projectCube(c1, &d1);
-                    emitStyledLine3D(p0, p1, d0 + 0.002f, d1 + 0.002f, s.lineStyle, lcol, lw, lines_3d);
+                    emitClippedLine3D(cam, c0, c1, 0.002f, s.lineStyle, lcol, lw, lines_3d);
                 }
             }
             if (!s.marker.empty()) {
@@ -1123,8 +1478,10 @@ void Surface3DRenderer::DrawAxes3D(
                 for (keel::usize i = 0u; i < n; i += stride) {
                     const keel::f64 zv = (i < s.z.size()) ? s.z[i] : 0.0;
                     if (!keel::is_finite(s.x[i]) || !keel::is_finite(s.y[i]) || !keel::is_finite(zv)) continue;
+                    const Vec3 cp = cam.dataToCube(s.x[i], s.y[i], zv);
+                    if (!keel::is_finite(cp.x) || !keel::is_finite(cp.y) || !keel::is_finite(cp.z) || cubeOutcode(cp, cam.box_half) != 0u) continue;
                     keel::f32 dp = 0.0f;
-                    const Vec2 mp = cam.projectCube(cam.dataToCube(s.x[i], s.y[i], zv), &dp);
+                    const Vec2 mp = cam.projectCube(cp, &dp);
                     emitMarker3D(mp, dp, s.marker, 0.5f * s.markerSize, lcol, true, mf, fill_mk, lw, opaque_verts, opaque_idx, lines_3d, trans_tris);
                 }
             }
@@ -1137,8 +1494,10 @@ void Surface3DRenderer::DrawAxes3D(
             for (keel::usize i = 0u; i < n; ++i) {
                 const keel::f64 zv = (i < s.z.size()) ? s.z[i] : 0.0;
                 if (!keel::is_finite(s.x[i]) || !keel::is_finite(s.y[i]) || !keel::is_finite(zv)) continue;
+                const Vec3 cp = cam.dataToCube(s.x[i], s.y[i], zv);
+                if (!keel::is_finite(cp.x) || !keel::is_finite(cp.y) || !keel::is_finite(cp.z) || cubeOutcode(cp, cam.box_half) != 0u) continue;
                 keel::f32 dp = 0.0f;
-                const Vec2 mp = cam.projectCube(cam.dataToCube(s.x[i], s.y[i], zv), &dp);
+                const Vec2 mp = cam.projectCube(cp, &dp);
                 keel::f32 diam = keel::clamp(s.markerSize, 3.0f, 36.0f);
                 if (i < s.sizes.size() && keel::is_finite(s.sizes[i]) && s.sizes[i] > 0.0) {
                     diam = keel::clamp(keel::as<keel::f32>(keel::sqrt(s.sizes[i])) * 1.15f, 2.0f, 52.0f);
@@ -1174,15 +1533,19 @@ void Surface3DRenderer::DrawAxes3D(
             for (keel::usize i = 0u; i < n; ++i) {
                 const keel::f64 zv = (i < s.z.size()) ? s.z[i] : 0.0;
                 if (!keel::is_finite(s.x[i]) || !keel::is_finite(s.y[i]) || !keel::is_finite(zv)) continue;
-                keel::f32 d0 = 0.0f, d1 = 0.0f;
-                const Vec2 p_base = cam.projectCube(cam.dataToCube(s.x[i], s.y[i], s.baseValue), &d0);
-                const Vec2 p_tip = cam.projectCube(cam.dataToCube(s.x[i], s.y[i], zv), &d1);
-                emitStyledLine3D(p_base, p_tip, d0, d1, s.lineStyle, col, keel::max(1.0f, s.lineWidth), lines_3d);
-                emitMarker3D(
-                    p_tip, d1, mk, 0.5f * s.markerSize,
-                    col, true, col, (s.markerFaceMode == ColorMode::Fixed || s.markerFaceMode == ColorMode::Auto),
-                    1.15f, opaque_verts, opaque_idx, lines_3d, trans_tris
-                );
+                const Vec3 c_base = cam.dataToCube(s.x[i], s.y[i], s.baseValue);
+                const Vec3 c_tip = cam.dataToCube(s.x[i], s.y[i], zv);
+                if (!keel::is_finite(c_base.x) || !keel::is_finite(c_tip.x)) continue;
+                emitClippedLine3D(cam, c_base, c_tip, 0.0f, s.lineStyle, col, keel::max(1.0f, s.lineWidth), lines_3d);
+                if (cubeOutcode(c_tip, cam.box_half) == 0u) {
+                    keel::f32 d1 = 0.0f;
+                    const Vec2 p_tip = cam.projectCube(c_tip, &d1);
+                    emitMarker3D(
+                        p_tip, d1, mk, 0.5f * s.markerSize,
+                        col, true, col, (s.markerFaceMode == ColorMode::Fixed || s.markerFaceMode == ColorMode::Auto),
+                        1.15f, opaque_verts, opaque_idx, lines_3d, trans_tris
+                    );
+                }
             }
             break;
         }
@@ -1240,32 +1603,27 @@ void Surface3DRenderer::DrawAxes3D(
                 const Vec3 c0 = cam.dataToCube(s.x[i], s.y[i], z0);
                 const Vec3 c1 = cam.dataToCube(s.x[i] + u, s.y[i] + v, z0 + w);
                 if (!keel::is_finite(c0.x) || !keel::is_finite(c1.x)) continue;
-
-                keel::f32 d0 = 0.0f, d1 = 0.0f;
-                const Vec2 p0 = cam.projectCube(c0, &d0);
-                const Vec2 p1 = cam.projectCube(c1, &d1);
-                lines_3d.push_back(Line3D{p0, p1, d0 + 0.002f, d1 + 0.002f, lw, col});
+                emitClippedLine3D(cam, c0, c1, 0.002f, LineStyle::Solid, col, lw, lines_3d);
 
                 // 3D arrowhead wings oriented perpendicular to shaft and facing the camera
-                const Vec3 diff = sub3(c1, c0);
-                const keel::f64 slen = keel::sqrt(dot3(diff, diff));
-                if (slen > 1e-4) {
-                    const Vec3 dir{diff.x / slen, diff.y / slen, diff.z / slen};
-                    Vec3 side = cross3(dir, cam.view_dir);
-                    if (dot3(side, side) < 1e-6) {
-                        side = cross3(dir, cam.up_v);
+                if (cubeOutcode(c1, cam.box_half) == 0u) {
+                    const Vec3 diff = sub3(c1, c0);
+                    const keel::f64 slen = keel::sqrt(dot3(diff, diff));
+                    if (slen > 1e-4) {
+                        const Vec3 dir{diff.x / slen, diff.y / slen, diff.z / slen};
+                        Vec3 side = cross3(dir, cam.view_dir);
+                        if (dot3(side, side) < 1e-6) {
+                            side = cross3(dir, cam.up_v);
+                        }
+                        side = normalize3(side);
+                        const keel::f64 hl = keel::min(slen * 0.34, 0.085);
+                        const keel::f64 hw = hl * 0.40;
+                        const Vec3 head_base{c1.x - dir.x * hl, c1.y - dir.y * hl, c1.z - dir.z * hl};
+                        const Vec3 w_a{head_base.x + side.x * hw, head_base.y + side.y * hw, head_base.z + side.z * hw};
+                        const Vec3 w_b{head_base.x - side.x * hw, head_base.y - side.y * hw, head_base.z - side.z * hw};
+                        emitClippedLine3D(cam, c1, w_a, 0.0025f, LineStyle::Solid, col, lw, lines_3d);
+                        emitClippedLine3D(cam, c1, w_b, 0.0025f, LineStyle::Solid, col, lw, lines_3d);
                     }
-                    side = normalize3(side);
-                    const keel::f64 hl = keel::min(slen * 0.34, 0.085);
-                    const keel::f64 hw = hl * 0.40;
-                    const Vec3 head_base{c1.x - dir.x * hl, c1.y - dir.y * hl, c1.z - dir.z * hl};
-                    const Vec3 w_a{head_base.x + side.x * hw, head_base.y + side.y * hw, head_base.z + side.z * hw};
-                    const Vec3 w_b{head_base.x - side.x * hw, head_base.y - side.y * hw, head_base.z - side.z * hw};
-                    keel::f32 da = 0.0f, db = 0.0f;
-                    const Vec2 pa = cam.projectCube(w_a, &da);
-                    const Vec2 pb = cam.projectCube(w_b, &db);
-                    lines_3d.push_back(Line3D{p1, pa, d1 + 0.0025f, da + 0.0025f, lw, col});
-                    lines_3d.push_back(Line3D{p1, pb, d1 + 0.0025f, db + 0.0025f, lw, col});
                 }
             }
             break;
@@ -1292,7 +1650,7 @@ void Surface3DRenderer::DrawAxes3D(
 
     if (!opaque_verts.empty() || !lines_3d.empty() || !sorted_trans.empty()) {
         canvas.DrawScene3D(Scene3DPassDesc{
-            .viewportRect = pr,
+            .viewportRect = clipRect3D,
             .opaqueVertices = opaque_verts.as_ref(),
             .opaqueIndices = opaque_idx.as_ref(),
             .lines = lines_3d.as_ref(),
@@ -1403,8 +1761,10 @@ void Surface3DRenderer::DrawAxes3D(
         );
     }
 
+    canvas.PopClip();
+
     // 3D `text(x, y, z, str)` labels (drawn once, cleanly aligned)
-    canvas.PushClip(pr);
+    canvas.PushClip(clipRect3D);
     for (keel::usize i = 0u; i < ax.series.size(); ++i) {
         const SeriesSceneView& s = ax.series[i];
         if (!s.visible || s.kind != ChartKind::Text || s.x.empty() || s.y.empty() || s.label.empty()) continue;
@@ -1412,9 +1772,10 @@ void Surface3DRenderer::DrawAxes3D(
         if (!keel::is_finite(s.x[0u]) || !keel::is_finite(s.y[0u]) || !keel::is_finite(dz)) continue;
         const Vec3 cp = cam.dataToCube(s.x[0u], s.y[0u], dz);
         if (!keel::is_finite(cp.x) || !keel::is_finite(cp.y) || !keel::is_finite(cp.z)) continue;
+        if (s.textClip && cubeOutcode(cp, cam.box_half) != 0u) continue;
         SeriesSceneView adapted = s;
         adapted.color = AdaptNeutralInkForSurface(s.color, fig_bg);
-        Cartesian2DRenderer::DrawTextAtScreenPoint(canvas, adapted, cam.projectCube(cp), pr);
+        Cartesian2DRenderer::DrawTextAtScreenPoint(canvas, adapted, cam.projectCube(cp), clipRect3D);
     }
     canvas.PopClip();
 

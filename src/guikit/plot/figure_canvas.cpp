@@ -253,6 +253,9 @@ void DrawDataTipCallout(
         h.add_bytes(&s.rHi, sizeof(keel::f64));
         h.add_bytes(&s.viewAz, sizeof(keel::f64));
         h.add_bytes(&s.viewEl, sizeof(keel::f64));
+        h.add_bytes(&s.zoom3D, sizeof(keel::f64));
+        h.add_bytes(&s.pan3DX, sizeof(keel::f64));
+        h.add_bytes(&s.pan3DY, sizeof(keel::f64));
         h.add_int(s.hasGridOverride ? 1 : 0);
         h.add_int(s.overrideMajorGrid ? 1 : 0);
         h.add_int(s.overrideMinorGrid ? 1 : 0);
@@ -271,6 +274,8 @@ void FigureCanvas::Reset() noexcept {
     m_lastFigNodeId = -1;
     m_lastSceneGen = 0u;
     m_activeAxesId = -1;
+    m_tool = PlotTool::Pan;
+    m_userSelectedTool = false;
     m_axesStates.clear();
     m_layoutBoxes.clear();
     m_pinnedTips.clear();
@@ -456,6 +461,16 @@ void FigureCanvas::CommitView3D(const FigureSceneView& scene, AxesInteractiveSta
     }
 }
 
+PlotTool FigureCanvas::EffectiveToolForAxes(const AxesSceneView* ax) const noexcept {
+    if (!m_userSelectedTool && ax != nullptr && ax->is3D) {
+        return PlotTool::Orbit3D;
+    }
+    if (m_tool == PlotTool::Orbit3D && ax != nullptr && !ax->is3D) {
+        return PlotTool::Pan;
+    }
+    return m_tool;
+}
+
 void FigureCanvas::RestoreAxesAutoView(const FigureSceneView& scene, keel::i32 axesId, IFigureHost* host) {
     const AxesSceneView* ax = FindAxes(scene, axesId);
     if (ax == nullptr) return;
@@ -466,16 +481,26 @@ void FigureCanvas::RestoreAxesAutoView(const FigureSceneView& scene, keel::i32 a
     st->zLo = ax->autoZLo; st->zHi = ax->autoZHi;
     st->rLo = ax->autoRLo; st->rHi = ax->autoRHi;
     if (ax->is3D) {
-        st->viewAz = -37.5;
-        st->viewEl = 30.0;
-        st->hasLocalView = true;
+        if (host == nullptr) {
+            st->viewAz = ax->viewAz;
+            st->viewEl = ax->viewEl;
+        }
+        st->zoom3D = 1.0;
+        st->pan3DX = 0.0;
+        st->pan3DY = 0.0;
+        st->hasLocalView = false;
     }
     st->hasLocalLimits = false;
-    st->PushHistorySnapshot();
-    PropagateLinkedAxes(scene, *ax, *st);
-    m_baseCache.Invalidate();
     if (host != nullptr) {
+        st->history.clear();
+        st->historyPos = 0u;
+        PropagateLinkedAxes(scene, *ax, *st);
+        m_baseCache.Invalidate();
         host->ResetAxesView(scene.figNodeId, axesId);
+    } else {
+        st->PushHistorySnapshot();
+        PropagateLinkedAxes(scene, *ax, *st);
+        m_baseCache.Invalidate();
     }
 }
 
@@ -507,6 +532,18 @@ void FigureCanvas::ApplyStepZoom(const FigureSceneView& scene, keel::f64 factor,
     const AxesSceneView* ax = FindAxes(scene, m_activeAxesId);
     if (ax == nullptr) return;
     AxesInteractiveState* st = FindOrCreateAxesState(*ax);
+    if (ax->is3D) {
+        const keel::f64 oldZ = (st->zoom3D > 1e-6) ? st->zoom3D : 1.0;
+        const keel::f64 newZ = keel::clamp(oldZ / keel::max(1e-6, factor), 0.25, 16.0);
+        const keel::f64 ratio = newZ / oldZ;
+        st->zoom3D = newZ;
+        st->pan3DX *= ratio;
+        st->pan3DY *= ratio;
+        st->hasLocalView = true;
+        st->PushHistorySnapshot();
+        m_baseCache.Invalidate();
+        return;
+    }
     if (ax->polar) {
         st->rHi = st->rLo + keel::max(1e-12, (st->rHi - st->rLo) * factor);
     } else {
@@ -634,6 +671,10 @@ FigureCanvasResponse FigureCanvas::Render(
 
     // Reset per-figure state before finalizing so zoom-window LOD & local overrides apply to the right figure.
     if (rawScene.figNodeId != m_lastFigNodeId) {
+        if (m_lastFigNodeId >= 0) {
+            m_tool = PlotTool::Pan;
+            m_userSelectedTool = false;
+        }
         m_lastFigNodeId = rawScene.figNodeId;
         m_lastSceneGen = rawScene.sceneGeneration;
         m_axesStates.clear();
@@ -679,6 +720,10 @@ FigureCanvasResponse FigureCanvas::Render(
         }
         if (prunedDeadAxes || (m_activeAxesId >= 0 && !axesAliveInRaw(m_activeAxesId))) {
             m_activeAxesId = rawScene.currentAxesId;
+            if (prunedDeadAxes) {
+                m_tool = PlotTool::Pan;
+                m_userSelectedTool = false;
+            }
             m_hasHoverTip = false;
             m_hoveredSubplotId = -1;
             m_baseCache.Invalidate();
@@ -851,8 +896,14 @@ FigureCanvasResponse FigureCanvas::Render(
         m_wheelLodPending = false;
         if (const AxesSceneView* ax = FindAxes(scene, m_activeAxesId)) {
             if (AxesInteractiveState* st = FindOrCreateAxesState(*ax)) {
-                CommitLimits(scene, *st, *ax, opts.host);
-                out.limitsCommitted = true;
+                if (ax->is3D) {
+                    st->hasLocalView = true;
+                    st->PushHistorySnapshot();
+                    m_baseCache.Invalidate();
+                } else {
+                    CommitLimits(scene, *st, *ax, opts.host);
+                    out.limitsCommitted = true;
+                }
             }
         }
     }
@@ -895,7 +946,12 @@ FigureCanvasResponse FigureCanvas::Render(
         tOpts.scene = &scene;
         tOpts.activeAxes = activeAx;
         tOpts.anyAxes3D = anyAxes3D;
-        tOpts.activeTool = m_tool;
+        tOpts.activeTool = EffectiveToolForAxes(activeAx);
+        if (activeSt != nullptr) {
+            tOpts.hasActiveViewOverride = true;
+            tOpts.activeViewAz = activeSt->viewAz;
+            tOpts.activeViewEl = activeSt->viewEl;
+        }
         tOpts.exportBgMode = m_exportBgMode;
         tOpts.canBack = (activeSt != nullptr) && activeSt->CanUndo();
         tOpts.canForward = (activeSt != nullptr) && activeSt->CanRedo();
@@ -911,7 +967,7 @@ FigureCanvasResponse FigureCanvas::Render(
         };
 
         FigureToolbarCallbacks tCb;
-        tCb.onSelectTool = [&](PlotTool t) { m_tool = t; m_hasHoverTip = false; };
+        tCb.onSelectTool = [&](PlotTool t) { m_tool = t; m_userSelectedTool = true; m_hasHoverTip = false; };
         tCb.onStepZoom = [&](keel::f64 f) { ApplyStepZoom(scene, f, opts.host); out.limitsCommitted = true; };
         tCb.onRestoreView = [&]() { RestoreAxesAutoView(scene, m_activeAxesId, opts.host); };
         tCb.onHistoryBack = [&]() { ApplyHistoryStep(scene, false, opts.host); };
@@ -932,7 +988,10 @@ FigureCanvasResponse FigureCanvas::Render(
             patch.ideIsDark = ui.GetTheme().palette.background.IsDarkSurface();
 
             const bool clearsLimits =
-                (patch.op == FigurePatchOp::ResetCategory) ||
+                (patch.op == FigurePatchOp::ResetCategory &&
+                 (keel::from_underlying<StyleResetCategory>(patch.u8Param) == StyleResetCategory::All ||
+                  keel::from_underlying<StyleResetCategory>(patch.u8Param) == StyleResetCategory::Fit ||
+                  keel::from_underlying<StyleResetCategory>(patch.u8Param) == StyleResetCategory::Axes)) ||
                 (patch.op == FigurePatchOp::FitAxes) ||
                 (patch.op == FigurePatchOp::SetAspectPreset) ||
                 (patch.op == FigurePatchOp::SetAxisLog) ||
@@ -942,21 +1001,36 @@ FigureCanvasResponse FigureCanvas::Render(
                  (keel::from_underlying<StyleResetCategory>(patch.u8Param) == StyleResetCategory::All ||
                   keel::from_underlying<StyleResetCategory>(patch.u8Param) == StyleResetCategory::View)) ||
                 (patch.op == FigurePatchOp::SetView3D);
-
-            if (clearsLimits || clearsView) {
-                for (keel::usize i = 0u; i < m_axesStates.size(); ++i) {
-                    if (patchTargetAxesId >= 0 && m_axesStates[i].axesNodeId != patchTargetAxesId) continue;
-                    if (clearsLimits) m_axesStates[i].hasLocalLimits = false;
-                    if (clearsView) m_axesStates[i].hasLocalView = false;
-                    m_axesStates[i].history.clear();
-                    m_axesStates[i].historyPos = 0u;
-                }
-            }
+            const bool clearsZoom3D =
+                (patch.op == FigurePatchOp::FitAxes) ||
+                (patch.op == FigurePatchOp::ResetCategory &&
+                 (keel::from_underlying<StyleResetCategory>(patch.u8Param) == StyleResetCategory::All ||
+                  keel::from_underlying<StyleResetCategory>(patch.u8Param) == StyleResetCategory::Fit ||
+                  keel::from_underlying<StyleResetCategory>(patch.u8Param) == StyleResetCategory::View)) ||
+                (patch.op == FigurePatchOp::SetView3D);
 
             if (opts.host != nullptr) {
+                if (clearsLimits || clearsView || clearsZoom3D) {
+                    for (keel::usize i = 0u; i < m_axesStates.size(); ++i) {
+                        if (patchTargetAxesId >= 0 && m_axesStates[i].axesNodeId != patchTargetAxesId) continue;
+                        if (clearsLimits) m_axesStates[i].hasLocalLimits = false;
+                        if (clearsView) m_axesStates[i].hasLocalView = false;
+                        if (clearsZoom3D) {
+                            m_axesStates[i].zoom3D = 1.0;
+                            m_axesStates[i].pan3DX = 0.0;
+                            m_axesStates[i].pan3DY = 0.0;
+                        }
+                        m_axesStates[i].history.clear();
+                        m_axesStates[i].historyPos = 0u;
+                    }
+                }
                 opts.host->ApplyStylePatch(scene.figNodeId, patchTargetAxesId, patch);
-            } else if (activeAx != nullptr) {
-                if (AxesInteractiveState* st = FindOrCreateAxesState(*activeAx)) {
+            } else {
+                for (keel::usize i = 0u; i < scene.axes.size(); ++i) {
+                    const AxesSceneView& targetAx = scene.axes[i];
+                    if (patchTargetAxesId >= 0 && targetAx.nodeId != patchTargetAxesId) continue;
+                    AxesInteractiveState* st = FindOrCreateAxesState(targetAx);
+                    if (st == nullptr) continue;
                     if (patch.op == FigurePatchOp::SetGridMajor) {
                         st->hasGridOverride = true;
                         st->overrideMajorGrid = patch.boolParam;
@@ -971,13 +1045,53 @@ FigureCanvasResponse FigureCanvas::Render(
                         st->overrideColorbarVisible = patch.boolParam;
                     } else if (patch.op == FigurePatchOp::SetColormap) {
                         st->colormapOverride = patch.strParam.clone();
-                    } else if (patch.op == FigurePatchOp::ResetCategory) {
-                        st->hasGridOverride = false;
-                        st->hasLegendOverride = false;
-                        st->hasColorbarOverride = false;
-                        st->colormapOverride.clear();
+                    } else if (patch.op == FigurePatchOp::SetView3D) {
+                        if (!targetAx.polar && !targetAx.isHeatmap) {
+                            st->viewAz = patch.f64A;
+                            st->viewEl = keel::clamp(patch.f64B, -90.0, 90.0);
+                            st->zoom3D = 1.0;
+                            st->pan3DX = 0.0;
+                            st->pan3DY = 0.0;
+                            st->hasLocalView = true;
+                            st->PushHistorySnapshot();
+                        }
+                    } else if (patch.op == FigurePatchOp::FitAxes) {
                         st->hasLocalLimits = false;
-                        st->hasLocalView = false;
+                        st->zoom3D = 1.0;
+                        st->pan3DX = 0.0;
+                        st->pan3DY = 0.0;
+                        st->history.clear();
+                        st->historyPos = 0u;
+                    } else if (patch.op == FigurePatchOp::ResetCategory) {
+                        const StyleResetCategory cat = keel::from_underlying<StyleResetCategory>(patch.u8Param);
+                        if (cat == StyleResetCategory::All || cat == StyleResetCategory::Grid) {
+                            st->hasGridOverride = false;
+                        }
+                        if (cat == StyleResetCategory::All || cat == StyleResetCategory::Decoration) {
+                            st->hasLegendOverride = false;
+                            st->hasColorbarOverride = false;
+                        }
+                        if (cat == StyleResetCategory::All || cat == StyleResetCategory::Colormap) {
+                            st->colormapOverride.clear();
+                        }
+                        if (cat == StyleResetCategory::All || cat == StyleResetCategory::Fit) {
+                            st->hasLocalLimits = false;
+                            st->zoom3D = 1.0;
+                            st->pan3DX = 0.0;
+                            st->pan3DY = 0.0;
+                        }
+                        if (cat == StyleResetCategory::All || cat == StyleResetCategory::View) {
+                            st->hasLocalView = false;
+                            st->viewAz = targetAx.viewAz;
+                            st->viewEl = targetAx.viewEl;
+                            st->zoom3D = 1.0;
+                            st->pan3DX = 0.0;
+                            st->pan3DY = 0.0;
+                        }
+                        if (clearsLimits || clearsView || clearsZoom3D) {
+                            st->history.clear();
+                            st->historyPos = 0u;
+                        }
                     }
                 }
             }
@@ -1436,23 +1550,35 @@ FigureCanvasResponse FigureCanvas::Render(
             const keel::f64 axNorm = keel::clamp(keel::as<keel::f64>((mouse.x - pr.x) / keel::max(1.0f, pr.w)), 0.0, 1.0);
             const keel::f64 ayNorm = keel::clamp(1.0 - keel::as<keel::f64>((mouse.y - pr.y) / keel::max(1.0f, pr.h)), 0.0, 1.0);
 
-            if (ax.polar) {
-                st->rHi = st->rLo + keel::max(1e-12, (st->rHi - st->rLo) * factor);
-            } else if (overXRuler) {
-                TickEngine::ZoomInterval(st->xLo, st->xHi, axNorm, factor, ax.xLog, ax.xReverse);
-            } else if (overYLeftRuler) {
-                TickEngine::ZoomInterval(st->yLo, st->yHi, ayNorm, factor, ax.yLog, ax.yReverse);
-            } else if (overYRightRuler) {
-                TickEngine::ZoomInterval(st->y2Lo, st->y2Hi, ayNorm, factor, ax.y2Log, false);
+            if (ax.is3D) {
+                const keel::f64 oldZ = (st->zoom3D > 1e-6) ? st->zoom3D : 1.0;
+                const keel::f64 newZ = keel::clamp(oldZ / factor, 0.25, 16.0);
+                const keel::f64 ratio = newZ / oldZ;
+                const keel::f64 mxOff = keel::as<keel::f64>(mouse.x - pr.Center().x) / keel::max(1.0, keel::as<keel::f64>(pr.w));
+                const keel::f64 myOff = keel::as<keel::f64>(mouse.y - pr.Center().y) / keel::max(1.0, keel::as<keel::f64>(pr.h));
+                st->zoom3D = newZ;
+                st->pan3DX = mxOff * (1.0 - ratio) + st->pan3DX * ratio;
+                st->pan3DY = myOff * (1.0 - ratio) + st->pan3DY * ratio;
+                st->hasLocalView = true;
             } else {
-                TickEngine::ZoomInterval(st->xLo, st->xHi, axNorm, factor, ax.xLog, ax.xReverse);
-                TickEngine::ZoomInterval(st->yLo, st->yHi, ayNorm, factor, ax.yLog, ax.yReverse);
-                if (ax.yyEnabled) {
+                if (ax.polar) {
+                    st->rHi = st->rLo + keel::max(1e-12, (st->rHi - st->rLo) * factor);
+                } else if (overXRuler) {
+                    TickEngine::ZoomInterval(st->xLo, st->xHi, axNorm, factor, ax.xLog, ax.xReverse);
+                } else if (overYLeftRuler) {
+                    TickEngine::ZoomInterval(st->yLo, st->yHi, ayNorm, factor, ax.yLog, ax.yReverse);
+                } else if (overYRightRuler) {
                     TickEngine::ZoomInterval(st->y2Lo, st->y2Hi, ayNorm, factor, ax.y2Log, false);
+                } else {
+                    TickEngine::ZoomInterval(st->xLo, st->xHi, axNorm, factor, ax.xLog, ax.xReverse);
+                    TickEngine::ZoomInterval(st->yLo, st->yHi, ayNorm, factor, ax.yLog, ax.yReverse);
+                    if (ax.yyEnabled) {
+                        TickEngine::ZoomInterval(st->y2Lo, st->y2Hi, ayNorm, factor, ax.y2Log, false);
+                    }
                 }
+                st->hasLocalLimits = true;
+                PropagateLinkedAxes(scene, ax, *st);
             }
-            st->hasLocalLimits = true;
-            PropagateLinkedAxes(scene, ax, *st);
             m_wheelLodPending = true;
             m_lastWheelSec = ui.GetCurrentTimeSec();
             m_baseCache.Invalidate();
@@ -1490,7 +1616,8 @@ FigureCanvasResponse FigureCanvas::Render(
 
             if (!clickedLegend && box.plotRect.Contains(mouse)) {
                 const bool shift = ui.GetKeyModifiers().shift;
-                if (m_tool == PlotTool::DataCursor) {
+                const PlotTool effTool = EffectiveToolForAxes(&ax);
+                if (effTool == PlotTool::DataCursor) {
                     bool pinnedLocally = false;
                     if (m_hasHoverTip && m_hoverTip.axesNodeId == ax.nodeId) {
                         if (!shift) m_pinnedTips.clear();
@@ -1534,23 +1661,37 @@ FigureCanvasResponse FigureCanvas::Render(
                         hq.appendPin = shift;
                         opts.host->RequestAsyncHitTest(hq);
                     }
-                } else if (m_tool == PlotTool::ZoomIn || m_tool == PlotTool::ZoomOut) {
-                    const keel::f64 factor = (m_tool == PlotTool::ZoomIn) ? 0.68 : (1.0 / 0.68);
+                } else if (effTool == PlotTool::ZoomIn || effTool == PlotTool::ZoomOut) {
+                    const keel::f64 factor = (effTool == PlotTool::ZoomIn) ? 0.68 : (1.0 / 0.68);
                     const Rect pr = box.plotRect;
-                    const keel::f64 axNorm = keel::clamp(keel::as<keel::f64>((mouse.x - pr.x) / keel::max(1.0f, pr.w)), 0.0, 1.0);
-                    const keel::f64 ayNorm = keel::clamp(1.0 - keel::as<keel::f64>((mouse.y - pr.y) / keel::max(1.0f, pr.h)), 0.0, 1.0);
-                    TickEngine::ZoomInterval(st->xLo, st->xHi, axNorm, factor, ax.xLog, ax.xReverse);
-                    TickEngine::ZoomInterval(st->yLo, st->yHi, ayNorm, factor, ax.yLog, ax.yReverse);
-                    CommitLimits(scene, *st, ax, opts.host);
-                    out.limitsCommitted = true;
-                } else if (m_tool == PlotTool::Orbit3D || (ax.is3D && m_tool != PlotTool::BoxZoom && !shift)) {
+                    if (ax.is3D) {
+                        const keel::f64 oldZ = (st->zoom3D > 1e-6) ? st->zoom3D : 1.0;
+                        const keel::f64 newZ = keel::clamp(oldZ / factor, 0.25, 16.0);
+                        const keel::f64 ratio = newZ / oldZ;
+                        const keel::f64 mxOff = keel::as<keel::f64>(mouse.x - pr.Center().x) / keel::max(1.0, keel::as<keel::f64>(pr.w));
+                        const keel::f64 myOff = keel::as<keel::f64>(mouse.y - pr.Center().y) / keel::max(1.0, keel::as<keel::f64>(pr.h));
+                        st->zoom3D = newZ;
+                        st->pan3DX = mxOff * (1.0 - ratio) + st->pan3DX * ratio;
+                        st->pan3DY = myOff * (1.0 - ratio) + st->pan3DY * ratio;
+                        st->hasLocalView = true;
+                        st->PushHistorySnapshot();
+                        m_baseCache.Invalidate();
+                    } else {
+                        const keel::f64 axNorm = keel::clamp(keel::as<keel::f64>((mouse.x - pr.x) / keel::max(1.0f, pr.w)), 0.0, 1.0);
+                        const keel::f64 ayNorm = keel::clamp(1.0 - keel::as<keel::f64>((mouse.y - pr.y) / keel::max(1.0f, pr.h)), 0.0, 1.0);
+                        TickEngine::ZoomInterval(st->xLo, st->xHi, axNorm, factor, ax.xLog, ax.xReverse);
+                        TickEngine::ZoomInterval(st->yLo, st->yHi, ayNorm, factor, ax.yLog, ax.yReverse);
+                        CommitLimits(scene, *st, ax, opts.host);
+                        out.limitsCommitted = true;
+                    }
+                } else if (ax.is3D && effTool == PlotTool::Orbit3D && !shift) {
                     m_dragMode = DragMode::Orbit3D;
                     m_dragAxesId = ax.nodeId;
                     m_dragMoved = false;
                     m_dragStartMouse = mouse;
                     m_dragCurMouse = mouse;
                     m_dragStartSnap = st->CurrentSnapshot();
-                } else if (m_tool == PlotTool::BoxZoom || shift) {
+                } else if (effTool == PlotTool::BoxZoom || shift) {
                     m_dragMode = DragMode::BoxZoom;
                     m_dragAxesId = ax.nodeId;
                     m_dragMoved = false;
@@ -1598,20 +1739,27 @@ FigureCanvasResponse FigureCanvas::Render(
                 m_dragMoved = true;
             }
             if (m_dragMode == DragMode::Pan && m_dragMoved) {
-                st->xLo = m_dragStartSnap.xLo;
-                st->xHi = m_dragStartSnap.xHi;
-                st->yLo = m_dragStartSnap.yLo;
-                st->yHi = m_dragStartSnap.yHi;
-                st->y2Lo = m_dragStartSnap.y2Lo;
-                st->y2Hi = m_dragStartSnap.y2Hi;
-                TickEngine::PanInterval(st->xLo, st->xHi, -keel::as<keel::f64>(dx / pr.w), dax->xLog, dax->xReverse);
-                TickEngine::PanInterval(st->yLo, st->yHi, keel::as<keel::f64>(dy / pr.h), dax->yLog, dax->yReverse);
-                if (dax->yyEnabled) {
-                    TickEngine::PanInterval(st->y2Lo, st->y2Hi, keel::as<keel::f64>(dy / pr.h), dax->y2Log, false);
+                if (dax->is3D) {
+                    st->pan3DX = m_dragStartSnap.pan3DX + keel::as<keel::f64>(dx / pr.w);
+                    st->pan3DY = m_dragStartSnap.pan3DY + keel::as<keel::f64>(dy / pr.h);
+                    st->hasLocalView = true;
+                    m_baseCache.Invalidate();
+                } else {
+                    st->xLo = m_dragStartSnap.xLo;
+                    st->xHi = m_dragStartSnap.xHi;
+                    st->yLo = m_dragStartSnap.yLo;
+                    st->yHi = m_dragStartSnap.yHi;
+                    st->y2Lo = m_dragStartSnap.y2Lo;
+                    st->y2Hi = m_dragStartSnap.y2Hi;
+                    TickEngine::PanInterval(st->xLo, st->xHi, -keel::as<keel::f64>(dx / pr.w), dax->xLog, dax->xReverse);
+                    TickEngine::PanInterval(st->yLo, st->yHi, keel::as<keel::f64>(dy / pr.h), dax->yLog, dax->yReverse);
+                    if (dax->yyEnabled) {
+                        TickEngine::PanInterval(st->y2Lo, st->y2Hi, keel::as<keel::f64>(dy / pr.h), dax->y2Log, false);
+                    }
+                    st->hasLocalLimits = true;
+                    PropagateLinkedAxes(scene, *dax, *st);
+                    m_baseCache.Invalidate();
                 }
-                st->hasLocalLimits = true;
-                PropagateLinkedAxes(scene, *dax, *st);
-                m_baseCache.Invalidate();
             } else if (m_dragMode == DragMode::Orbit3D && m_dragMoved) {
                 st->viewAz = m_dragStartSnap.viewAz - keel::as<keel::f64>(dx) * 0.45;
                 st->viewEl = keel::clamp(m_dragStartSnap.viewEl + keel::as<keel::f64>(dy) * 0.45, -89.9, 89.9);
@@ -1623,8 +1771,14 @@ FigureCanvasResponse FigureCanvas::Render(
             if (dax != nullptr && st != nullptr && pr.w > 8.0f && pr.h > 8.0f) {
                 if (m_dragMode == DragMode::Pan) {
                     if (m_dragMoved) {
-                        CommitLimits(scene, *st, *dax, opts.host);
-                        out.limitsCommitted = true;
+                        if (dax->is3D) {
+                            st->hasLocalView = true;
+                            st->PushHistorySnapshot();
+                            m_baseCache.Invalidate();
+                        } else {
+                            CommitLimits(scene, *st, *dax, opts.host);
+                            out.limitsCommitted = true;
+                        }
                     }
                 } else if (m_dragMode == DragMode::Orbit3D) {
                     if (m_dragMoved) {
@@ -1640,16 +1794,33 @@ FigureCanvasResponse FigureCanvas::Render(
                     const keel::f32 y0 = keel::clamp(keel::min(m_dragStartMouse.y, m_dragCurMouse.y), pr.y, pr.Bottom());
                     const keel::f32 y1 = keel::clamp(keel::max(m_dragStartMouse.y, m_dragCurMouse.y), pr.y, pr.Bottom());
                     if ((x1 - x0) > 6.0f && (y1 - y0) > 6.0f && !dax->polar) {
-                        const keel::f64 dx0 = TickEngine::ScreenToDataX(x0, st->xLo, st->xHi, dax->xLog, dax->xReverse, pr);
-                        const keel::f64 dx1 = TickEngine::ScreenToDataX(x1, st->xLo, st->xHi, dax->xLog, dax->xReverse, pr);
-                        const keel::f64 dy0 = TickEngine::ScreenToDataY(y1, st->yLo, st->yHi, dax->yLog, dax->yReverse, pr);
-                        const keel::f64 dy1 = TickEngine::ScreenToDataY(y0, st->yLo, st->yHi, dax->yLog, dax->yReverse, pr);
-                        st->xLo = keel::min(dx0, dx1);
-                        st->xHi = keel::max(dx0, dx1);
-                        st->yLo = keel::min(dy0, dy1);
-                        st->yHi = keel::max(dy0, dy1);
-                        CommitLimits(scene, *st, *dax, opts.host);
-                        out.limitsCommitted = true;
+                        if (dax->is3D) {
+                            const keel::f64 boxW = keel::as<keel::f64>(x1 - x0);
+                            const keel::f64 boxH = keel::as<keel::f64>(y1 - y0);
+                            const keel::f64 scaleMul = keel::min(keel::as<keel::f64>(pr.w) / boxW, keel::as<keel::f64>(pr.h) / boxH);
+                            const keel::f64 oldZ = (st->zoom3D > 1e-6) ? st->zoom3D : 1.0;
+                            const keel::f64 newZ = keel::clamp(oldZ * scaleMul, 0.25, 16.0);
+                            const keel::f64 ratio = newZ / oldZ;
+                            const keel::f64 bxOff = keel::as<keel::f64>(0.5f * (x0 + x1) - pr.Center().x) / keel::max(1.0, keel::as<keel::f64>(pr.w));
+                            const keel::f64 byOff = keel::as<keel::f64>(0.5f * (y0 + y1) - pr.Center().y) / keel::max(1.0, keel::as<keel::f64>(pr.h));
+                            st->zoom3D = newZ;
+                            st->pan3DX = (st->pan3DX - bxOff) * ratio;
+                            st->pan3DY = (st->pan3DY - byOff) * ratio;
+                            st->hasLocalView = true;
+                            st->PushHistorySnapshot();
+                            m_baseCache.Invalidate();
+                        } else {
+                            const keel::f64 dx0 = TickEngine::ScreenToDataX(x0, st->xLo, st->xHi, dax->xLog, dax->xReverse, pr);
+                            const keel::f64 dx1 = TickEngine::ScreenToDataX(x1, st->xLo, st->xHi, dax->xLog, dax->xReverse, pr);
+                            const keel::f64 dy0 = TickEngine::ScreenToDataY(y1, st->yLo, st->yHi, dax->yLog, dax->yReverse, pr);
+                            const keel::f64 dy1 = TickEngine::ScreenToDataY(y0, st->yLo, st->yHi, dax->yLog, dax->yReverse, pr);
+                            st->xLo = keel::min(dx0, dx1);
+                            st->xHi = keel::max(dx0, dx1);
+                            st->yLo = keel::min(dy0, dy1);
+                            st->yHi = keel::max(dy0, dy1);
+                            CommitLimits(scene, *st, *dax, opts.host);
+                            out.limitsCommitted = true;
+                        }
                     }
                 }
             }

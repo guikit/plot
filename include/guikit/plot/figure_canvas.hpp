@@ -79,7 +79,7 @@ public:
     );
 
     [[nodiscard]] PlotTool ActiveTool() const noexcept { return m_tool; }
-    void SetActiveTool(PlotTool tool) noexcept { m_tool = tool; }
+    void SetActiveTool(PlotTool tool) noexcept { m_tool = tool; m_userSelectedTool = true; }
 
     [[nodiscard]] keel::i32 LastFigureId() const noexcept { return m_lastFigNodeId; }
     [[nodiscard]] keel::i32 ActiveAxesId() const noexcept { return m_activeAxesId; }
@@ -118,6 +118,7 @@ private:
     [[nodiscard]] AxesInteractiveState* FindOrCreateAxesState(const AxesSceneView& ax);
     [[nodiscard]] const AxesInteractiveState* FindAxesState(keel::i32 axesId) const noexcept;
     [[nodiscard]] const AxesSceneView* FindAxes(const FigureSceneView& scene, keel::i32 axesId) const noexcept;
+    [[nodiscard]] PlotTool EffectiveToolForAxes(const AxesSceneView* ax) const noexcept;
     void SyncStatesFromScene(const FigureSceneView& scene);
     void PropagateLinkedAxes(const FigureSceneView& scene, const AxesSceneView& srcAx, const AxesInteractiveState& srcSt);
     void EmitViewportOverrides(const FigureSceneView& scene, IFigureHost* host);
@@ -130,6 +131,7 @@ private:
     bool m_hasLastIdeDark = false;
     bool m_lastIdeDark = false;
     PlotTool m_tool = PlotTool::Pan;
+    bool m_userSelectedTool = false;
     ExportBackgroundMode m_exportBgMode = ExportBackgroundMode::AsShown;
 
     keel::Array<AxesInteractiveState> m_axesStates{};

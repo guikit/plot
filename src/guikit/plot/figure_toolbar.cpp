@@ -295,10 +295,12 @@ void RenderView3DMenu(
             EmitResetCategory(cb, StyleResetCategory::View);
         }
         menu.Section("PRESETS");
+        const keel::f64 curAz = opts.hasActiveViewOverride ? opts.activeViewAz : (hasAxes ? ax->viewAz : -37.5);
+        const keel::f64 curEl = opts.hasActiveViewOverride ? opts.activeViewEl : (hasAxes ? ax->viewEl : 30.0);
         for (keel::usize i = 0u; i < sizeof(kPresets) / sizeof(kPresets[0]); ++i) {
             const bool isActive = hasAxes &&
-                keel::abs(ax->viewAz - kPresets[i].az) < 0.5 &&
-                keel::abs(ax->viewEl - kPresets[i].el) < 0.5;
+                keel::abs(curAz - kPresets[i].az) < 0.5 &&
+                keel::abs(curEl - kPresets[i].el) < 0.5;
             if (menu.Item(kPresets[i].label, {.checked = isActive, .hasCheck = true, .isRadio = true})) {
                 FigureStylePatch p;
                 p.op = FigurePatchOp::SetView3D;
