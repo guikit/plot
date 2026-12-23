@@ -383,13 +383,16 @@ void FiguresGallery::Render(
 
         const bool layoutAtDefaults = IsLayoutAtDefaults();
         const bool hasOpenFigures = connected && !allFigs.empty();
+        const UiSize btnSize = opts.compactLayout ? UiSize::Xs : UiSize::Sm;
+        const AxisSize btnHeight = opts.compactLayout ? AxisSize(21.0f) : AxisSize{};
         if (auto resetMenu = MenuButton(ui, {
             .text = "Reset",
             .tooltip = "Reset gallery layout or restore all figures to script defaults",
             .disabled = layoutAtDefaults && !hasOpenFigures,
-            .size = UiSize::Sm,
+            .size = btnSize,
+            .height = btnHeight,
             .style = ButtonStyle::Default,
-        }, {.minWidth = 184.0f, .size = UiSize::Md})) {
+        }, {.minWidth = 184.0f, .size = UiSize::Sm})) {
             if (resetMenu.Item("Reset Layout", {.disabled = layoutAtDefaults})) {
                 ResetLayout();
                 if (filterRes.id.IsValid()) {
@@ -451,7 +454,8 @@ void FiguresGallery::Render(
                 .square = true,
                 .tooltip = "Collapse all figures",
                 .disabled = !connected || !hasMatchingFigures || !anyExpanded,
-                .size = UiSize::Sm,
+                .size = btnSize,
+                .height = btnHeight,
                 .style = ButtonStyle::Default
             });
             m_lastCollapseAllRect = collapseRes.rect;
@@ -469,7 +473,8 @@ void FiguresGallery::Render(
                 .square = true,
                 .tooltip = "Expand all figures",
                 .disabled = !connected || !hasMatchingFigures || !anyCollapsed,
-                .size = UiSize::Sm,
+                .size = btnSize,
+                .height = btnHeight,
                 .style = ButtonStyle::Default
             });
             m_lastExpandAllRect = expandRes.rect;
@@ -494,7 +499,8 @@ void FiguresGallery::Render(
                 .square = true,
                 .tooltip = "New figure",
                 .disabled = !connected,
-                .size = UiSize::Sm,
+                .size = btnSize,
+                .height = btnHeight,
                 .style = ButtonStyle::Ghost
             })) {
                 if (opts.onCreateFigure) opts.onCreateFigure();
@@ -510,7 +516,8 @@ void FiguresGallery::Render(
                 .square = iconOnlyCloseAll,
                 .tooltip = "Close all open figures",
                 .disabled = !hasOpenFigures,
-                .size = UiSize::Sm,
+                .size = btnSize,
+                .height = btnHeight,
                 .style = ButtonStyle::Default
             })) {
                 pendingCloseAll = true;

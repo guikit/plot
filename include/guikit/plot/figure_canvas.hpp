@@ -12,6 +12,7 @@
 #include "keel/array.h"
 #include "keel/core.h"
 #include "keel/function.h"
+#include "keel/smart_ptr.h"
 #include "keel/string.h"
 
 namespace guikit::plot {
@@ -64,6 +65,7 @@ struct FigureCanvasResponse {
 class FigureCanvas {
 public:
     FigureCanvas() noexcept;
+    ~FigureCanvas() noexcept;
 
     void Reset() noexcept;
     void InvalidateCache() noexcept {
@@ -212,6 +214,15 @@ private:
     PlotDataTip m_hoverTip{};
     keel::Array<PlotDataTip> m_pinnedTips{};
     keel::String m_statusBanner{};
+
+    struct PendingAsyncExport {
+        bool active = false;
+        ExportFormat fmt = ExportFormat::Png;
+        keel::String path{};
+        bool downloadToHost = false;
+    };
+    PendingAsyncExport m_pendingAsyncExport{};
+    keel::Arc<bool> m_alive{keel::make_arc<bool>(true)};
 
     // Persistent per-frame scene storage (stays alive until `Context::EndFrame` executes `CanvasWidget` draw thunk).
     keel::Arena m_frameArena{4u * 1024u * 1024u};

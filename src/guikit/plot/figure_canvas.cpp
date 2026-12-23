@@ -1061,6 +1061,12 @@ void FigureCanvas::CancelPendingWheelCommit(keel::i32 axesId) noexcept {
 FigureCanvas::FigureCanvas() noexcept
     : m_layerInstanceId(NextCanvasLayerInstanceId()) {}
 
+FigureCanvas::~FigureCanvas() noexcept {
+    if (m_alive) {
+        *m_alive = false;
+    }
+}
+
 void FigureCanvas::Reset() noexcept {
     m_lastFigNodeId = -1;
     m_lastSceneGen = 0u;
@@ -1771,11 +1777,24 @@ void FigureCanvas::TriggerExportDialog(
     dopts.defaultPath = defaultDir;
     dopts.defaultName = defName.as_ref();
     dopts.filters = keel::ArrayRef<FileDialogFilter>(filters, 2u);
+    dopts.suggestHostDownload = true;
 
-    const FileDialogResult sel = ShowSaveFileDialog(ui, dopts);
-    if (sel.accepted && !sel.paths.empty()) {
-        keel::discard(ExportToFile(rawScene, fmt, sel.paths[0u].as_ref(), host));
-    }
+    keel::Arc<bool> alive = m_alive;
+    FigureCanvas* self = this;
+    Context* uiPtr = &ui;
+    ShowFileDialogAsync(ui, dopts, [alive, self, uiPtr, fmt](FileDialogResult sel) {
+        if (!*alive) {
+            return;
+        }
+        if (sel.accepted && !sel.paths.empty()) {
+            self->m_pendingAsyncExport.active = true;
+            self->m_pendingAsyncExport.fmt = fmt;
+            self->m_pendingAsyncExport.path = sel.paths[0u].clone();
+            self->m_pendingAsyncExport.downloadToHost = sel.downloadToHost;
+            uiPtr->RequestRepaint(2);
+        }
+    });
+    keel::unused(rawScene, host);
 }
 
 FigureCanvasResponse FigureCanvas::Render(
@@ -1784,6 +1803,51 @@ FigureCanvasResponse FigureCanvas::Render(
     const FigureCanvasOptions& opts
 ) {
     FigureCanvasResponse out;
+
+    if (m_pendingAsyncExport.active) {
+        PendingAsyncExport exp = keel::move(m_pendingAsyncExport);
+        m_pendingAsyncExport = {};
+        const bool isFocusedSubplot = (m_frameFocusedId >= 0) &&
+                                      (rawScene.axes.size() > 1u) &&
+                                      (FindAxes(rawScene, m_frameFocusedId) != nullptr);
+        const bool allowHostWholeFigureExport = !isFocusedSubplot || (exp.fmt != ExportFormat::Png && exp.fmt != ExportFormat::Svg);
+        if (opts.host != nullptr && allowHostWholeFigureExport) {
+            keel::Arc<bool> alive = m_alive;
+            Context* uiPtr = &ui;
+            const bool wantDl = exp.downloadToHost;
+            const bool started = opts.host->ExportFigureToFileAsync(
+                rawScene.figNodeId,
+                exp.fmt,
+                exp.path.as_ref(),
+                1400u,
+                980u,
+                m_exportBgMode,
+                [alive, uiPtr, wantDl](bool ok, keel::StringRef outPath) {
+                    if (!*alive) {
+                        return;
+                    }
+                    SyncVirtualFilesystem(*uiPtr);
+                    if (ok && wantDl) {
+                        keel::discard(DownloadVirtualFileToHost(*uiPtr, outPath));
+                    }
+                    uiPtr->RequestRepaint(2);
+                }
+            );
+            if (!started) {
+                const bool ok = ExportToFile(rawScene, exp.fmt, exp.path.as_ref(), nullptr);
+                SyncVirtualFilesystem(ui);
+                if (ok && wantDl) {
+                    keel::discard(DownloadVirtualFileToHost(ui, exp.path.as_ref()));
+                }
+            }
+        } else {
+            const bool ok = ExportToFile(rawScene, exp.fmt, exp.path.as_ref(), opts.host);
+            SyncVirtualFilesystem(ui);
+            if (ok && exp.downloadToHost) {
+                keel::discard(DownloadVirtualFileToHost(ui, exp.path.as_ref()));
+            }
+        }
+    }
 
     // Reset per-figure state before finalizing so zoom-window LOD & local overrides apply to the right figure.
     if (rawScene.figNodeId != m_lastFigNodeId) {

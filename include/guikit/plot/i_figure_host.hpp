@@ -5,6 +5,7 @@
 #include "keel/arena.h"
 #include "keel/array.h"
 #include "keel/core.h"
+#include "keel/function.h"
 #include "keel/ref.h"
 #include "keel/string.h"
 
@@ -134,6 +135,23 @@ public:
     ) {
         keel::unused(figId, fmt, filePath, widthPx, heightPx, bgMode);
         return false;
+    }
+
+    /// Optional asynchronous host-handled export callback wrapper.
+    virtual bool ExportFigureToFileAsync(
+        keel::i32 figId,
+        ExportFormat fmt,
+        keel::StringRef filePath,
+        keel::u32 widthPx,
+        keel::u32 heightPx,
+        ExportBackgroundMode bgMode,
+        keel::Function<void(bool ok, keel::StringRef path)> onDone
+    ) {
+        const bool ok = ExportFigureToFile(figId, fmt, filePath, widthPx, heightPx, bgMode);
+        if (onDone) {
+            onDone(ok, filePath);
+        }
+        return ok;
     }
 
     /// Optional transient status message produced by async host operations (e.g. export complete).
