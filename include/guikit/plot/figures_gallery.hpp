@@ -21,6 +21,7 @@ struct FiguresGalleryOptions {
     bool selectable = false;
     bool showCreateButton = false;
     bool allowCloseFigure = false;
+    keel::f32 initialWidthHint = 0.0f;
     keel::StringRef activeBadgeText{"active"};
     keel::StringRef emptyTitle{"No open figures"};
     keel::StringRef noMatchText{"No matching figures"};
@@ -40,9 +41,7 @@ struct FiguresGalleryOptions {
 /// Live thumbnail gallery of figures backed by any `IFigureHost`.
 class FiguresGallery {
 public:
-    explicit FiguresGallery(keel::u32 defaultColumns = 1u) noexcept
-        : m_defaultColumns((defaultColumns < 1u) ? 1u : ((defaultColumns > 4u) ? 4u : defaultColumns))
-        , m_columns(m_defaultColumns) {}
+    explicit FiguresGallery(keel::u32 defaultColumns = 1u) noexcept;
 
     void Render(
         Context& ui,
@@ -74,6 +73,8 @@ public:
     [[nodiscard]] Rect HeaderRect(keel::i32 figId) const noexcept;
     [[nodiscard]] Rect PreviewRect(keel::i32 figId) const noexcept;
     [[nodiscard]] bool HasPreviewData(keel::i32 figId) const noexcept;
+    void ClearTransientState() noexcept;
+    void InvalidateFigureCache(keel::i32 figId = -1) noexcept;
     void Clear() noexcept;
 
 private:
@@ -83,6 +84,7 @@ private:
         keel::u64 syncedSceneGen = 0u;
         keel::u64 syncedRawSceneGen = 0u;
         keel::u32 finalizedWidthBucket = 0u;
+        bool syncedIdeDark = false;
         bool hasData = false;
         bool expanded = true;
         Rect lastCardRect{};
@@ -100,11 +102,15 @@ private:
     keel::u32 m_defaultColumns = 1u;
     keel::u32 m_columns = 1u;
     PreviewAspect m_aspect = PreviewAspect::Widescreen16x9;
-    keel::f32 m_lastContentWidth = 240.0f;
+    keel::f32 m_lastContentWidth = 0.0f;
+    keel::u64 m_layerInstanceId = 0u;
+    keel::u64 m_layerEpoch = 1u;
     keel::i32 m_selectedFigId = -1;
     keel::i32 m_contextMenuFigId = -1;
     bool m_clearFilterEditBuffer = false;
+    bool m_skipBoundsRead = false;
     keel::String m_filter{};
+    keel::Arena m_scratchArena{32u * 1024u};
     keel::Array<keel::UniquePtr<PreviewEntry>> m_entries{};
 };
 

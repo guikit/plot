@@ -63,12 +63,13 @@ struct FigureCanvasResponse {
 /// and built-in SVG/PNG export.
 class FigureCanvas {
 public:
-    FigureCanvas() = default;
+    FigureCanvas() noexcept;
 
     void Reset() noexcept;
     void InvalidateCache() noexcept {
         m_baseCache.Invalidate();
         m_surfaceCache.Invalidate();
+        ++m_layerEpoch;
     }
     void ClearPinnedTips() noexcept { m_pinnedTips.clear(); }
 
@@ -138,6 +139,8 @@ private:
     void CommitView3D(const FigureSceneView& scene, AxesInteractiveState& st, IFigureHost* host);
     void CancelPendingWheelCommit(keel::i32 axesId = -1) noexcept;
 
+    keel::u64 m_layerInstanceId = 0u;
+    keel::u64 m_layerEpoch = 1u;
     keel::i32 m_lastFigNodeId = -1;
     keel::u64 m_lastSceneGen = 0u;
     keel::i32 m_activeAxesId = -1;

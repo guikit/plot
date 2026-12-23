@@ -60,6 +60,7 @@ public:
     void GoBack() noexcept;
     void GoForward() noexcept;
     void NotifyFigureReset(keel::i32 figId = -1) noexcept;
+    void ResetNavigationSession() noexcept;
     void Clear() noexcept;
 
     void Render(

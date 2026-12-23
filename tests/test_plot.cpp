@@ -9,6 +9,7 @@
 #include "guikit/plot/surface_3d_renderer.hpp"
 #include "guikit/style/style_painter.hpp"
 #include "guikit/surfaces/accordion.hpp"
+#include "guikit/surfaces/box.hpp"
 #include "guikit/testing/test_driver.hpp"
 #include "guikit/text/text_util.hpp"
 #include "keel/arena.h"
@@ -3912,6 +3913,204 @@ void TestHardware3DBatchedContourAndRetainedGpuCache() {
         renderGal();
         Check(gspy.bakeCount == galBakes1 && gspy.drawCachedCount == 2u && gspy.drawScene3DCount == gal3D1,
               "FiguresGallery hits retained GPU layer on frame 2 without re-running DrawScene3D");
+
+        // Dual-FiguresGallery same-frame isolation (sidebar + modal sharing one GPU layer cache)
+        {
+            SpyGpuCanvas dualSpy;
+            FiguresGallery sidebarGal(1u);
+            FiguresGallery modalGal(2u);
+            FiguresGalleryOptions sideOpts;
+            sideOpts.compactLayout = true;
+            sideOpts.showStatusBar = false;
+            sideOpts.initialWidthHint = 260.0f;
+            FiguresGalleryOptions modalOpts;
+            modalOpts.compactLayout = false;
+            modalOpts.showStatusBar = false;
+            modalOpts.initialWidthHint = 1180.0f;
+            Context dualUi;
+            auto renderDualGal = [&]() {
+                dualUi.InvalidateAll();
+                dualUi.BeginFrame({1500.0f, 760.0f});
+                if (auto row = Box(dualUi, {
+                    .direction = FlexDirection::Row,
+                    .gap = 8.0f,
+                    .width = SizeMode::Stretch,
+                    .height = SizeMode::Stretch
+                })) {
+                    if (auto left = Box(dualUi, {.width = 260.0f, .height = 480.0f})) {
+                        sidebarGal.Render(dualUi, host, sideOpts);
+                    }
+                    if (auto right = Box(dualUi, {.width = 1180.0f, .height = 720.0f})) {
+                        modalGal.Render(dualUi, host, modalOpts);
+                    }
+                }
+                dualUi.EndFrame(dualSpy);
+            };
+            renderDualGal();
+            Check(dualSpy.bakeCount == 2u && dualSpy.drawCachedCount == 2u && dualSpy.layers.size() == 2u &&
+                      dualSpy.layers[0u].key != dualSpy.layers[1u].key,
+                  "Dual FiguresGallery instances maintain distinct GPU layer keys on frame 1");
+            const keel::u32 dual3D1 = dualSpy.drawScene3DCount;
+            renderDualGal();
+            Check(dualSpy.bakeCount == 2u && dualSpy.drawCachedCount == 4u && dualSpy.drawScene3DCount == dual3D1,
+                  "Dual FiguresGallery instances hit both retained GPU layers on frame 2 without thrashing or width-bounce");
+            renderDualGal();
+            Check(dualSpy.bakeCount == 2u && dualSpy.drawCachedCount == 6u && dualSpy.drawScene3DCount == dual3D1,
+                  "Dual FiguresGallery instances hit both retained GPU layers on frame 3 without re-baking");
+        }
+
+        // Dual-FigureCanvas same-frame isolation (two canvases viewing the same figNodeId)
+        {
+            SpyGpuCanvas dualFcSpy;
+            FigureCanvas fc1;
+            FigureCanvas fc2;
+            FigureCanvasOptions fcOpts;
+            fcOpts.showToolbar = false;
+            Context dualFcUi;
+            keel::Arena fcArena(128u * 1024u);
+            auto renderDualFc = [&]() {
+                dualFcUi.InvalidateAll();
+                dualFcUi.BeginFrame({1100.0f, 500.0f});
+                const FigureSceneView view = fdoc.BuildView(fcArena);
+                if (auto row = Box(dualFcUi, {
+                    .direction = FlexDirection::Row,
+                    .gap = 8.0f,
+                    .width = SizeMode::Stretch,
+                    .height = SizeMode::Stretch
+                })) {
+                    if (auto left = Box(dualFcUi, {.width = 400.0f, .height = 360.0f})) {
+                        keel::discard(fc1.Render(dualFcUi, view, fcOpts));
+                    }
+                    if (auto right = Box(dualFcUi, {.width = 640.0f, .height = 420.0f})) {
+                        keel::discard(fc2.Render(dualFcUi, view, fcOpts));
+                    }
+                }
+                dualFcUi.EndFrame(dualFcSpy);
+            };
+            renderDualFc();
+            Check(dualFcSpy.bakeCount == 2u && dualFcSpy.drawCachedCount == 2u && dualFcSpy.layers.size() == 2u &&
+                      dualFcSpy.layers[0u].key != dualFcSpy.layers[1u].key,
+                  "Dual FigureCanvas instances maintain distinct GPU layer keys on frame 1");
+            const keel::u32 dualFc3D1 = dualFcSpy.drawScene3DCount;
+            renderDualFc();
+            Check(dualFcSpy.bakeCount == 2u && dualFcSpy.drawCachedCount == 4u && dualFcSpy.drawScene3DCount == dualFc3D1,
+                  "Dual FigureCanvas instances hit both retained GPU layers on frame 2 without thrashing");
+        }
+
+        // FiguresExplorer::ResetNavigationSession keeps gallery previews warm while Clear drops them
+        {
+            FiguresExplorer explorer;
+            FiguresExplorerOptions eopts;
+            eopts.width = 960.0f;
+            eopts.height = 600.0f;
+            Context eui;
+            SpyGpuCanvas espy;
+            explorer.OpenOverview();
+            eui.BeginFrame({960.0f, 600.0f});
+            explorer.Render(eui, host, eopts);
+            eui.EndFrame(espy);
+            explorer.OpenFigure(fdoc.figNodeId);
+            eui.BeginFrame({960.0f, 600.0f});
+            explorer.Render(eui, host, eopts);
+            eui.EndFrame(espy);
+            Check(explorer.CanGoBack() && explorer.Gallery().CachedPreviewCount() == 1u,
+                  "FiguresExplorer records nav history and warms gallery preview cache");
+            explorer.ResetNavigationSession();
+            Check(!explorer.CanGoBack() && explorer.Gallery().CachedPreviewCount() == 1u,
+                  "ResetNavigationSession clears nav history while keeping gallery preview cache warm");
+            explorer.Clear();
+            Check(explorer.Gallery().CachedPreviewCount() == 0u,
+                  "Clear releases gallery preview cache completely");
+        }
+
+        // Row-shift invariance: removing/filtering Figure 1 shifts Figure 3 across rows without re-baking its GPU layer
+        {
+            struct FilterableHost final : IFigureHost {
+                InMemoryFigureHost inner;
+                bool skipFirst = false;
+                [[nodiscard]] keel::u64 SceneGeneration() const noexcept override { return 1u; }
+                [[nodiscard]] keel::usize FigureCount() const noexcept override {
+                    const keel::usize n = inner.FigureCount();
+                    return (skipFirst && n > 0u) ? (n - 1u) : n;
+                }
+                [[nodiscard]] FigureSummary FigureSummaryAt(keel::usize index) const override {
+                    return inner.FigureSummaryAt(skipFirst ? (index + 1u) : index);
+                }
+                bool TryGetFigureScene(keel::i32 figId, keel::u64 expectedGen, keel::Arena& arena, FigureSceneView& outScene) override {
+                    return inner.TryGetFigureScene(figId, expectedGen, arena, outScene);
+                }
+            };
+            FilterableHost rowHost;
+            keel::f64 rx[2] = {0.0, 1.0};
+            keel::f64 ry[2] = {0.0, 1.0};
+            for (keel::i32 k = 0; k < 3; ++k) {
+                auto& d = rowHost.inner.AddFigure(keel::format("Fig {}", k + 1));
+                auto& a = d.AddAxes("A");
+                a.AddLine("s", keel::ArrayRef<keel::f64>(rx, 2u), keel::ArrayRef<keel::f64>(ry, 2u));
+            }
+            SpyGpuCanvas rowSpy;
+            FiguresGallery rowGal(2u);
+            FiguresGalleryOptions ropts;
+            ropts.compactLayout = false;
+            ropts.showStatusBar = false;
+            ropts.initialWidthHint = 900.0f;
+            Context rowUi;
+            auto renderRow = [&]() {
+                rowUi.InvalidateAll();
+                rowUi.BeginFrame({900.0f, 700.0f});
+                rowGal.Render(rowUi, rowHost, ropts);
+                rowUi.EndFrame(rowSpy);
+            };
+            renderRow();
+            Check(rowSpy.bakeCount == 3u && rowSpy.drawCachedCount == 3u,
+                  "Row-shift test bakes all 3 cards on frame 1");
+            rowHost.skipFirst = true;
+            renderRow();
+            Check(rowSpy.bakeCount == 3u && rowSpy.drawCachedCount == 5u,
+                  "Filtering/removing Figure 1 shifts Figure 3 into row 0 without re-baking remaining GPU layers");
+        }
+
+        // Bordered FiguresExplorer (border.width = 1.0f) 3-frame stability & Fullscreen-to-Modal reopen
+        {
+            FiguresExplorer bexp;
+            FiguresExplorerOptions bopts;
+            bopts.width = 1180.0f;
+            bopts.height = 720.0f;
+            bopts.border = Border{.width = 1.0f};
+            Context bui;
+            SpyGpuCanvas bspy;
+            auto renderBexp = [&]() {
+                bui.InvalidateAll();
+                bui.BeginFrame({1440.0f, 860.0f});
+                bexp.Render(bui, host, bopts);
+                bui.EndFrame(bspy);
+            };
+            bexp.OpenOverview();
+            renderBexp();
+            renderBexp();
+            renderBexp();
+            Check(bspy.bakeCount == 1u && bspy.drawCachedCount == 3u,
+                  "Bordered FiguresExplorer stays at 1 GPU bake across frames 1..3 (exact shell inset hint)");
+
+            bopts.width = 1440.0f;
+            bopts.height = 860.0f;
+            bopts.border = Border{.width = 0.0f, .radius = 0.0f};
+            renderBexp();
+            renderBexp();
+            Check(bspy.bakeCount == 2u && bspy.drawCachedCount == 5u,
+                  "FiguresExplorer fullscreen resize bakes once and hits cache on frame 2");
+
+            bexp.ResetNavigationSession();
+            bexp.OpenOverview();
+            bopts.width = 1180.0f;
+            bopts.height = 720.0f;
+            bopts.border = Border{.width = 1.0f};
+            renderBexp();
+            renderBexp();
+            renderBexp();
+            Check(bspy.bakeCount == 3u && bspy.drawCachedCount == 8u,
+                  "Reopening bordered FiguresExplorer after fullscreen resets stale width without frame-2/3 bounce");
+        }
     }
 }
 

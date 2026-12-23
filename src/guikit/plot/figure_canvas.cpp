@@ -15,6 +15,7 @@
 #include "guikit/surfaces/box.hpp"
 #include "keel/algo.h"
 #include "keel/arena.h"
+#include "keel/atomic.h"
 #include "keel/format.h"
 #include "keel/hash.h"
 #include "keel/math.h"
@@ -23,6 +24,12 @@
 namespace guikit::plot {
 
 namespace {
+
+keel::Atomic<keel::u64> g_nextCanvasLayerInstanceId{1u};
+
+[[nodiscard]] keel::u64 NextCanvasLayerInstanceId() noexcept {
+    return g_nextCanvasLayerInstanceId.fetch_add(1u, keel::MemoryOrder::Relaxed);
+}
 
 void DrawDataTipCallout(
     ICanvas& canvas,
@@ -681,6 +688,9 @@ void FigureCanvas::CancelPendingWheelCommit(keel::i32 axesId) noexcept {
     }
 }
 
+FigureCanvas::FigureCanvas() noexcept
+    : m_layerInstanceId(NextCanvasLayerInstanceId()) {}
+
 void FigureCanvas::Reset() noexcept {
     m_lastFigNodeId = -1;
     m_lastSceneGen = 0u;
@@ -714,6 +724,7 @@ void FigureCanvas::Reset() noexcept {
     m_lastPanLodSec = 0.0;
     m_baseCache.Invalidate();
     m_surfaceCache.Clear();
+    ++m_layerEpoch;
 }
 
 AxesInteractiveState* FigureCanvas::FindOrCreateAxesState(const AxesSceneView& ax) {
@@ -2064,7 +2075,7 @@ FigureCanvasResponse FigureCanvas::Render(
                 .width = fitW ? AxisSize(SizeMode::Fit) : AxisSize(SizeMode::Stretch),
                 .height = fitH ? AxisSize(SizeMode::Fit) : AxisSize(SizeMode::Stretch),
             },
-            [self](ICanvas& canvas, Rect bounds, const Response& /*state*/, const UiTheme& /*th*/) {
+            [self](ICanvas& canvas, Rect bounds, const Response& state, const UiTheme& /*th*/) {
                 if (bounds.w < 4.0f || bounds.h < 4.0f) return;
                 self->m_lastCanvasBounds = bounds;
 
@@ -2084,7 +2095,13 @@ FigureCanvasResponse FigureCanvas::Render(
                 bool restored = false;
                 if (!interactiveDrag) {
                     if (auto* gpuLayer = canvas.QueryRetainedLayerCanvas()) {
-                        const keel::u64 layerKey = 0x4643414E00000000ULL ^ keel::as<keel::u64>(keel::as<keel::u32>(fscene.figNodeId));
+                        const keel::u64 layerKey = keel::hash_args(
+                            0x4643414E5F4C5952ULL,
+                            self->m_layerInstanceId,
+                            self->m_layerEpoch,
+                            state.id.value,
+                            fscene.figNodeId
+                        );
                         if (gpuLayer->DrawCachedLayer(layerKey, curHash, bounds)) {
                             restored = true;
                         } else {

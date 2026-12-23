@@ -25,6 +25,7 @@
 #include "guikit/text/text_util.hpp"
 #include "keel/algo.h"
 #include "keel/arena.h"
+#include "keel/atomic.h"
 #include "keel/format.h"
 #include "keel/hash.h"
 #include "keel/math.h"
@@ -32,6 +33,12 @@
 namespace guikit::plot {
 
 namespace {
+
+keel::Atomic<keel::u64> g_nextGalleryLayerInstanceId{1u};
+
+[[nodiscard]] keel::u64 NextGalleryLayerInstanceId() noexcept {
+    return g_nextGalleryLayerInstanceId.fetch_add(1u, keel::MemoryOrder::Relaxed);
+}
 
 [[nodiscard]] keel::f32 AspectRatioValue(PreviewAspect aspect) noexcept {
     switch (aspect) {
@@ -60,6 +67,11 @@ namespace {
 }
 
 } // namespace
+
+FiguresGallery::FiguresGallery(keel::u32 defaultColumns) noexcept
+    : m_defaultColumns((defaultColumns < 1u) ? 1u : ((defaultColumns > 4u) ? 4u : defaultColumns))
+    , m_columns(m_defaultColumns)
+    , m_layerInstanceId(NextGalleryLayerInstanceId()) {}
 
 FiguresGallery::PreviewEntry* FiguresGallery::FindOrCreateEntry(keel::i32 figId) {
     for (keel::usize i = 0u; i < m_entries.size(); ++i) {
@@ -136,10 +148,34 @@ void FiguresGallery::ResetLayout() noexcept {
     }
 }
 
-void FiguresGallery::Clear() noexcept {
-    m_entries.clear();
+void FiguresGallery::ClearTransientState() noexcept {
     m_selectedFigId = -1;
     m_contextMenuFigId = -1;
+    m_lastContentWidth = 0.0f;
+    m_skipBoundsRead = true;
+}
+
+void FiguresGallery::InvalidateFigureCache(keel::i32 figId) noexcept {
+    for (keel::usize i = 0u; i < m_entries.size(); ++i) {
+        PreviewEntry& e = *m_entries[i];
+        if (figId < 0 || e.figNodeId == figId) {
+            e.syncedFigGen = 0u;
+            e.syncedSceneGen = 0u;
+            e.syncedRawSceneGen = 0u;
+            e.pixelCache.Invalidate();
+        }
+    }
+    ++m_layerEpoch;
+}
+
+void FiguresGallery::Clear() noexcept {
+    m_entries.clear();
+    m_scratchArena.reset();
+    m_selectedFigId = -1;
+    m_contextMenuFigId = -1;
+    m_lastContentWidth = 0.0f;
+    m_skipBoundsRead = true;
+    ++m_layerEpoch;
 }
 
 void FiguresGallery::PruneClosedEntries(keel::ArrayRef<FigureSummary> figs) {
@@ -211,6 +247,25 @@ void FiguresGallery::Render(
             pe->pixelCache.Invalidate();
         }
     };
+
+    const UiTheme& theme = ui.GetTheme();
+    const ThemePalette& pal = theme.palette;
+    const bool recessedPreview = theme.Painter().GetChromeMetrics(theme).recessedRegions;
+    const keel::f32 previewFrameInset = recessedPreview
+        ? theme.Painter().GetSurfaceFrameInset(theme, SurfaceRole::Sunken, 1.0f, false)
+        : 0.0f;
+    const keel::f32 cardFrameInset = theme.Painter().GetSurfaceFrameInset(theme, SurfaceRole::Flat, 1.0f, false);
+    const bool sunkenGalleryViewport = !opts.compactLayout && recessedPreview;
+    const keel::f32 galleryFrameInset = sunkenGalleryViewport
+        ? theme.Painter().GetSurfaceFrameInset(theme, SurfaceRole::Sunken, 1.0f, false)
+        : 0.0f;
+    const keel::f32 rootPadX = opts.compactLayout ? 8.0f : 0.0f;
+    const keel::f32 fallbackContentW = (opts.initialWidthHint > 24.0f)
+        ? keel::max(24.0f, opts.initialWidthHint - rootPadX - galleryFrameInset * 2.0f)
+        : (opts.compactLayout ? 240.0f : keel::max(320.0f, ui.GetLogicalViewport().x));
+    const keel::f32 effectiveContentW = (m_lastContentWidth > 24.0f)
+        ? m_lastContentWidth
+        : fallbackContentW;
 
     bool pendingCloseAll = false;
 
@@ -304,7 +359,7 @@ void FiguresGallery::Render(
         }
 
         if (opts.allowCloseFigure) {
-            const bool iconOnlyCloseAll = opts.compactLayout && m_lastContentWidth > 24.0f && m_lastContentWidth < 252.0f;
+            const bool iconOnlyCloseAll = opts.compactLayout && effectiveContentW > 24.0f && effectiveContentW < 252.0f;
             if (Button(ui, {
                 .text = iconOnlyCloseAll ? keel::StringRef{} : keel::StringRef("Close All"),
                 .icon = iconOnlyCloseAll ? Icon::Close() : Icon{},
@@ -341,15 +396,6 @@ void FiguresGallery::Render(
         visIndices.push_back(i);
     }
 
-    const UiTheme& theme = ui.GetTheme();
-    const ThemePalette& pal = theme.palette;
-    const bool recessedPreview = theme.Painter().GetChromeMetrics(theme).recessedRegions;
-    const keel::f32 previewFrameInset = recessedPreview
-        ? theme.Painter().GetSurfaceFrameInset(theme, SurfaceRole::Sunken, 1.0f, false)
-        : 0.0f;
-    const keel::f32 cardFrameInset = theme.Painter().GetSurfaceFrameInset(theme, SurfaceRole::Flat, 1.0f, false);
-    const bool sunkenGalleryViewport = !opts.compactLayout && recessedPreview;
-
     if (auto root = Column(ui, {
         .gap = opts.compactLayout ? 6.0f : 0.0f,
         .padding = opts.compactLayout ? Padding::All(4.0f) : Padding::All(0.0f),
@@ -382,7 +428,7 @@ void FiguresGallery::Render(
         const keel::u32 cols = keel::clamp<keel::u32>(m_columns, 1u, 4u);
         const keel::f32 rowGap = opts.compactLayout ? 8.0f : 12.0f;
         const keel::f32 outerPad = opts.compactLayout ? 8.0f : 24.0f;
-        const keel::f32 availW = keel::max(120.0f, m_lastContentWidth - outerPad);
+        const keel::f32 availW = keel::max(120.0f, effectiveContentW - outerPad);
         const keel::f32 colW = keel::max(
             60.0f,
             (availW - rowGap * keel::as<keel::f32>(cols - 1u)) / keel::as<keel::f32>(cols)
@@ -419,9 +465,13 @@ void FiguresGallery::Render(
             .height = SizeMode::Stretch,
             .size = UiSize::Sm
         })) {
-            const Rect sbounds = scroll.GetBounds();
-            if (sbounds.w > 24.0f) {
-                m_lastContentWidth = sbounds.w;
+            if (m_skipBoundsRead) {
+                m_skipBoundsRead = false;
+            } else {
+                const Rect sbounds = scroll.GetBounds();
+                if (sbounds.w > 24.0f) {
+                    m_lastContentWidth = sbounds.w;
+                }
             }
 
             if (!connected) {
@@ -485,10 +535,10 @@ void FiguresGallery::Render(
                             const bool showBody = !useAccordion || entry->expanded;
 
                             if (showBody || !entry->hasData) {
-                                keel::Arena scratchArena(32u * 1024u);
+                                m_scratchArena.reset();
                                 FigureSceneView rawScene{};
-                                const bool gotFresh = host.TryGetFigureScene(sum.nodeId, sum.generation, scratchArena, rawScene);
-                                const bool hasScene = gotFresh || host.TryGetCachedPreviewScene(sum.nodeId, scratchArena, rawScene);
+                                const bool gotFresh = host.TryGetFigureScene(sum.nodeId, sum.generation, m_scratchArena, rawScene);
+                                const bool hasScene = gotFresh || host.TryGetCachedPreviewScene(sum.nodeId, m_scratchArena, rawScene);
                                 if (!hasScene) {
                                     entry->previewScene = FigureSceneView{};
                                     entry->hasData = false;
@@ -499,10 +549,11 @@ void FiguresGallery::Render(
                                         entry->syncedFigGen != sum.generation ||
                                         entry->syncedSceneGen != sceneGen ||
                                         entry->syncedRawSceneGen != rawScene.sceneGeneration ||
-                                        entry->finalizedWidthBucket != widthBucket) {
+                                        entry->finalizedWidthBucket != widthBucket ||
+                                        entry->syncedIdeDark != ideIsDark) {
                                         entry->previewArena.reset();
                                         FigureSceneView effRaw = rawScene;
-                                        effRaw.bgColor = ResolveEffectiveFigureBg(rawScene, ui.GetTheme().palette.background.IsDarkSurface());
+                                        effRaw.bgColor = ResolveEffectiveFigureBg(rawScene, ideIsDark);
                                         entry->previewScene = SceneFinalizer::FinalizeFigure(
                                             effRaw,
                                             entry->previewArena,
@@ -513,6 +564,7 @@ void FiguresGallery::Render(
                                         entry->syncedSceneGen = sceneGen;
                                         entry->syncedRawSceneGen = rawScene.sceneGeneration;
                                         entry->finalizedWidthBucket = widthBucket;
+                                        entry->syncedIdeDark = ideIsDark;
                                         entry->hasData = true;
                                         entry->pixelCache.Invalidate();
                                     }
@@ -615,7 +667,7 @@ void FiguresGallery::Render(
                                             .width = SizeMode::Stretch,
                                             .height = SizeMode::Stretch
                                         },
-                                        [entry](ICanvas& canvas, Rect bounds, const Response& /*state*/, const UiTheme& th) {
+                                        [entry, instId = m_layerInstanceId, epoch = m_layerEpoch](ICanvas& canvas, Rect bounds, const Response& /*state*/, const UiTheme& th) {
                                             if (!entry->hasData) {
                                                 canvas.DrawRect(bounds, th.palette.surface);
                                                 canvas.DrawTextBox(
@@ -645,7 +697,12 @@ void FiguresGallery::Render(
 
                                             bool restored = false;
                                             if (auto* gpuLayer = canvas.QueryRetainedLayerCanvas()) {
-                                                const keel::u64 layerKey = 0x4647414C00000000ULL ^ keel::as<keel::u64>(keel::as<keel::u32>(entry->figNodeId));
+                                                const keel::u64 layerKey = keel::hash_args(
+                                                    0x4647414C5F4C5952ULL,
+                                                    instId,
+                                                    epoch,
+                                                    entry->figNodeId
+                                                );
                                                 if (gpuLayer->DrawCachedLayer(layerKey, cacheHash, bounds)) {
                                                     restored = true;
                                                 } else {

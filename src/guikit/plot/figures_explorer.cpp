@@ -192,6 +192,25 @@ void FiguresExplorer::GoForward() noexcept {
     ApplyNavEntry(m_navStack[m_navIndex], false);
 }
 
+void FiguresExplorer::ResetNavigationSession() noexcept {
+    m_targetFigId = -1;
+    m_focusedAxesId = -1;
+    m_pendingSubplotOrdinal = -1;
+    m_pendingSubplotQuery.clear();
+    m_lastFigTitle.clear();
+    m_lastFocusedSubplotLabel.clear();
+    m_lastFigNumber = -1;
+    m_lastAxesCount = 0u;
+    m_navStack.clear();
+    m_navIndex = 0u;
+    m_navPendingRecord = false;
+    m_addressInput.clear();
+    m_statusBanner.clear();
+    m_sceneArena.reset();
+    m_gallery.ClearTransientState();
+    m_canvas.Reset();
+}
+
 void FiguresExplorer::Clear() noexcept {
     m_targetFigId = -1;
     m_focusedAxesId = -1;
@@ -203,6 +222,9 @@ void FiguresExplorer::Clear() noexcept {
     m_lastAxesCount = 0u;
     m_navStack.clear();
     m_navIndex = 0u;
+    m_navPendingRecord = false;
+    m_addressInput.clear();
+    m_statusBanner.clear();
     m_sceneArena.reset();
     m_gallery.Clear();
     m_canvas.Reset();
@@ -239,6 +261,7 @@ void FiguresExplorer::ResolvePendingSubplot(const FigureSceneView& scene, keel::
 }
 
 void FiguresExplorer::NotifyFigureReset(keel::i32 figId) noexcept {
+    m_gallery.InvalidateFigureCache(figId);
     if (figId < 0 || figId == m_targetFigId || figId == m_canvas.LastFigureId()) {
         m_canvas.Reset();
     }
@@ -722,6 +745,19 @@ void FiguresExplorer::Render(
             gopts.showStatusBar = true;
             gopts.showCreateButton = opts.showNewFigureButton;
             gopts.allowCloseFigure = opts.allowCloseFigure;
+            const bool shellRoundedOverride = opts.border.radius.has_value() && (*opts.border.radius > 0.01f);
+            const keel::f32 shellFrameInset = (opts.border.width > 0.0f)
+                ? ui.GetTheme().Painter().GetSurfaceFrameInset(
+                      ui.GetTheme(),
+                      SurfaceRole::Window,
+                      opts.border.width,
+                      shellRoundedOverride
+                  )
+                : 0.0f;
+            const keel::f32 rawShellW = opts.width.IsFixed()
+                ? opts.width.Dp()
+                : ui.GetLogicalViewport().x;
+            gopts.initialWidthHint = keel::max(24.0f, rawShellW - shellFrameInset * 2.0f);
             gopts.activeBadgeText = opts.activeBadgeText;
             gopts.emptyTitle = opts.emptyTitle;
             gopts.noMatchText = opts.noMatchText;
