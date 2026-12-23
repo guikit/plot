@@ -239,7 +239,8 @@ void StatisticalRenderer::DrawStatisticalSeries(
 
         case ChartKind::Histogram: {
             const keel::usize nbins = s.y.size();
-            if (nbins == 0u || s.aux1.size() < nbins + 1u) break;
+            const keel::ArrayRef<keel::f64> edges = !s.aux1.empty() ? s.aux1 : s.x;
+            if (nbins == 0u || edges.size() < nbins + 1u) break;
 
             const keel::u8 def_alpha = (s.faceAlpha < 0.999f)
                 ? keel::as<keel::u8>(keel::clamp(keel::round_i64(keel::as<keel::f64>(s.faceAlpha) * 255.0), keel::i64(0), keel::i64(255)))
@@ -254,8 +255,8 @@ void StatisticalRenderer::DrawStatisticalSeries(
             const keel::f32 sy_base = TickEngine::DataToScreenY(base_y, yLo, yHi, yLog, ax.yReverse, pr);
 
             for (keel::usize b = 0u; b < nbins; ++b) {
-                const keel::f64 e0 = s.aux1[b];
-                const keel::f64 e1 = s.aux1[b + 1u];
+                const keel::f64 e0 = edges[b];
+                const keel::f64 e1 = edges[b + 1u];
                 const keel::f64 cnt = s.y[b];
                 if (!keel::is_finite(e0) || !keel::is_finite(e1) || !keel::is_finite(cnt)) continue;
                 if (yLog && cnt <= 0.0) continue;

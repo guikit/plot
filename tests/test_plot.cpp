@@ -6,6 +6,7 @@
 #include "guikit/plot/marker_painter.hpp"
 #include "guikit/plot/matrix_contour_renderer.hpp"
 #include "guikit/plot/polar_renderer.hpp"
+#include "guikit/plot/surface_3d_renderer.hpp"
 #include "guikit/style/style_painter.hpp"
 #include "guikit/surfaces/accordion.hpp"
 #include "guikit/testing/test_driver.hpp"
@@ -3628,9 +3629,1010 @@ void TestSubplotPolishSciExpOutsideLegendTiledFallback() {
     }
 }
 
+void TestHardware3DBatchedContourAndRetainedGpuCache() {
+    using namespace guikit;
+    using namespace guikit::plot;
+
+    struct SpyGpuCanvas final : public NullCanvas, public IRetainedLayerCanvas {
+        struct LayerRec {
+            keel::u64 key = 0u;
+            keel::u64 hash = 0u;
+            Vec2 size{};
+            keel::f32 scale = 1.0f;
+        };
+        keel::u32 drawScene3DCount = 0u;
+        keel::u32 opaqueVertexCount = 0u;
+        keel::u32 opaqueIndexCount = 0u;
+        keel::u32 line3DCount = 0u;
+        keel::u32 drawTrianglesCount = 0u;
+        keel::u32 triVertexCount = 0u;
+        keel::u32 drawPathCount = 0u;
+        keel::u32 bakeCount = 0u;
+        keel::u32 drawCachedCount = 0u;
+        keel::Array<LayerRec> layers{};
+
+        void ResetCounts() noexcept {
+            drawScene3DCount = 0u;
+            opaqueVertexCount = 0u;
+            opaqueIndexCount = 0u;
+            line3DCount = 0u;
+            drawTrianglesCount = 0u;
+            triVertexCount = 0u;
+            drawPathCount = 0u;
+        }
+
+        IRetainedLayerCanvas* QueryRetainedLayerCanvas() noexcept override { return this; }
+        const IRetainedLayerCanvas* QueryRetainedLayerCanvas() const noexcept override { return this; }
+
+        void DrawPath(const VectorPath&, const PathPaint&) override {
+            ++drawPathCount;
+        }
+
+        void DrawTriangles(keel::ArrayRef<ColoredVertex2D> vertices) override {
+            ++drawTrianglesCount;
+            triVertexCount += keel::as<keel::u32>(vertices.size());
+        }
+
+        void DrawScene3D(const Scene3DPassDesc& desc) override {
+            ++drawScene3DCount;
+            opaqueVertexCount += keel::as<keel::u32>(desc.opaqueVertices.size());
+            opaqueIndexCount += keel::as<keel::u32>(desc.opaqueIndices.size());
+            line3DCount += keel::as<keel::u32>(desc.lines.size());
+        }
+
+        bool IsCachedLayerValid(keel::u64 layerKey, keel::u64 stateHash, Vec2 logicalSize, keel::f32 scale) const noexcept override {
+            for (const auto& rec : layers) {
+                if (rec.key == layerKey && rec.hash == stateHash &&
+                    keel::abs(rec.size.x - logicalSize.x) < 0.5f &&
+                    keel::abs(rec.size.y - logicalSize.y) < 0.5f &&
+                    keel::abs(rec.scale - scale) < 0.01f) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        bool DrawCachedLayer(keel::u64 layerKey, keel::u64 stateHash, Rect destRect) override {
+            if (!IsCachedLayerValid(layerKey, stateHash, Vec2{destRect.w, destRect.h}, 1.0f)) return false;
+            ++drawCachedCount;
+            return true;
+        }
+
+        bool BakeCachedLayer(keel::u64 layerKey, keel::u64 stateHash, Vec2 logicalSize, const DrawList& localCommands) override {
+            ++bakeCount;
+            localCommands.Replay(*this);
+            for (auto& rec : layers) {
+                if (rec.key == layerKey) {
+                    rec.hash = stateHash;
+                    rec.size = logicalSize;
+                    rec.scale = 1.0f;
+                    return true;
+                }
+            }
+            layers.push_back(LayerRec{layerKey, stateHash, logicalSize, 1.0f});
+            return true;
+        }
+
+        void InvalidateCachedLayer(keel::u64 layerKey) noexcept override {
+            for (keel::usize i = 0u; i < layers.size(); ++i) {
+                if (layers[i].key == layerKey) {
+                    layers[i] = layers.back();
+                    layers.pop_back();
+                    return;
+                }
+            }
+        }
+    };
+
+    // 1. Hardware 3D pass: 40x40 Surface + 3D Patch (waterfall) + Contour3 + Quiver3 + Scatter3 -> 1 DrawScene3D, 0 DrawPath
+    {
+        FigureDocument doc;
+        auto& ax = doc.AddAxes("3D Hardware Pass");
+        ax.is3D = true;
+        ax.has3DContent = true;
+        ax.xGrid = true; ax.yGrid = true; ax.zGrid = true;
+
+        constexpr keel::u32 kN = 40u;
+        keel::Array<keel::f64> gx, gy, gz;
+        gx.resize(kN);
+        gy.resize(kN);
+        gz.resize(kN * kN);
+        for (keel::u32 i = 0u; i < kN; ++i) {
+            gx[i] = -2.0 + 4.0 * keel::as<keel::f64>(i) / keel::as<keel::f64>(kN - 1u);
+            gy[i] = -2.0 + 4.0 * keel::as<keel::f64>(i) / keel::as<keel::f64>(kN - 1u);
+        }
+        for (keel::u32 c = 0u; c < kN; ++c) {
+            for (keel::u32 r = 0u; r < kN; ++r) {
+                const keel::f64 x = gx[c];
+                const keel::f64 y = gy[r];
+                gz[c * kN + r] = keel::sin(x) * keel::cos(y);
+            }
+        }
+        auto& surf = ax.AddSurface(gx.as_ref(), gy.as_ref(), gz.as_ref(), kN, kN);
+        surf.is3D = true;
+        surf.faceMode = ColorMode::Interp;
+        surf.edgeMode = ColorMode::Flat;
+
+        SeriesDocument wf;
+        wf.nodeId = ax.NextSeriesId();
+        wf.kind = ChartKind::Patch;
+        wf.is3D = true;
+        wf.gridRows = 1u;
+        wf.gridCols = 6u;
+        wf.faceMode = ColorMode::Interp;
+        wf.edgeMode = ColorMode::Flat;
+        wf.cdataCols = 1u;
+        const keel::f64 wfx[6] = {-2.0, -2.0, -1.0, 0.0, 1.0, 1.0};
+        const keel::f64 wfy[6] = {-2.0, -2.0, -2.0, -2.0, -2.0, -2.0};
+        const keel::f64 wfz[6] = {-1.0, 0.0, 0.8, -0.4, 0.6, -1.0};
+        for (keel::usize k = 0u; k < 6u; ++k) {
+            wf.x.push_back(wfx[k]); wf.y.push_back(wfy[k]); wf.z.push_back(wfz[k]); wf.cdata.push_back(wfz[k]);
+        }
+        ax.series.push_back(keel::move(wf));
+
+        SeriesDocument c3;
+        c3.nodeId = ax.NextSeriesId();
+        c3.kind = ChartKind::Contour;
+        c3.is3D = true;
+        c3.gridRows = kN; c3.gridCols = kN;
+        c3.x = gx.clone(); c3.y = gy.clone(); c3.z = gz.clone();
+        ax.series.push_back(keel::move(c3));
+
+        SeriesDocument q3;
+        q3.nodeId = ax.NextSeriesId();
+        q3.kind = ChartKind::Quiver;
+        q3.is3D = true;
+        q3.x.push_back(0.0); q3.y.push_back(0.0); q3.z.push_back(0.0);
+        q3.aux1.push_back(0.5); q3.aux2.push_back(0.5); q3.cdata.push_back(0.5);
+        ax.series.push_back(keel::move(q3));
+
+        SeriesDocument s3;
+        s3.nodeId = ax.NextSeriesId();
+        s3.kind = ChartKind::Scatter;
+        s3.is3D = true;
+        s3.marker = keel::String::from("o");
+        s3.x.push_back(0.2); s3.y.push_back(-0.3); s3.z.push_back(0.9);
+        s3.markerFaceMode = ColorMode::Fixed;
+        s3.markerFaceColor = Color(220u, 80u, 40u, 255u);
+        ax.series.push_back(keel::move(s3));
+
+        keel::Arena arena(512u * 1024u);
+        const FigureSceneView view = SceneFinalizer::FinalizeFigure(doc.BuildView(arena), arena);
+        SpyGpuCanvas spy;
+        Rect stRect{};
+        keel::Array<ResolvedAxesBox> boxes;
+        const Rect bounds(0.0f, 0.0f, 800.0f, 600.0f);
+        AxesLayout::ComputeFigureLayout(view, {}, bounds, &spy, stRect, boxes);
+        spy.ResetCounts();
+
+        AxesInteractiveState state;
+        state.axesNodeId = view.axes[0u].nodeId;
+        Surface3DRenderer::DrawAxes3D(spy, view.axes[0u], state, boxes[0u], false, Color(255u, 255u, 255u, 255u));
+        Check(spy.drawScene3DCount == 1u, "Surface3DRenderer emits single batched DrawScene3D pass");
+        Check(spy.opaqueVertexCount > 1000u && spy.opaqueIndexCount > 3000u,
+              "Surface3DRenderer populates shared indexed vertices for 40x40 surface + waterfall");
+        Check(spy.line3DCount > 100u, "Surface3DRenderer emits depth-tested Line3D segments");
+        Check(spy.drawPathCount == 0u, "Surface3DRenderer issues zero DrawPath calls");
+    }
+
+    // 2. Batched 2D contourf emits DrawTriangles and zero DrawPath calls
+    {
+        FigureDocument doc;
+        auto& ax = doc.AddAxes("Filled Contour");
+        constexpr keel::u32 kM = 20u;
+        SeriesDocument cf;
+        cf.nodeId = ax.NextSeriesId();
+        cf.kind = ChartKind::Contour;
+        cf.contourFilled = true;
+        cf.gridRows = kM;
+        cf.gridCols = kM;
+        for (keel::u32 i = 0u; i < kM; ++i) {
+            cf.x.push_back(-2.0 + 4.0 * keel::as<keel::f64>(i) / keel::as<keel::f64>(kM - 1u));
+            cf.y.push_back(-2.0 + 4.0 * keel::as<keel::f64>(i) / keel::as<keel::f64>(kM - 1u));
+        }
+        cf.z.resize(kM * kM);
+        for (keel::u32 c = 0u; c < kM; ++c) {
+            for (keel::u32 r = 0u; r < kM; ++r) {
+                cf.z[c * kM + r] = keel::exp(-(cf.x[c] * cf.x[c] + cf.y[r] * cf.y[r]));
+            }
+        }
+        ax.series.push_back(keel::move(cf));
+
+        keel::Arena arena(256u * 1024u);
+        const FigureSceneView view = SceneFinalizer::FinalizeFigure(doc.BuildView(arena), arena);
+        SpyGpuCanvas spy;
+        Rect stRect{};
+        keel::Array<ResolvedAxesBox> boxes;
+        const Rect bounds(0.0f, 0.0f, 640.0f, 480.0f);
+        AxesLayout::ComputeFigureLayout(view, {}, bounds, &spy, stRect, boxes);
+        spy.ResetCounts();
+
+        AxesInteractiveState state;
+        state.axesNodeId = view.axes[0u].nodeId;
+        MatrixContourRenderer::DrawMatrixAndContourSeries(spy, view.axes[0u], state, boxes[0u], Color(255u, 255u, 255u, 255u));
+        Check(spy.drawTrianglesCount >= 1u && spy.triVertexCount > 0u,
+              "MatrixContourRenderer batches filled contourf bands via DrawTriangles");
+        Check(spy.drawPathCount == 0u, "MatrixContourRenderer issues zero DrawPath calls for filled contourf");
+    }
+
+    // 3. Retained GPU offscreen layer cache in FigureCanvas & FiguresGallery
+    {
+        InMemoryFigureHost host;
+        auto& fdoc = host.AddFigure("Cached 3D");
+        auto& ax = fdoc.AddAxes("Surf");
+        ax.is3D = true; ax.has3DContent = true;
+        keel::f64 gv[3] = {0.0, 1.0, 2.0};
+        keel::f64 gz[9] = {0.0, 1.0, 0.0, 1.0, 2.0, 1.0, 0.0, 1.0, 0.0};
+        auto& s = ax.AddSurface(keel::ArrayRef<keel::f64>(gv, 3u), keel::ArrayRef<keel::f64>(gv, 3u), keel::ArrayRef<keel::f64>(gz, 9u), 3u, 3u);
+        s.is3D = true;
+
+        SpyGpuCanvas spy;
+        FigureCanvas fc;
+        FigureCanvasOptions fopts;
+        fopts.showToolbar = false;
+        Context ui;
+        keel::Arena arena(128u * 1024u);
+        auto renderFc = [&]() {
+            ui.InvalidateAll();
+            ui.BeginFrame({480.0f, 360.0f});
+            keel::discard(fc.Render(ui, fdoc.BuildView(arena), fopts));
+            ui.EndFrame(spy);
+        };
+        renderFc();
+        Check(spy.bakeCount == 1u && spy.drawCachedCount == 1u && spy.drawScene3DCount == 1u,
+              "FigureCanvas bakes retained GPU layer on frame 1");
+        renderFc();
+        Check(spy.bakeCount == 1u && spy.drawCachedCount == 2u && spy.drawScene3DCount == 1u,
+              "FigureCanvas hits retained GPU layer on frame 2 without re-running DrawScene3D");
+
+        fdoc.TouchGeneration();
+        renderFc();
+        Check(spy.bakeCount == 2u && spy.drawCachedCount == 3u,
+              "FigureCanvas re-bakes retained GPU layer after generation bump");
+
+        // FiguresGallery retains baked card layer across frames
+        SpyGpuCanvas gspy;
+        FiguresGallery gallery(1u);
+        FiguresGalleryOptions gopts;
+        gopts.compactLayout = true;
+        Context gui;
+        auto renderGal = [&]() {
+            gui.InvalidateAll();
+            gui.BeginFrame({340.0f, 480.0f});
+            gallery.Render(gui, host, gopts);
+            gui.EndFrame(gspy);
+        };
+        renderGal();
+        const keel::u32 galBakes1 = gspy.bakeCount;
+        const keel::u32 gal3D1 = gspy.drawScene3DCount;
+        Check(galBakes1 == 1u && gspy.drawCachedCount == 1u, "FiguresGallery bakes retained GPU layer on frame 1");
+        renderGal();
+        Check(gspy.bakeCount == galBakes1 && gspy.drawCachedCount == 2u && gspy.drawScene3DCount == gal3D1,
+              "FiguresGallery hits retained GPU layer on frame 2 without re-running DrawScene3D");
+    }
+}
+
+void TestStandaloneCppFull7FigureShowcaseAndExport(keel::StringRef exportDir) {
+    using namespace guikit;
+    using namespace guikit::plot;
+
+    constexpr keel::f64 kPi = 3.14159265358979323846;
+    constexpr keel::f64 kTwoPi = 6.28318530717958647692;
+
+    // Deterministic PRNG (xorshift64* + Box-Muller) — pure keel math, zero std dependencies
+    keel::u64 rngState = 0x9E3779B97F4A7C15ULL ^ 42ULL;
+    auto randU01 = [&]() -> keel::f64 {
+        keel::u64 x = rngState;
+        x ^= x >> 12u;
+        x ^= x << 25u;
+        x ^= x >> 27u;
+        rngState = x;
+        const keel::u64 r = x * 0x2545F4914F6CDD1DULL;
+        return keel::max(1e-12, keel::as<keel::f64>(r >> 11u) * (1.0 / 9007199254740992.0));
+    };
+    auto randN = [&]() -> keel::f64 {
+        const keel::f64 u1 = randU01();
+        const keel::f64 u2 = randU01();
+        return keel::sqrt(-2.0 * keel::log(u1)) * keel::cos(kTwoPi * u2);
+    };
+    auto peaksFn = [](keel::f64 x, keel::f64 y) -> keel::f64 {
+        return 3.0 * (1.0 - x) * (1.0 - x) * keel::exp(-(x * x) - (y + 1.0) * (y + 1.0))
+             - 10.0 * (x / 5.0 - x * x * x - y * y * y * y * y) * keel::exp(-(x * x) - (y * y))
+             - (1.0 / 3.0) * keel::exp(-(x + 1.0) * (x + 1.0) - (y * y));
+    };
+    auto checkNonBlank = [&](const FigureDocument& doc, keel::u32 w, keel::u32 h, keel::i32 figIdx) {
+        keel::Arena arena(1024u * 1024u);
+        const FigureSceneView view = doc.BuildView(arena);
+        keel::Array<keel::u32> pixels;
+        const bool okPng = FigureExporter::RenderPngPixels(view, w, h, pixels);
+        Check(okPng && pixels.size() == keel::as<keel::usize>(w) * keel::as<keel::usize>(h),
+              keel::format("Standalone C++ fig {} renders PNG pixels", figIdx));
+        keel::usize nonWhite = 0u;
+        for (keel::usize i = 0u; i < pixels.size(); i += 7u) {
+            if ((pixels[i] & 0x00FFFFFFu) != 0x00FFFFFFu) ++nonWhite;
+        }
+        Check(nonWhite > 200u, keel::format("Standalone C++ fig {} PNG is non-blank", figIdx));
+        const keel::String svg = FigureExporter::RenderSvg(view, w, h);
+        Check(svg.find("<svg") != keel::kInvalidIndex && svg.find("</svg>") != keel::kInvalidIndex,
+              keel::format("Standalone C++ fig {} renders valid SVG", figIdx));
+        if (!exportDir.empty()) {
+            const keel::String path = keel::format("{}/cpp_fig_{}.png", exportDir, figIdx);
+            Check(FigureExporter::SaveAbgrPixelsToPng(pixels.as_ref(), w, h, path.as_ref()),
+                  keel::format("Standalone C++ fig {} saved to {}", figIdx, path));
+        }
+    };
+
+    // ── Figure 1: 2D Curves, Discrete, Area, Error, Patch/Rect, Dual-Axis & Annotation ──
+    {
+        FigureDocument fig;
+        fig.superTitle = keel::String::from("C++ Showcase 1: 2D Curves, Discrete Signals, Dual-Axis & Shapes");
+        fig.AddTextboxAnnotation(Rect(0.35f, 0.006f, 0.30f, 0.032f), "Pure Standalone guikit::plot C++ API", false, 1u);
+
+        // 1.1 Multi-series damped oscillator + markers + minor grid + legend
+        {
+            auto& ax = fig.AddSubplot(2, 3, 1, "Multi-Series Plot & Markers");
+            ax.subtitle = keel::String::from("Underdamped harmonic oscillator");
+            ax.xLabel = keel::String::from("Time (s)");
+            ax.yLabel = keel::String::from("Amplitude");
+            ax.SetGrid(true, true).SetXLim(0.0, 4.0 * kPi).SetYLim(-1.15, 1.15);
+            ax.legendVisible = true;
+            keel::Array<keel::f64> t, yc, yp, ym, mt, my;
+            for (keel::usize i = 0u; i < 160u; ++i) {
+                const keel::f64 tv = 4.0 * kPi * keel::as<keel::f64>(i) / 159.0;
+                const keel::f64 ev = keel::exp(-0.14 * tv);
+                t.push_back(tv);
+                yc.push_back(ev * keel::cos(tv));
+                yp.push_back(ev);
+                ym.push_back(-ev);
+                if (i % 14u == 0u) { mt.push_back(tv); my.push_back(ev * keel::cos(tv)); }
+            }
+            ax.AddLine("Damped cos", t.as_ref(), yc.as_ref()).lineWidth = 1.8f;
+            auto& pEnv = ax.AddLine("+Envelope", t.as_ref(), yp.as_ref());
+            pEnv.lineStyle = LineStyle::Dashed; pEnv.lineWidth = 1.3f;
+            auto& mEnv = ax.AddLine("-Envelope", t.as_ref(), ym.as_ref());
+            mEnv.lineStyle = LineStyle::Dotted; mEnv.lineWidth = 1.3f;
+            auto& mk = ax.AddScatter("Samples", mt.as_ref(), my.as_ref(), 6.0f);
+            mk.markerFaceColor = Color(217u, 83u, 25u, 255u);
+            mk.markerFaceMode = ColorMode::Fixed;
+        }
+        // 1.2 Stairs + Stem + xline/yline
+        {
+            auto& ax = fig.AddSubplot(2, 3, 2, "Discrete Stem, Stairs & Ref Lines");
+            ax.xLabel = keel::String::from("Sample n");
+            ax.yLabel = keel::String::from("h[n]");
+            ax.SetGrid(true, false).SetXLim(-0.5, 18.5).SetYLim(-0.85, 1.05);
+            ax.legendVisible = true;
+            keel::Array<keel::f64> nx, hy;
+            for (keel::usize i = 0u; i < 19u; ++i) {
+                const keel::f64 n = keel::as<keel::f64>(i);
+                nx.push_back(n);
+                hy.push_back(keel::pow(0.82, n) * keel::sin(0.45 * kPi * n + 0.3));
+            }
+            ax.AddStairs("ZOH (stairs)", nx.as_ref(), hy.as_ref()).lineWidth = 1.4f;
+            ax.AddStem("Impulse (stem)", nx.as_ref(), hy.as_ref(), 0.0);
+            ax.AddConstantLineY(0.25, "Upper", LineStyle::Dashed);
+            ax.AddConstantLineY(-0.25, "Lower", LineStyle::Dashed);
+            ax.AddConstantLineX(6.0, "t = 6", LineStyle::Dotted);
+        }
+        // 1.3 Stacked area
+        {
+            auto& ax = fig.AddSubplot(2, 3, 3, "Stacked Area Decomposition");
+            ax.xLabel = keel::String::from("Time (s)");
+            ax.yLabel = keel::String::from("Power Budget (W)");
+            ax.SetGrid(true, false).SetXLim(0.0, 10.0);
+            ax.legendVisible = true;
+            keel::Array<keel::f64> x, a0, a1, a2;
+            for (keel::usize i = 0u; i < 100u; ++i) {
+                const keel::f64 xv = 10.0 * keel::as<keel::f64>(i) / 99.0;
+                x.push_back(xv);
+                a0.push_back(0.9 * keel::exp(-0.15 * xv) * (1.0 + 0.3 * keel::sin(1.5 * xv)));
+                a1.push_back(0.6 * (1.0 - keel::exp(-0.35 * xv)) * (1.0 + 0.2 * keel::cos(xv)));
+                a2.push_back(0.35 + 0.2 * keel::sin(0.7 * xv));
+            }
+            keel::ArrayRef<keel::f64> layers[3] = {a0.as_ref(), a1.as_ref(), a2.as_ref()};
+            keel::StringRef names[3] = {"Core", "Memory", "I/O"};
+            ax.AddStackedArea(x.as_ref(), keel::ArrayRef<keel::ArrayRef<keel::f64>>(layers, 3u), keel::ArrayRef<keel::StringRef>(names, 3u), 0.78f);
+        }
+        // 1.4 Errorbar + model fit + text
+        {
+            auto& ax = fig.AddSubplot(2, 3, 4, "Error Bars & Text Callout");
+            ax.xLabel = keel::String::from("Input Level");
+            ax.yLabel = keel::String::from("Response");
+            ax.SetGrid(true, false).SetXLim(0.0, 10.2);
+            ax.legendVisible = true;
+            ax.legendLocation = keel::String::from("southeast");
+            keel::Array<keel::f64> xf, yf, xe, ye, sig;
+            for (keel::usize i = 0u; i < 100u; ++i) {
+                const keel::f64 xv = 0.2 + 9.8 * keel::as<keel::f64>(i) / 99.0;
+                xf.push_back(xv);
+                yf.push_back(2.4 * keel::log(xv + 1.0) + 0.4);
+            }
+            for (keel::usize i = 0u; i < 10u; ++i) {
+                const keel::f64 xv = 0.5 + 9.0 * keel::as<keel::f64>(i) / 9.0;
+                const keel::f64 sg = 0.16 + 0.05 * randU01();
+                xe.push_back(xv);
+                sig.push_back(sg);
+                ye.push_back(2.4 * keel::log(xv + 1.0) + 0.4 + sg * randN());
+            }
+            ax.AddLine("Model fit", xf.as_ref(), yf.as_ref()).lineWidth = 1.6f;
+            ax.AddErrorBar("Measured +/-1s", xe.as_ref(), ye.as_ref(), sig.as_ref());
+            ax.AddText(0.7, 5.6, "y = 2.4 ln(x + 1) + 0.4", Color(33u, 33u, 33u, 255u), 9.0f);
+        }
+        // 1.5 Shaded patch band + curve + rounded rectangle
+        {
+            auto& ax = fig.AddSubplot(2, 3, 5, "Shaded Patch & Rectangle");
+            ax.xLabel = keel::String::from("x");
+            ax.yLabel = keel::String::from("f(x)");
+            ax.SetGrid(true, false).SetXLim(-3.0, 3.0).SetYLim(-1.25, 1.25);
+            ax.legendVisible = true;
+            ax.legendLocation = keel::String::from("southwest");
+            keel::Array<keel::f64> xf, yf, px, py;
+            for (keel::usize i = 0u; i < 120u; ++i) {
+                const keel::f64 xv = -3.0 + 6.0 * keel::as<keel::f64>(i) / 119.0;
+                const keel::f64 yv = keel::sin(2.0 * xv) / (1.0 + 0.4 * xv * xv);
+                const keel::f64 bd = 0.18 + 0.04 * keel::cos(xv) * keel::cos(xv);
+                xf.push_back(xv); yf.push_back(yv);
+                px.push_back(xv); py.push_back(yv + bd);
+            }
+            for (keel::usize i = 120u; i-- > 0u;) {
+                const keel::f64 xv = xf[i];
+                const keel::f64 yv = yf[i];
+                const keel::f64 bd = 0.18 + 0.04 * keel::cos(xv) * keel::cos(xv);
+                px.push_back(xv); py.push_back(yv - bd);
+            }
+            ax.AddPatch("95% Band", px.as_ref(), py.as_ref(), Color(77u, 166u, 242u, 255u), 0.28f, false);
+            ax.AddLine("f(x)", xf.as_ref(), yf.as_ref()).lineWidth = 1.8f;
+            auto& rc = ax.AddRectangle(0.35, 0.42, 0.95, 0.56, 0.25, 0.25);
+            rc.lineStyle = LineStyle::Dashed;
+            rc.edgeColor = Color(30u, 30u, 30u, 255u);
+            ax.AddText(0.45, 1.06, "Peak ROI", Color(33u, 33u, 33u, 255u), 8.5f);
+        }
+        // 1.6 Dual Y-axis
+        {
+            auto& ax = fig.AddSubplot(2, 3, 6, "Dual Y-Axis (yyaxis)");
+            ax.yyEnabled = true;
+            ax.hasYLeftColor = true; ax.yLeftColor = Color(0u, 114u, 189u, 255u);
+            ax.hasYRightColor = true; ax.yRightColor = Color(217u, 83u, 25u, 255u);
+            ax.xLabel = keel::String::from("Normalized Frequency w / wn");
+            ax.yLabel = keel::String::from("Magnitude (dB)");
+            ax.yLabel2 = keel::String::from("Phase (deg)");
+            ax.SetGrid(true, false).SetXLim(0.2, 5.0).SetYLim(-30.0, 18.0).SetY2Lim(-190.0, 10.0);
+            keel::Array<keel::f64> w, mag, phi;
+            for (keel::usize i = 0u; i < 160u; ++i) {
+                const keel::f64 wv = 0.2 + 4.8 * keel::as<keel::f64>(i) / 159.0;
+                const keel::f64 zeta = 0.18;
+                const keel::f64 H = 1.0 / keel::sqrt((1.0 - wv * wv) * (1.0 - wv * wv) + (2.0 * zeta * wv) * (2.0 * zeta * wv));
+                w.push_back(wv);
+                mag.push_back(20.0 * keel::log10(H));
+                phi.push_back(-keel::atan2(2.0 * zeta * wv, 1.0 - wv * wv) * (180.0 / kPi));
+            }
+            auto& l1 = ax.AddLine("Mag", w.as_ref(), mag.as_ref());
+            l1.color = Color(0u, 114u, 189u, 255u); l1.faceMode = ColorMode::Fixed; l1.lineWidth = 1.8f;
+            auto& l2 = ax.AddLine("Phase", w.as_ref(), phi.as_ref());
+            l2.rightYAxis = true; l2.lineStyle = LineStyle::Dashed;
+            l2.color = Color(217u, 83u, 25u, 255u); l2.faceMode = ColorMode::Fixed; l2.lineWidth = 1.6f;
+        }
+        checkNonBlank(fig, 1280u, 760u, 1);
+    }
+
+    // ── Figure 2: Log Scales & Rotated Custom-Tick Stem ──
+    {
+        FigureDocument fig;
+        fig.superTitle = keel::String::from("C++ Showcase 2: Logarithmic Scales & Custom Ticks");
+        {
+            auto& ax = fig.AddSubplot(2, 2, 1, "Semilog-X Frequency Response");
+            ax.xLog = true;
+            ax.SetGrid(true, true).SetYLim(-65.0, 5.0);
+            ax.xLabel = keel::String::from("Frequency (Hz)"); ax.yLabel = keel::String::from("Gain (dB)");
+            ax.legendVisible = true; ax.legendLocation = keel::String::from("southwest");
+            keel::Array<keel::f64> fr, r1, r2;
+            for (keel::usize i = 0u; i < 180u; ++i) {
+                const keel::f64 f = keel::pow(10.0, 1.0 + 4.0 * keel::as<keel::f64>(i) / 179.0);
+                const keel::f64 g1 = -10.0 * keel::log10(1.0 + (f / 650.0) * (f / 650.0));
+                const keel::f64 fn = f / 8500.0;
+                const keel::f64 g2 = -10.0 * keel::log10(1.0 + fn * fn * fn * fn);
+                fr.push_back(f); r1.push_back(g1); r2.push_back(g1 + g2);
+            }
+            ax.AddLine("1st-Order (650 Hz)", fr.as_ref(), r1.as_ref());
+            ax.AddLine("Cascaded Stage", fr.as_ref(), r2.as_ref());
+            ax.AddConstantLineY(-3.0, "-3 dB", LineStyle::Dotted);
+            ax.AddConstantLineX(650.0, "fc1", LineStyle::Dashed);
+        }
+        {
+            auto& ax = fig.AddSubplot(2, 2, 2, "Semilog-Y Solver Convergence");
+            ax.yLog = true;
+            ax.SetGrid(true, false).SetXLim(0.0, 60.0).SetYLim(5e-7, 3.0);
+            ax.xLabel = keel::String::from("Iteration"); ax.yLabel = keel::String::from("Residual");
+            ax.legendVisible = true;
+            keel::Array<keel::f64> it, gd, cg;
+            for (keel::usize i = 0u; i <= 60u; ++i) {
+                const keel::f64 k = keel::as<keel::f64>(i);
+                it.push_back(k);
+                gd.push_back(1.2 * keel::pow(0.91, k) + 1e-6);
+                cg.push_back(1.2 * keel::pow(0.76, k) + 1e-6);
+            }
+            ax.AddLine("Steepest Descent", it.as_ref(), gd.as_ref()).lineStyle = LineStyle::Dashed;
+            ax.AddLine("Conjugate Gradient", it.as_ref(), cg.as_ref());
+            ax.AddConstantLineY(1e-4, "Tolerance", LineStyle::Dotted);
+        }
+        {
+            auto& ax = fig.AddSubplot(2, 2, 3, "Log-Log Power Spectrum");
+            ax.xLog = true; ax.yLog = true;
+            ax.SetGrid(true, true).SetXLim(0.1, 320.0);
+            ax.xLabel = keel::String::from("Wavenumber k (rad/m)"); ax.yLabel = keel::String::from("Energy E(k)");
+            ax.legendVisible = true; ax.legendLocation = keel::String::from("southwest");
+            keel::Array<keel::f64> kw, ek, er;
+            for (keel::usize i = 0u; i < 140u; ++i) {
+                const keel::f64 k = keel::pow(10.0, -1.0 + 3.5 * keel::as<keel::f64>(i) / 139.0);
+                const keel::f64 ref = 4.5 * keel::pow(k, -5.0 / 3.0);
+                kw.push_back(k);
+                ek.push_back(ref * keel::exp(-k / 140.0) * (1.0 + 0.12 * keel::sin(3.0 * keel::log10(k))));
+                er.push_back(ref);
+            }
+            ax.AddLine("Measured E(k)", kw.as_ref(), ek.as_ref());
+            ax.AddLine("k^(-5/3) Slope", kw.as_ref(), er.as_ref()).lineStyle = LineStyle::Dashed;
+        }
+        {
+            auto& ax = fig.AddSubplot(2, 2, 4, "Custom Ticks, Labels & BaseValue");
+            ax.SetGrid(true, false).SetXLim(0.4, 8.6).SetYLim(-45.0, 5.0);
+            ax.xTickRot = 25.0f;
+            ax.xLabel = keel::String::from("Harmonic Order"); ax.yLabel = keel::String::from("Level (dBc)");
+            const keel::f64 hx[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+            const keel::f64 hy[8] = {0.0, -14.2, -9.6, -24.5, -15.8, -31.0, -21.4, -36.8};
+            const keel::StringRef hl[8] = {"f0", "2f0", "3f0", "4f0", "5f0", "6f0", "7f0", "8f0"};
+            ax.SetXTicks(keel::ArrayRef<keel::f64>(hx, 8u), keel::ArrayRef<keel::StringRef>(hl, 8u));
+            ax.AddStem("Harmonics", keel::ArrayRef<keel::f64>(hx, 8u), keel::ArrayRef<keel::f64>(hy, 8u), -45.0);
+        }
+        checkNonBlank(fig, 1120u, 720u, 2);
+    }
+
+    // ── Figure 3: Statistical & Categorical Charts (Raw C++ Samples) ──
+    {
+        FigureDocument fig;
+        fig.superTitle = keel::String::from("C++ Showcase 3: Statistical, Categorical & Multivariate Charts");
+        {
+            auto& ax = fig.AddSubplot(2, 3, 1, "Normalized Histograms & PDF");
+            ax.SetGrid(true, false);
+            ax.xLabel = keel::String::from("Amplitude (V)"); ax.yLabel = keel::String::from("Density");
+            ax.legendVisible = true;
+            keel::Array<keel::f64> s1, s2, xg, p1, p2;
+            for (keel::usize i = 0u; i < 1200u; ++i) {
+                s1.push_back(-0.8 + 0.9 * randN());
+                s2.push_back(1.1 + 1.15 * randN());
+            }
+            for (keel::usize i = 0u; i < 120u; ++i) {
+                const keel::f64 x = -4.0 + 9.0 * keel::as<keel::f64>(i) / 119.0;
+                xg.push_back(x);
+                p1.push_back(keel::exp(-0.5 * ((x + 0.8) / 0.9) * ((x + 0.8) / 0.9)) / (0.9 * keel::sqrt(kTwoPi)));
+                p2.push_back(keel::exp(-0.5 * ((x - 1.1) / 1.15) * ((x - 1.1) / 1.15)) / (1.15 * keel::sqrt(kTwoPi)));
+            }
+            ax.AddHistogramSamples("Channel A", s1.as_ref(), 24u, HistogramNorm::Pdf);
+            ax.AddHistogramSamples("Channel B", s2.as_ref(), 24u, HistogramNorm::Pdf);
+            ax.AddLine("PDF A", xg.as_ref(), p1.as_ref()).lineWidth = 1.6f;
+            ax.AddLine("PDF B", xg.as_ref(), p2.as_ref()).lineStyle = LineStyle::Dashed;
+        }
+        {
+            auto& ax = fig.AddSubplot(2, 3, 2, "Grouped Bar Chart");
+            ax.SetGrid(true, false); ax.legendVisible = true; ax.legendLocation = keel::String::from("northwest");
+            ax.xLabel = keel::String::from("Quarter"); ax.yLabel = keel::String::from("Throughput (GB/s)");
+            const keel::f64 qx[4] = {1, 2, 3, 4};
+            const keel::f64 b1[4] = {42, 48, 53, 60};
+            const keel::f64 b2[4] = {55, 62, 68, 75};
+            const keel::f64 b3[4] = {61, 70, 79, 88};
+            const keel::StringRef ql[4] = {"Q1", "Q2", "Q3", "Q4"};
+            ax.SetXTicks(keel::ArrayRef<keel::f64>(qx, 4u), keel::ArrayRef<keel::StringRef>(ql, 4u));
+            ax.AddBar("FP64", keel::ArrayRef<keel::f64>(qx, 4u), keel::ArrayRef<keel::f64>(b1, 4u));
+            ax.AddBar("FP32", keel::ArrayRef<keel::f64>(qx, 4u), keel::ArrayRef<keel::f64>(b2, 4u));
+            ax.AddBar("INT16", keel::ArrayRef<keel::f64>(qx, 4u), keel::ArrayRef<keel::f64>(b3, 4u));
+        }
+        {
+            auto& ax = fig.AddSubplot(2, 3, 3, "Horizontal Bar Chart (barh)");
+            ax.SetGrid(true, false).SetXLim(0.0, 10.0);
+            ax.xLabel = keel::String::from("Relative Speedup (x)");
+            const keel::f64 ky[5] = {1, 2, 3, 4, 5};
+            const keel::f64 kw[5] = {1.0, 2.4, 3.9, 6.2, 8.7};
+            const keel::StringRef kl[5] = {"Scalar", "Unrolled", "SIMD x4", "SIMD+FMA", "Parallel"};
+            ax.SetYTicks(keel::ArrayRef<keel::f64>(ky, 5u), keel::ArrayRef<keel::StringRef>(kl, 5u));
+            auto& bh = ax.AddBarH("Speedup", keel::ArrayRef<keel::f64>(ky, 5u), keel::ArrayRef<keel::f64>(kw, 5u), 0.62);
+            bh.faceColor = Color(51u, 148u, 199u, 255u); bh.faceMode = ColorMode::Fixed;
+        }
+        {
+            auto& ax = fig.AddSubplot(2, 3, 4, "BoxChart Quartiles & Outliers");
+            ax.SetGrid(true, false);
+            ax.xLabel = keel::String::from("Production Batch"); ax.yLabel = keel::String::from("Latency (ms)");
+            const keel::f64 gx[4] = {1, 2, 3, 4};
+            const keel::StringRef gl[4] = {"Batch A", "Batch B", "Batch C", "Batch D"};
+            ax.SetXTicks(keel::ArrayRef<keel::f64>(gx, 4u), keel::ArrayRef<keel::StringRef>(gl, 4u));
+            keel::Array<keel::f64> gids, vals;
+            for (keel::usize g = 0u; g < 4u; ++g) {
+                const keel::f64 mu[4] = {10.0, 12.4, 11.1, 14.2};
+                const keel::f64 sd[4] = {1.2, 1.8, 0.8, 2.1};
+                for (keel::usize k = 0u; k < 120u; ++k) {
+                    gids.push_back(keel::as<keel::f64>(g + 1u));
+                    vals.push_back(mu[g] + sd[g] * randN());
+                }
+            }
+            vals[4u] = 15.2; vals[125u] = 6.1; vals[370u] = 21.5;
+            ax.AddBoxChartSamples(gids.as_ref(), vals.as_ref(), "Latency");
+        }
+        {
+            auto& ax = fig.AddSubplot(2, 3, 5, "Multivariate Scatter");
+            ax.colormapName = keel::String::from("turbo");
+            ax.colorbarVisible = true;
+            ax.colorbarLabel = keel::String::from("Gain (dB)");
+            ax.hasDataAspect = true; ax.darX = 1.0; ax.darY = 1.0; ax.darZ = 1.0;
+            ax.SetGrid(true, false);
+            ax.xLabel = keel::String::from("In-Phase I"); ax.yLabel = keel::String::from("Quadrature Q");
+            keel::Array<keel::f64> sx, sy, sz, sc;
+            for (keel::usize i = 0u; i < 100u; ++i) {
+                const keel::f64 t = keel::as<keel::f64>(i) / 99.0;
+                const keel::f64 ang = 4.5 * kPi * t;
+                const keel::f64 rad = 0.3 + 2.9 * t + 0.14 * randN();
+                sx.push_back(rad * keel::cos(ang) + 0.1 * randN());
+                sy.push_back(rad * keel::sin(ang) + 0.1 * randN());
+                sz.push_back(20.0 + 65.0 * keel::pow(keel::max(0.05, rad / 3.2), 1.4));
+                sc.push_back(20.0 * keel::log10(keel::max(0.1, rad + 0.5)));
+            }
+            ax.AddScatter("Constellation", sx.as_ref(), sy.as_ref(), sz.as_ref(), sc.as_ref());
+        }
+        {
+            auto& ax = fig.AddSubplot(2, 3, 6, "2D Joint Histogram");
+            ax.colormapName = keel::String::from("parula");
+            ax.colorbarVisible = true;
+            ax.xLabel = keel::String::from("Feature X"); ax.yLabel = keel::String::from("Feature Y");
+            keel::Array<keel::f64> bx, by;
+            for (keel::usize i = 0u; i < 800u; ++i) {
+                const keel::f64 x = randN() * 0.85 - 0.9;
+                bx.push_back(x); by.push_back(0.6 * x + randN() * 0.75 + 0.6);
+            }
+            for (keel::usize i = 0u; i < 600u; ++i) {
+                const keel::f64 x = randN() * 0.75 + 1.1;
+                bx.push_back(x); by.push_back(-0.4 * x + randN() * 0.7 - 0.8);
+            }
+            ax.AddHistogram2Samples(bx.as_ref(), by.as_ref(), 18u, 18u);
+        }
+        checkNonBlank(fig, 1280u, 760u, 3);
+    }
+
+    // ── Figure 4: 2D Fields, Contours, Quiver & Truecolor RGB ──
+    {
+        FigureDocument fig;
+        fig.superTitle = keel::String::from("C++ Showcase 4: 2D Scalar/Vector Fields, Contours & RGB Images");
+        {
+            auto& ax = fig.AddSubplot(2, 2, 1, "Scaled Image (imagesc) + Colorbar");
+            ax.colormapName = keel::String::from("turbo"); ax.colorbarVisible = true;
+            ax.colorbarLabel = keel::String::from("Field Amplitude");
+            ax.SetCLim(-1.6, 1.6);
+            ax.xLabel = keel::String::from("Propagation X"); ax.yLabel = keel::String::from("Transverse Y");
+            constexpr keel::u32 kR = 72u, kC = 96u;
+            keel::Array<keel::f64> xv, yv, vals;
+            for (keel::u32 c = 0u; c < kC; ++c) xv.push_back(12.0 * keel::as<keel::f64>(c) / (kC - 1u));
+            for (keel::u32 r = 0u; r < kR; ++r) yv.push_back(-4.0 + 8.0 * keel::as<keel::f64>(r) / (kR - 1u));
+            vals.reserve(kR * kC);
+            for (keel::u32 r = 0u; r < kR; ++r) {
+                for (keel::u32 c = 0u; c < kC; ++c) {
+                    const keel::f64 r1 = keel::sqrt((xv[c] - 2.0) * (xv[c] - 2.0) + (yv[r] - 1.3) * (yv[r] - 1.3)) + 0.25;
+                    const keel::f64 r2 = keel::sqrt((xv[c] - 2.0) * (xv[c] - 2.0) + (yv[r] + 1.3) * (yv[r] + 1.3)) + 0.25;
+                    vals.push_back(keel::cos(3.2 * r1) / keel::sqrt(r1) + keel::cos(3.2 * r2) / keel::sqrt(r2));
+                }
+            }
+            ax.AddImageIndexed(vals.as_ref(), kR, kC, xv.as_ref(), yv.as_ref());
+        }
+        {
+            auto& ax = fig.AddSubplot(2, 2, 2, "Filled Contours (contourf + contour)");
+            ax.colormapName = keel::String::from("parula"); ax.colorbarVisible = true;
+            ax.xLabel = keel::String::from("x"); ax.yLabel = keel::String::from("y");
+            constexpr keel::u32 kN = 56u;
+            keel::Array<keel::f64> xv, yv, zv;
+            for (keel::u32 i = 0u; i < kN; ++i) {
+                const keel::f64 v = -3.0 + 6.0 * keel::as<keel::f64>(i) / (kN - 1u);
+                xv.push_back(v); yv.push_back(v);
+            }
+            for (keel::u32 r = 0u; r < kN; ++r) {
+                for (keel::u32 c = 0u; c < kN; ++c) zv.push_back(peaksFn(xv[c], yv[r]));
+            }
+            ax.AddContourf(xv.as_ref(), yv.as_ref(), zv.as_ref(), kN, kN, 12u);
+        }
+        {
+            auto& ax = fig.AddSubplot(2, 2, 3, "Pseudocolor (pcolor) + Quiver Field");
+            ax.colormapName = keel::String::from("cool"); ax.colorbarVisible = true; ax.tightLimits = true;
+            ax.xLabel = keel::String::from("x (m)"); ax.yLabel = keel::String::from("y (m)");
+            constexpr keel::u32 kN = 40u;
+            keel::Array<keel::f64> xv, yv, phi;
+            for (keel::u32 i = 0u; i < kN; ++i) {
+                const keel::f64 v = -2.5 + 5.0 * keel::as<keel::f64>(i) / (kN - 1u);
+                xv.push_back(v); yv.push_back(v);
+            }
+            for (keel::u32 r = 0u; r < kN; ++r) {
+                for (keel::u32 c = 0u; c < kN; ++c) {
+                    const keel::f64 rp = keel::sqrt((xv[c] + 0.9) * (xv[c] + 0.9) + yv[r] * yv[r] + 0.18);
+                    const keel::f64 rn = keel::sqrt((xv[c] - 0.9) * (xv[c] - 0.9) + yv[r] * yv[r] + 0.18);
+                    phi.push_back(1.0 / rp - 1.0 / rn);
+                }
+            }
+            ax.AddPcolor(xv.as_ref(), yv.as_ref(), phi.as_ref(), kN, kN);
+            keel::Array<keel::f64> qx, qy, qu, qv;
+            for (keel::u32 r = 0u; r < 13u; ++r) {
+                const keel::f64 y = -2.2 + 4.4 * keel::as<keel::f64>(r) / 12.0;
+                for (keel::u32 c = 0u; c < 13u; ++c) {
+                    const keel::f64 x = -2.2 + 4.4 * keel::as<keel::f64>(c) / 12.0;
+                    const keel::f64 rp = keel::pow((x + 0.9) * (x + 0.9) + y * y + 0.22, 1.5);
+                    const keel::f64 rn = keel::pow((x - 0.9) * (x - 0.9) + y * y + 0.22, 1.5);
+                    const keel::f64 ex = (x + 0.9) / rp - (x - 0.9) / rn;
+                    const keel::f64 ey = y / rp - y / rn;
+                    const keel::f64 em = keel::sqrt(ex * ex + ey * ey) + 1e-9;
+                    qx.push_back(x); qy.push_back(y); qu.push_back(ex / em); qv.push_back(ey / em);
+                }
+            }
+            auto& q = ax.AddQuiver("E", qx.as_ref(), qy.as_ref(), qu.as_ref(), qv.as_ref(), 0.55);
+            q.color = Color(255u, 255u, 255u, 255u); q.faceMode = ColorMode::Fixed;
+        }
+        {
+            auto& ax = fig.AddSubplot(2, 2, 4, "Truecolor RGB Image (z^3 - 1 Phase)");
+            ax.hasDataAspect = true; ax.darX = 1.0; ax.darY = 1.0; ax.darZ = 1.0;
+            ax.xLabel = keel::String::from("Re(z)"); ax.yLabel = keel::String::from("Im(z)");
+            constexpr keel::u32 kN = 96u;
+            keel::Array<keel::f64> u;
+            keel::Array<keel::u8> rgb;
+            rgb.reserve(kN * kN * 3u);
+            for (keel::u32 i = 0u; i < kN; ++i) u.push_back(-2.0 + 4.0 * keel::as<keel::f64>(i) / (kN - 1u));
+            for (keel::u32 r = 0u; r < kN; ++r) {
+                for (keel::u32 c = 0u; c < kN; ++c) {
+                    const keel::f64 a = u[c], b = u[r];
+                    const keel::f64 zr = a * a * a - 3.0 * a * b * b - 1.0;
+                    const keel::f64 zi = 3.0 * a * a * b - b * b * b;
+                    const keel::f64 mag = keel::sqrt(zr * zr + zi * zi);
+                    const keel::f64 hue = (keel::atan2(zi, zr) + kPi) / kTwoPi;
+                    const keel::f64 val = 1.0 - keel::exp(-0.55 * mag);
+                    const keel::f64 ring = 0.82 + 0.18 * keel::cos(kTwoPi * (keel::log(mag + 1e-3) / keel::log(2.0)));
+                    auto ch = [&](keel::f64 shift) -> keel::u8 {
+                        const keel::f64 f = keel::clamp(val * ring * (0.5 + 0.5 * keel::cos(kTwoPi * (hue - shift))), 0.0, 1.0);
+                        return keel::as<keel::u8>(keel::round_i32(f * 255.0));
+                    };
+                    rgb.push_back(ch(0.0)); rgb.push_back(ch(1.0 / 3.0)); rgb.push_back(ch(2.0 / 3.0));
+                }
+            }
+            ax.AddImageRgb(rgb.as_ref(), kN, kN, u.as_ref(), u.as_ref());
+        }
+        checkNonBlank(fig, 1140u, 760u, 4);
+    }
+
+    // ── Figure 5: 3D Surfaces, Waterfall, Curves, Contours, Stems & Quiver3 ──
+    {
+        FigureDocument fig;
+        fig.superTitle = keel::String::from("C++ Showcase 5: 3D Surfaces, Waterfall, Curves & Vector Fields");
+        constexpr keel::u32 kS = 34u;
+        keel::Array<keel::f64> xs, ys, zs;
+        for (keel::u32 i = 0u; i < kS; ++i) {
+            const keel::f64 v = -3.0 + 6.0 * keel::as<keel::f64>(i) / (kS - 1u);
+            xs.push_back(v); ys.push_back(v);
+        }
+        for (keel::u32 r = 0u; r < kS; ++r) {
+            for (keel::u32 c = 0u; c < kS; ++c) zs.push_back(peaksFn(xs[c], ys[r]));
+        }
+        {
+            auto& ax = fig.AddSubplot(2, 3, 1, "3D Shaded Surface (surf)");
+            ax.SetView3D(-38.0, 28.0);
+            ax.colormapName = keel::String::from("parula"); ax.colorbarVisible = true;
+            ax.xLabel = keel::String::from("X"); ax.yLabel = keel::String::from("Y"); ax.zLabel = keel::String::from("Z");
+            auto& sf = ax.AddSurface(xs.as_ref(), ys.as_ref(), zs.as_ref(), kS, kS);
+            sf.edgeMode = ColorMode::None;
+        }
+        {
+            auto& ax = fig.AddSubplot(2, 3, 2, "Surface + Base Contours (surfc)");
+            ax.SetView3D(42.0, 30.0);
+            ax.colormapName = keel::String::from("cool");
+            ax.xLabel = keel::String::from("X"); ax.yLabel = keel::String::from("Y"); ax.zLabel = keel::String::from("sinc(r)");
+            constexpr keel::u32 kM = 28u;
+            keel::Array<keel::f64> xm, ym, zm;
+            for (keel::u32 i = 0u; i < kM; ++i) {
+                const keel::f64 v = -4.0 + 8.0 * keel::as<keel::f64>(i) / (kM - 1u);
+                xm.push_back(v); ym.push_back(v);
+            }
+            for (keel::u32 r = 0u; r < kM; ++r) {
+                for (keel::u32 c = 0u; c < kM; ++c) {
+                    const keel::f64 rm = keel::sqrt(xm[c] * xm[c] + ym[r] * ym[r]) + 1e-9;
+                    zm.push_back(keel::sin(2.1 * rm) / (0.55 * rm + 0.4));
+                }
+            }
+            ax.AddSurfc(xm.as_ref(), ym.as_ref(), zm.as_ref(), kM, kM, 10u);
+        }
+        {
+            auto& ax = fig.AddSubplot(2, 3, 3, "3D Spectral Waterfall");
+            ax.SetView3D(-32.0, 34.0);
+            ax.colormapName = keel::String::from("turbo");
+            ax.xLabel = keel::String::from("Frequency (kHz)"); ax.yLabel = keel::String::from("Time (s)"); ax.zLabel = keel::String::from("Mag");
+            constexpr keel::u32 kR = 14u, kC = 48u;
+            keel::Array<keel::f64> fw, tw, zw;
+            for (keel::u32 c = 0u; c < kC; ++c) fw.push_back(10.0 * keel::as<keel::f64>(c) / (kC - 1u));
+            for (keel::u32 r = 0u; r < kR; ++r) tw.push_back(6.0 * keel::as<keel::f64>(r) / (kR - 1u));
+            for (keel::u32 r = 0u; r < kR; ++r) {
+                const keel::f64 fc = 2.2 + 0.85 * tw[r];
+                for (keel::u32 c = 0u; c < kC; ++c) {
+                    const keel::f64 d1 = (fw[c] - fc) / 0.85;
+                    const keel::f64 d2 = (fw[c] - 7.5) / 0.55;
+                    zw.push_back(keel::exp(-(d1 * d1)) * (1.0 - 0.08 * tw[r]) + 0.35 * keel::exp(-(d2 * d2)));
+                }
+            }
+            ax.AddWaterfall(fw.as_ref(), tw.as_ref(), zw.as_ref(), kR, kC);
+        }
+        {
+            auto& ax = fig.AddSubplot(2, 3, 4, "3D Curve (plot3 + scatter3)");
+            ax.SetView3D(36.0, 26.0);
+            ax.colormapName = keel::String::from("turbo");
+            ax.xLabel = keel::String::from("X"); ax.yLabel = keel::String::from("Y"); ax.zLabel = keel::String::from("Z");
+            keel::Array<keel::f64> x3, y3, z3, sx3, sy3, sz3, sc3, ssz;
+            for (keel::usize i = 0u; i < 240u; ++i) {
+                const keel::f64 ph = kTwoPi * keel::as<keel::f64>(i) / 239.0;
+                const keel::f64 x = (2.2 + 0.75 * keel::cos(3.0 * ph)) * keel::cos(2.0 * ph);
+                const keel::f64 y = (2.2 + 0.75 * keel::cos(3.0 * ph)) * keel::sin(2.0 * ph);
+                const keel::f64 z = 0.75 * keel::sin(3.0 * ph);
+                x3.push_back(x); y3.push_back(y); z3.push_back(z);
+                if (i % 12u == 0u) {
+                    sx3.push_back(x); sy3.push_back(y); sz3.push_back(z); sc3.push_back(z); ssz.push_back(38.0);
+                }
+            }
+            ax.AddPlot3("Trefoil", x3.as_ref(), y3.as_ref(), z3.as_ref());
+            ax.AddScatter3("Nodes", sx3.as_ref(), sy3.as_ref(), sz3.as_ref(), ssz.as_ref(), sc3.as_ref());
+        }
+        {
+            auto& ax = fig.AddSubplot(2, 3, 5, "3D Contours & Stems");
+            ax.SetView3D(-42.0, 28.0);
+            ax.colormapName = keel::String::from("parula");
+            ax.xLabel = keel::String::from("X"); ax.yLabel = keel::String::from("Y"); ax.zLabel = keel::String::from("Z");
+            ax.AddContour3(xs.as_ref(), ys.as_ref(), zs.as_ref(), kS, kS, 14u);
+            keel::Array<keel::f64> xst, yst, zst;
+            for (keel::usize i = 0u; i < 14u; ++i) {
+                const keel::f64 th = kTwoPi * keel::as<keel::f64>(i) / 13.0;
+                xst.push_back(2.1 * keel::cos(th)); yst.push_back(2.1 * keel::sin(th)); zst.push_back(3.5 * keel::cos(2.0 * th));
+            }
+            ax.AddStem3("Stems", xst.as_ref(), yst.as_ref(), zst.as_ref(), 0.0);
+        }
+        {
+            auto& ax = fig.AddSubplot(2, 3, 6, "3D Helical Flow (quiver3)");
+            ax.SetView3D(35.0, 24.0);
+            ax.xLabel = keel::String::from("X"); ax.yLabel = keel::String::from("Y"); ax.zLabel = keel::String::from("Z");
+            keel::Array<keel::f64> qx, qy, qz, qu, qv, qw;
+            for (keel::u32 iz = 0u; iz < 4u; ++iz) {
+                const keel::f64 z = 2.0 * keel::as<keel::f64>(iz) / 3.0;
+                for (keel::u32 iy = 0u; iy < 5u; ++iy) {
+                    const keel::f64 y = -1.5 + 3.0 * keel::as<keel::f64>(iy) / 4.0;
+                    for (keel::u32 ix = 0u; ix < 5u; ++ix) {
+                        const keel::f64 x = -1.5 + 3.0 * keel::as<keel::f64>(ix) / 4.0;
+                        qx.push_back(x); qy.push_back(y); qz.push_back(z);
+                        qu.push_back(-y); qv.push_back(x); qw.push_back(0.65);
+                    }
+                }
+            }
+            ax.AddQuiver3("Flow", qx.as_ref(), qy.as_ref(), qz.as_ref(), qu.as_ref(), qv.as_ref(), qw.as_ref(), 0.75);
+        }
+        checkNonBlank(fig, 1280u, 780u, 5);
+    }
+
+    // ── Figure 6: Polar & Proportional Pie ──
+    {
+        FigureDocument fig;
+        fig.superTitle = keel::String::from("C++ Showcase 6: Polar Coordinates, Directional Rose & Pie");
+        {
+            auto& ax = fig.AddSubplot(2, 2, 1, "Polar Radiation Pattern");
+            ax.SetRLim(0.0, 1.15); ax.legendVisible = true;
+            keel::Array<keel::f64> th, gm, gc;
+            for (keel::usize i = 0u; i <= 360u; ++i) {
+                const keel::f64 a = kTwoPi * keel::as<keel::f64>(i) / 360.0;
+                const keel::f64 ch = keel::cos(a * 0.5);
+                th.push_back(a);
+                gm.push_back(keel::abs(ch * ch * ch * keel::cos(2.0 * a)) + 0.08);
+                gc.push_back(0.55 * (1.0 + keel::cos(a)));
+            }
+            ax.AddPolarLine("Array Pattern", th.as_ref(), gm.as_ref());
+            ax.AddPolarLine("Cardioid", th.as_ref(), gc.as_ref()).lineStyle = LineStyle::Dashed;
+        }
+        {
+            auto& ax = fig.AddSubplot(2, 2, 2, "Radar Detections (polarscatter)");
+            ax.colormapName = keel::String::from("parula"); ax.SetRLim(0.0, 105.0);
+            keel::Array<keel::f64> az, rg, sz, snr;
+            for (keel::usize i = 0u; i < 42u; ++i) {
+                const keel::f64 r = 15.0 + 80.0 * randU01();
+                az.push_back(kTwoPi * randU01());
+                rg.push_back(r);
+                sz.push_back(25.0 + 75.0 * randU01());
+                snr.push_back(32.0 - 0.22 * r + 3.0 * randN());
+            }
+            auto& ps = ax.AddPolarScatter("Detections", az.as_ref(), rg.as_ref(), sz.as_ref(), snr.as_ref());
+            ps.markerEdgeMode = ColorMode::Fixed;
+            ps.markerEdgeColor = Color(38u, 38u, 38u, 220u);
+        }
+        {
+            auto& ax = fig.AddSubplot(2, 2, 3, "Directional Rose (polarhistogram)");
+            keel::Array<keel::f64> wind;
+            for (keel::usize i = 0u; i < 550u; ++i) wind.push_back(0.65 + 0.38 * randN());
+            for (keel::usize i = 0u; i < 280u; ++i) wind.push_back(3.6 + 0.52 * randN());
+            ax.AddPolarHistogramSamples("Wind", wind.as_ref(), 20u, HistogramNorm::Count).faceAlpha = 0.72f;
+        }
+        {
+            auto& ax = fig.AddSubplot(2, 2, 4, "Subsystem Profile (pie)");
+            const keel::f64 shares[5] = {38.0, 26.0, 18.0, 11.0, 7.0};
+            const keel::f64 explode[5] = {1.0, 0.0, 0.0, 0.0, 0.0};
+            const keel::StringRef lbls[5] = {"Compute (38%)", "Graphics (26%)", "I/O (18%)", "IPC (11%)", "Other (7%)"};
+            ax.AddPie(keel::ArrayRef<keel::f64>(shares, 5u), keel::ArrayRef<keel::f64>(explode, 5u), keel::ArrayRef<keel::StringRef>(lbls, 5u));
+        }
+        checkNonBlank(fig, 1080u, 740u, 6);
+    }
+
+    // ── Figure 7: Standalone Correlation Heatmap ──
+    {
+        FigureDocument fig;
+        auto& ax = fig.AddAxes("C++ Showcase 7: Multi-Sensor Correlation Matrix (heatmap)");
+        ax.colormapName = keel::String::from("parula");
+        ax.xLabel = keel::String::from("Sensor Channel");
+        ax.yLabel = keel::String::from("Sensor Channel");
+        ax.SetCLim(-1.0, 1.0);
+        const keel::StringRef ch[7] = {"Accel-X", "Accel-Y", "Accel-Z", "Gyro-P", "Gyro-Q", "Temp", "Strain"};
+        const keel::f64 corr[49] = {
+             1.00,  0.71, -0.45,  0.04,  0.02,  0.06,  0.43,
+             0.71,  1.00, -0.32,  0.01, -0.02,  0.05,  0.31,
+            -0.45, -0.32,  1.00,  0.03,  0.02, -0.04, -0.19,
+             0.04,  0.01,  0.03,  1.00,  0.81,  0.02,  0.07,
+             0.02, -0.02,  0.02,  0.81,  1.00, -0.01,  0.05,
+             0.06,  0.05, -0.04,  0.02, -0.01,  1.00,  0.64,
+             0.43,  0.31, -0.19,  0.07,  0.05,  0.64,  1.00
+        };
+        ax.AddHeatmap(keel::ArrayRef<keel::f64>(corr, 49u), 7u, 7u,
+                      keel::ArrayRef<keel::StringRef>(ch, 7u), keel::ArrayRef<keel::StringRef>(ch, 7u));
+        checkNonBlank(fig, 760u, 620u, 7);
+    }
+
+    // Immediate-mode FigureScope / AxesScope smoke test for all new builders
+    {
+        NullCanvas nullCanvas;
+        Context ui;
+        ui.BeginFrame({640.0f, 480.0f});
+        {
+            auto fs = Figure(ui, "scope_full_smoke", {.superTitle = "Scope Smoke"});
+            fs.TextboxAnnotation(Rect(0.3f, 0.01f, 0.4f, 0.04f), "Note", false, 1u);
+            {
+                auto ax = fs.Subplot(2, 2, 1, {.title = "Stats"});
+                const keel::f64 samp[8] = {1.0, 2.0, 2.1, 2.9, 3.0, 3.2, 4.0, 9.5};
+                const keel::f64 grps[8] = {1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0};
+                ax.HistogramSamples("h", keel::ArrayRef<keel::f64>(samp, 8u), 4u, HistogramNorm::Pdf);
+                ax.BoxChartSamples(keel::ArrayRef<keel::f64>(grps, 8u), keel::ArrayRef<keel::f64>(samp, 8u), "b");
+                ax.Rectangle(1.0, 0.0, 2.0, 1.0, {.curvatureX = 0.2, .curvatureY = 0.2});
+            }
+            {
+                auto ax = fs.Subplot(2, 2, 2, {.title = "Pie"});
+                const keel::f64 pv[3] = {50.0, 30.0, 20.0};
+                ax.Pie(keel::ArrayRef<keel::f64>(pv, 3u));
+            }
+            {
+                auto ax = fs.Subplot3D(2, 2, 3, {.title = "3D"});
+                const keel::f64 g[2] = {0.0, 1.0};
+                const keel::f64 z[4] = {0.0, 1.0, 1.0, 0.0};
+                ax.Waterfall(keel::ArrayRef<keel::f64>(g, 2u), keel::ArrayRef<keel::f64>(g, 2u), keel::ArrayRef<keel::f64>(z, 4u), 2u, 2u);
+                ax.Quiver3("q", keel::ArrayRef<keel::f64>(g, 2u), keel::ArrayRef<keel::f64>(g, 2u), keel::ArrayRef<keel::f64>(g, 2u),
+                           keel::ArrayRef<keel::f64>(g, 2u), keel::ArrayRef<keel::f64>(g, 2u), keel::ArrayRef<keel::f64>(g, 2u));
+            }
+            {
+                auto ax = fs.PolarSubplot(2, 2, 4, {.title = "Polar"});
+                const keel::f64 th[4] = {0.2, 0.5, 1.2, 3.8};
+                ax.PolarHistogramSamples("ph", keel::ArrayRef<keel::f64>(th, 4u), 8u);
+            }
+        }
+        ui.EndFrame(nullCanvas);
+        Check(true, "Immediate-mode FigureScope/AxesScope extended API smoke test completed");
+    }
+}
+
 } // namespace
 
-int main() {
+int main(int argc, char** argv) { // keel-lint: ignore
+    keel::StringRef showcaseDir{};
+    for (keel::i32 i = 1; i + 1 < argc; ++i) {
+        if (keel::StringRef(argv[i]) == "--export-showcase") {
+            showcaseDir = keel::StringRef(argv[i + 1]);
+            ++i;
+        }
+    }
+
     TestTickEngine();
     TestColormapsAndFinalizer();
     TestDecimator();
@@ -3656,6 +4658,8 @@ int main() {
     TestFiguresGalleryCloseAllAndAccordionClose();
     TestSubplotGridEqualWidthAndProgressiveLodNoOverlap();
     TestSubplotPolishSciExpOutsideLegendTiledFallback();
+    TestHardware3DBatchedContourAndRetainedGpuCache();
+    TestStandaloneCppFull7FigureShowcaseAndExport(showcaseDir);
 
     keel::println("test_plot: {} passed, {} failed", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

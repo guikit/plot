@@ -440,6 +440,9 @@ struct AnnotationSceneView {
     Color color{38u, 38u, 38u, 255u};
     Color faceColor{255u, 255u, 255u, 255u};
     bool hasFaceColor = false;
+    bool hasEdge = true;
+    keel::u8 halign = 0u; // 0 = left, 1 = center, 2 = right
+    keel::u8 valign = 1u; // 0 = top, 1 = middle, 2 = bottom
     keel::f32 fontSize = 10.0f;
     bool fontBold = false;
     bool fontItalic = false;

@@ -257,6 +257,36 @@ public:
         m_body.append("/>\n");
     }
 
+    void DrawTriangles(keel::ArrayRef<ColoredVertex2D> vertices) override {
+        const keel::usize nTris = vertices.size() / 3u;
+        for (keel::usize t = 0u; t < nTris; ++t) {
+            const ColoredVertex2D& v0 = vertices[t * 3u + 0u];
+            const ColoredVertex2D& v1 = vertices[t * 3u + 1u];
+            const ColoredVertex2D& v2 = vertices[t * 3u + 2u];
+            const keel::u32 aSum = keel::as<keel::u32>(v0.color.a) + keel::as<keel::u32>(v1.color.a) + keel::as<keel::u32>(v2.color.a);
+            const keel::u8 avgA = keel::as<keel::u8>(aSum / 3u);
+            if (avgA == 0u) continue;
+            const Color avgCol(
+                keel::as<keel::u8>((keel::as<keel::u32>(v0.color.r) + keel::as<keel::u32>(v1.color.r) + keel::as<keel::u32>(v2.color.r)) / 3u),
+                keel::as<keel::u8>((keel::as<keel::u32>(v0.color.g) + keel::as<keel::u32>(v1.color.g) + keel::as<keel::u32>(v2.color.g)) / 3u),
+                keel::as<keel::u8>((keel::as<keel::u32>(v0.color.b) + keel::as<keel::u32>(v1.color.b) + keel::as<keel::u32>(v2.color.b)) / 3u),
+                avgA
+            );
+            const keel::String hex = FormatSvgColor(avgCol);
+            if (avgA >= 250u) {
+                m_body.append(keel::format(
+                    "<polygon points=\"{:.2f},{:.2f} {:.2f},{:.2f} {:.2f},{:.2f}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"0.35\" stroke-linejoin=\"round\"/>\n",
+                    v0.pos.x, v0.pos.y, v1.pos.x, v1.pos.y, v2.pos.x, v2.pos.y, hex, hex
+                ));
+            } else {
+                m_body.append(keel::format(
+                    "<polygon points=\"{:.2f},{:.2f} {:.2f},{:.2f} {:.2f},{:.2f}\" fill=\"{}\"{}/>\n",
+                    v0.pos.x, v0.pos.y, v1.pos.x, v1.pos.y, v2.pos.x, v2.pos.y, hex, FormatSvgOpacityAttr("fill-opacity", avgA)
+                ));
+            }
+        }
+    }
+
     void DrawPath(const VectorPath& path, const PathPaint& paint) override {
         if (path.Empty()) return;
         const bool doFill = paint.renderFill && paint.fillColor.a > 0u;
@@ -691,6 +721,301 @@ public:
             DrawLine(p1, p2, stroke, strokeWidth);
             DrawLine(p2, p3, stroke, strokeWidth);
             DrawLine(p3, p1, stroke, strokeWidth);
+        }
+    }
+
+    void DrawTriangles(keel::ArrayRef<ColoredVertex2D> vertices) override {
+        const keel::usize nTris = vertices.size() / 3u;
+        if (nTris == 0u) return;
+        const Rect clip = CurrentClip();
+        const keel::f32 maxXBound = clip.Right();
+        const keel::f32 maxYBound = clip.Bottom();
+        static constexpr keel::f32 kSub[2] = {0.25f, 0.75f};
+
+        for (keel::usize t = 0u; t < nTris; ++t) {
+            const ColoredVertex2D& v0 = vertices[t * 3u + 0u];
+            const ColoredVertex2D& v1 = vertices[t * 3u + 1u];
+            const ColoredVertex2D& v2 = vertices[t * 3u + 2u];
+            if (v0.color.a == 0u && v1.color.a == 0u && v2.color.a == 0u) continue;
+
+            const keel::f32 minX = keel::min(v0.pos.x, keel::min(v1.pos.x, v2.pos.x));
+            const keel::f32 maxX = keel::max(v0.pos.x, keel::max(v1.pos.x, v2.pos.x));
+            const keel::f32 minY = keel::min(v0.pos.y, keel::min(v1.pos.y, v2.pos.y));
+            const keel::f32 maxY = keel::max(v0.pos.y, keel::max(v1.pos.y, v2.pos.y));
+            const keel::i32 x0 = keel::clamp(keel::floor_i32(keel::max(minX, clip.x)), 0, keel::as<keel::i32>(m_width));
+            const keel::i32 y0 = keel::clamp(keel::floor_i32(keel::max(minY, clip.y)), 0, keel::as<keel::i32>(m_height));
+            const keel::i32 x1 = keel::clamp(keel::ceil_i32(keel::min(maxX, maxXBound)), 0, keel::as<keel::i32>(m_width));
+            const keel::i32 y1 = keel::clamp(keel::ceil_i32(keel::min(maxY, maxYBound)), 0, keel::as<keel::i32>(m_height));
+            if (x0 >= x1 || y0 >= y1) continue;
+
+            const keel::f32 area = (v1.pos.x - v0.pos.x) * (v2.pos.y - v0.pos.y) - (v1.pos.y - v0.pos.y) * (v2.pos.x - v0.pos.x);
+            if (keel::abs(area) <= 1e-4f) continue;
+
+            // Watertight top-left fill rule for opaque triangles to avoid shared-edge hairline cracks.
+            if (v0.color.a == 255u && v1.color.a == 255u && v2.color.a == 255u) {
+                ColoredVertex2D a = v0;
+                ColoredVertex2D b = v1;
+                ColoredVertex2D d = v2;
+                keel::f32 posArea = area;
+                if (posArea < 0.0f) {
+                    keel::swap(b, d);
+                    posArea = -posArea;
+                }
+                const keel::f32 invArea = 1.0f / posArea;
+                const keel::f32 dx0 = b.pos.x - a.pos.x;
+                const keel::f32 dy0 = b.pos.y - a.pos.y;
+                const keel::f32 dx1 = d.pos.x - b.pos.x;
+                const keel::f32 dy1 = d.pos.y - b.pos.y;
+                const keel::f32 dx2 = a.pos.x - d.pos.x;
+                const keel::f32 dy2 = a.pos.y - d.pos.y;
+                const bool tl0 = (dy0 == 0.0f && dx0 > 0.0f) || (dy0 < 0.0f);
+                const bool tl1 = (dy1 == 0.0f && dx1 > 0.0f) || (dy1 < 0.0f);
+                const bool tl2 = (dy2 == 0.0f && dx2 > 0.0f) || (dy2 < 0.0f);
+
+                for (keel::i32 y = y0; y < y1; ++y) {
+                    const keel::f32 py = keel::as<keel::f32>(y) + 0.5f;
+                    for (keel::i32 x = x0; x < x1; ++x) {
+                        const keel::f32 px = keel::as<keel::f32>(x) + 0.5f;
+                        const keel::f32 e_ab = dx0 * (py - a.pos.y) - dy0 * (px - a.pos.x);
+                        const keel::f32 e_bd = dx1 * (py - b.pos.y) - dy1 * (px - b.pos.x);
+                        const keel::f32 e_da = dx2 * (py - d.pos.y) - dy2 * (px - d.pos.x);
+                        if (((e_ab > 0.0f) || (e_ab == 0.0f && tl0)) &&
+                            ((e_bd > 0.0f) || (e_bd == 0.0f && tl1)) &&
+                            ((e_da > 0.0f) || (e_da == 0.0f && tl2))) {
+                            const keel::f32 bw0 = keel::clamp(e_bd * invArea, 0.0f, 1.0f);
+                            const keel::f32 bw1 = keel::clamp(e_da * invArea, 0.0f, 1.0f);
+                            const keel::f32 bw2 = keel::clamp(1.0f - bw0 - bw1, 0.0f, 1.0f);
+                            const Color c(
+                                keel::as<keel::u8>(keel::clamp<keel::i32>(keel::round_i32(bw0 * a.color.r + bw1 * b.color.r + bw2 * d.color.r), 0, 255)),
+                                keel::as<keel::u8>(keel::clamp<keel::i32>(keel::round_i32(bw0 * a.color.g + bw1 * b.color.g + bw2 * d.color.g), 0, 255)),
+                                keel::as<keel::u8>(keel::clamp<keel::i32>(keel::round_i32(bw0 * a.color.b + bw1 * b.color.b + bw2 * d.color.b), 0, 255)),
+                                255u
+                            );
+                            BlendPixel(x, y, c, 1.0f);
+                        }
+                    }
+                }
+                continue;
+            }
+
+            const keel::f32 invArea = 1.0f / area;
+
+            for (keel::i32 y = y0; y < y1; ++y) {
+                for (keel::i32 x = x0; x < x1; ++x) {
+                    keel::f32 hits = 0.0f;
+                    keel::f32 w0Sum = 0.0f, w1Sum = 0.0f, w2Sum = 0.0f;
+                    for (keel::usize sy = 0u; sy < 2u; ++sy) {
+                        const keel::f32 py = keel::as<keel::f32>(y) + kSub[sy];
+                        for (keel::usize sx = 0u; sx < 2u; ++sx) {
+                            const keel::f32 px = keel::as<keel::f32>(x) + kSub[sx];
+                            const keel::f32 w0 = ((v1.pos.x - px) * (v2.pos.y - py) - (v1.pos.y - py) * (v2.pos.x - px)) * invArea;
+                            const keel::f32 w1 = ((v2.pos.x - px) * (v0.pos.y - py) - (v2.pos.y - py) * (v0.pos.x - px)) * invArea;
+                            const keel::f32 w2 = 1.0f - w0 - w1;
+                            if (w0 >= -1e-4f && w1 >= -1e-4f && w2 >= -1e-4f) {
+                                hits += 0.25f;
+                                w0Sum += w0;
+                                w1Sum += w1;
+                                w2Sum += w2;
+                            }
+                        }
+                    }
+                    if (hits > 0.0f) {
+                        const keel::f32 invH = 0.25f / hits;
+                        const keel::f32 bw0 = keel::clamp(w0Sum * invH, 0.0f, 1.0f);
+                        const keel::f32 bw1 = keel::clamp(w1Sum * invH, 0.0f, 1.0f);
+                        const keel::f32 bw2 = keel::clamp(w2Sum * invH, 0.0f, 1.0f);
+                        const Color c(
+                            keel::as<keel::u8>(keel::clamp<keel::i32>(keel::round_i32(bw0 * v0.color.r + bw1 * v1.color.r + bw2 * v2.color.r), 0, 255)),
+                            keel::as<keel::u8>(keel::clamp<keel::i32>(keel::round_i32(bw0 * v0.color.g + bw1 * v1.color.g + bw2 * v2.color.g), 0, 255)),
+                            keel::as<keel::u8>(keel::clamp<keel::i32>(keel::round_i32(bw0 * v0.color.b + bw1 * v1.color.b + bw2 * v2.color.b), 0, 255)),
+                            keel::as<keel::u8>(keel::clamp<keel::i32>(keel::round_i32(bw0 * v0.color.a + bw1 * v1.color.a + bw2 * v2.color.a), 0, 255))
+                        );
+                        BlendPixel(x, y, c, (keel::as<keel::f32>(c.a) / 255.0f) * hits);
+                    }
+                }
+            }
+        }
+    }
+
+    void DrawScene3D(const Scene3DPassDesc& scene) override {
+        if (scene.viewportRect.w <= 0.0f || scene.viewportRect.h <= 0.0f) return;
+        if (scene.opaqueVertices.empty() && scene.lines.empty() && scene.translucentTris.empty()) return;
+
+        const Rect clip = CurrentClip();
+        const keel::i32 vx0 = keel::clamp(keel::floor_i32(keel::max(scene.viewportRect.x, clip.x)), 0, keel::as<keel::i32>(m_width));
+        const keel::i32 vy0 = keel::clamp(keel::floor_i32(keel::max(scene.viewportRect.y, clip.y)), 0, keel::as<keel::i32>(m_height));
+        const keel::i32 vx1 = keel::clamp(keel::ceil_i32(keel::min(scene.viewportRect.Right(), clip.Right())), 0, keel::as<keel::i32>(m_width));
+        const keel::i32 vy1 = keel::clamp(keel::ceil_i32(keel::min(scene.viewportRect.Bottom(), clip.Bottom())), 0, keel::as<keel::i32>(m_height));
+        if (vx0 >= vx1 || vy0 >= vy1) return;
+
+        const keel::i32 pw = vx1 - vx0;
+        const keel::i32 ph = vy1 - vy0;
+        const keel::i32 ssW = pw * 2;
+        const keel::i32 ssH = ph * 2;
+        const keel::usize ssCount = keel::as<keel::usize>(ssW) * keel::as<keel::usize>(ssH);
+
+        keel::Array<keel::f32> zbuf;
+        zbuf.resize(ssCount, -1.0e9f);
+        keel::Array<keel::f32> cbuf;
+        cbuf.resize(ssCount * 3u, 255.0f);
+
+        // Initialize 2x2 supersample buffer from existing destination pixels.
+        for (keel::i32 y = 0; y < ph; ++y) {
+            const keel::u32* srcRow = m_pixels.data() + keel::as<keel::usize>(vy0 + y) * keel::as<keel::usize>(m_width) + keel::as<keel::usize>(vx0);
+            for (keel::i32 x = 0; x < pw; ++x) {
+                const keel::u32 px = srcRow[x];
+                const keel::f32 r = keel::as<keel::f32>(px & 0xFFu);
+                const keel::f32 g = keel::as<keel::f32>((px >> 8u) & 0xFFu);
+                const keel::f32 b = keel::as<keel::f32>((px >> 16u) & 0xFFu);
+                for (keel::i32 sy = 0; sy < 2; ++sy) {
+                    const keel::usize rowBase = (keel::as<keel::usize>(y * 2 + sy) * keel::as<keel::usize>(ssW) + keel::as<keel::usize>(x * 2)) * 3u;
+                    cbuf[rowBase + 0u] = r; cbuf[rowBase + 1u] = g; cbuf[rowBase + 2u] = b;
+                    cbuf[rowBase + 3u] = r; cbuf[rowBase + 4u] = g; cbuf[rowBase + 5u] = b;
+                }
+            }
+        }
+
+        auto rasterTri3D = [&](const Vertex3D& v0, const Vertex3D& v1, const Vertex3D& v2, bool writeDepth, keel::f32 depthBias) noexcept {
+            if (v0.color.a == 0u && v1.color.a == 0u && v2.color.a == 0u) return;
+            const keel::f32 x0s = (v0.pos.x - keel::as<keel::f32>(vx0)) * 2.0f;
+            const keel::f32 y0s = (v0.pos.y - keel::as<keel::f32>(vy0)) * 2.0f;
+            const keel::f32 x1s = (v1.pos.x - keel::as<keel::f32>(vx0)) * 2.0f;
+            const keel::f32 y1s = (v1.pos.y - keel::as<keel::f32>(vy0)) * 2.0f;
+            const keel::f32 x2s = (v2.pos.x - keel::as<keel::f32>(vx0)) * 2.0f;
+            const keel::f32 y2s = (v2.pos.y - keel::as<keel::f32>(vy0)) * 2.0f;
+
+            const keel::f32 area = (x1s - x0s) * (y2s - y0s) - (y1s - y0s) * (x2s - x0s);
+            if (keel::abs(area) <= 1e-4f) return;
+            const keel::f32 invArea = 1.0f / area;
+
+            const keel::i32 minX = keel::clamp(keel::floor_i32(keel::min(x0s, keel::min(x1s, x2s))), 0, ssW);
+            const keel::i32 maxX = keel::clamp(keel::ceil_i32(keel::max(x0s, keel::max(x1s, x2s))), 0, ssW);
+            const keel::i32 minY = keel::clamp(keel::floor_i32(keel::min(y0s, keel::min(y1s, y2s))), 0, ssH);
+            const keel::i32 maxY = keel::clamp(keel::ceil_i32(keel::max(y0s, keel::max(y1s, y2s))), 0, ssH);
+            if (minX >= maxX || minY >= maxY) return;
+
+            for (keel::i32 sy = minY; sy < maxY; ++sy) {
+                const keel::f32 py = keel::as<keel::f32>(sy) + 0.5f;
+                const keel::usize rowIdx = keel::as<keel::usize>(sy) * keel::as<keel::usize>(ssW);
+                for (keel::i32 sx = minX; sx < maxX; ++sx) {
+                    const keel::f32 px = keel::as<keel::f32>(sx) + 0.5f;
+                    const keel::f32 w0 = ((x1s - px) * (y2s - py) - (y1s - py) * (x2s - px)) * invArea;
+                    const keel::f32 w1 = ((x2s - px) * (y0s - py) - (y2s - py) * (x0s - px)) * invArea;
+                    const keel::f32 w2 = 1.0f - w0 - w1;
+                    if (w0 < -1e-4f || w1 < -1e-4f || w2 < -1e-4f) continue;
+
+                    const keel::f32 d = w0 * v0.depth + w1 * v1.depth + w2 * v2.depth;
+                    const keel::usize idx = rowIdx + keel::as<keel::usize>(sx);
+                    if (d < zbuf[idx] - depthBias) continue;
+
+                    const keel::f32 a = (w0 * v0.color.a + w1 * v1.color.a + w2 * v2.color.a) * (1.0f / 255.0f);
+                    if (a <= 0.002f) continue;
+                    const keel::f32 r = w0 * v0.color.r + w1 * v1.color.r + w2 * v2.color.r;
+                    const keel::f32 g = w0 * v0.color.g + w1 * v1.color.g + w2 * v2.color.g;
+                    const keel::f32 b = w0 * v0.color.b + w1 * v1.color.b + w2 * v2.color.b;
+                    const keel::usize ci = idx * 3u;
+                    if (writeDepth && a >= 0.99f) {
+                        zbuf[idx] = d;
+                        cbuf[ci + 0u] = r;
+                        cbuf[ci + 1u] = g;
+                        cbuf[ci + 2u] = b;
+                    } else {
+                        const keel::f32 inv = 1.0f - a;
+                        if (writeDepth) zbuf[idx] = d;
+                        cbuf[ci + 0u] = r * a + cbuf[ci + 0u] * inv;
+                        cbuf[ci + 1u] = g * a + cbuf[ci + 1u] * inv;
+                        cbuf[ci + 2u] = b * a + cbuf[ci + 2u] * inv;
+                    }
+                }
+            }
+        };
+
+        // 1. Opaque depth-tested Gouraud triangles
+        const keel::usize nOpaque = scene.opaqueIndices.empty()
+            ? (scene.opaqueVertices.size() / 3u)
+            : (scene.opaqueIndices.size() / 3u);
+        for (keel::usize t = 0u; t < nOpaque; ++t) {
+            const keel::u32 i0 = scene.opaqueIndices.empty() ? keel::as<keel::u32>(t * 3u + 0u) : scene.opaqueIndices[t * 3u + 0u];
+            const keel::u32 i1 = scene.opaqueIndices.empty() ? keel::as<keel::u32>(t * 3u + 1u) : scene.opaqueIndices[t * 3u + 1u];
+            const keel::u32 i2 = scene.opaqueIndices.empty() ? keel::as<keel::u32>(t * 3u + 2u) : scene.opaqueIndices[t * 3u + 2u];
+            if (i0 >= scene.opaqueVertices.size() || i1 >= scene.opaqueVertices.size() || i2 >= scene.opaqueVertices.size()) continue;
+            rasterTri3D(scene.opaqueVertices[i0], scene.opaqueVertices[i1], scene.opaqueVertices[i2], true, 1e-6f);
+        }
+
+        // 2. Depth-tested anti-aliased 3D lines (no depth write)
+        for (keel::usize li = 0u; li < scene.lines.size(); ++li) {
+            const Line3D& ln = scene.lines[li];
+            if (ln.color.a == 0u || ln.width <= 0.0f) continue;
+            const keel::f32 p0x = (ln.p0.x - keel::as<keel::f32>(vx0)) * 2.0f;
+            const keel::f32 p0y = (ln.p0.y - keel::as<keel::f32>(vy0)) * 2.0f;
+            const keel::f32 p1x = (ln.p1.x - keel::as<keel::f32>(vx0)) * 2.0f;
+            const keel::f32 p1y = (ln.p1.y - keel::as<keel::f32>(vy0)) * 2.0f;
+            const keel::f32 halfSw = keel::max(0.5f, ln.width); // in 2x supersample pixels, width dp == 2*width ss px, half == width ss px
+            const keel::f32 pad = halfSw + 1.0f;
+            const keel::i32 minX = keel::clamp(keel::floor_i32(keel::min(p0x, p1x) - pad), 0, ssW);
+            const keel::i32 maxX = keel::clamp(keel::ceil_i32(keel::max(p0x, p1x) + pad), 0, ssW);
+            const keel::i32 minY = keel::clamp(keel::floor_i32(keel::min(p0y, p1y) - pad), 0, ssH);
+            const keel::i32 maxY = keel::clamp(keel::ceil_i32(keel::max(p0y, p1y) + pad), 0, ssH);
+            if (minX >= maxX || minY >= maxY) continue;
+
+            const keel::f32 dx = p1x - p0x;
+            const keel::f32 dy = p1y - p0y;
+            const keel::f32 lenSq = dx * dx + dy * dy;
+            const keel::f32 baseA = keel::as<keel::f32>(ln.color.a) / 255.0f;
+            const keel::f32 lr = keel::as<keel::f32>(ln.color.r);
+            const keel::f32 lg = keel::as<keel::f32>(ln.color.g);
+            const keel::f32 lb = keel::as<keel::f32>(ln.color.b);
+
+            for (keel::i32 sy = minY; sy < maxY; ++sy) {
+                const keel::f32 py = keel::as<keel::f32>(sy) + 0.5f;
+                const keel::usize rowIdx = keel::as<keel::usize>(sy) * keel::as<keel::usize>(ssW);
+                for (keel::i32 sx = minX; sx < maxX; ++sx) {
+                    const keel::f32 px = keel::as<keel::f32>(sx) + 0.5f;
+                    const keel::f32 t = (lenSq < 1e-6f)
+                        ? 0.0f
+                        : keel::clamp(((px - p0x) * dx + (py - p0y) * dy) / lenSq, 0.0f, 1.0f);
+                    const keel::f32 ex = px - (p0x + dx * t);
+                    const keel::f32 ey = py - (p0y + dy * t);
+                    const keel::f32 dist = keel::sqrt(ex * ex + ey * ey);
+                    const keel::f32 cov = keel::clamp(halfSw + 0.5f - dist, 0.0f, 1.0f);
+                    if (cov <= 0.002f) continue;
+
+                    const keel::f32 d = ln.depth0 + (ln.depth1 - ln.depth0) * t;
+                    const keel::usize idx = rowIdx + keel::as<keel::usize>(sx);
+                    if (d < zbuf[idx] - 6e-4f) continue;
+
+                    const keel::f32 a = baseA * cov;
+                    const keel::f32 inv = 1.0f - a;
+                    const keel::usize ci = idx * 3u;
+                    cbuf[ci + 0u] = lr * a + cbuf[ci + 0u] * inv;
+                    cbuf[ci + 1u] = lg * a + cbuf[ci + 1u] * inv;
+                    cbuf[ci + 2u] = lb * a + cbuf[ci + 2u] * inv;
+                }
+            }
+        }
+
+        // 3. Pre-sorted translucent triangles (no depth write)
+        const keel::usize nTrans = scene.translucentTris.size() / 3u;
+        for (keel::usize t = 0u; t < nTrans; ++t) {
+            rasterTri3D(scene.translucentTris[t * 3u + 0u], scene.translucentTris[t * 3u + 1u], scene.translucentTris[t * 3u + 2u], false, 1e-5f);
+        }
+
+        // 4. Box-filter 2x2 resolve back to m_pixels
+        for (keel::i32 y = 0; y < ph; ++y) {
+            keel::u32* dstRow = m_pixels.data() + keel::as<keel::usize>(vy0 + y) * keel::as<keel::usize>(m_width) + keel::as<keel::usize>(vx0);
+            const keel::usize r0 = keel::as<keel::usize>(y * 2) * keel::as<keel::usize>(ssW);
+            const keel::usize r1 = r0 + keel::as<keel::usize>(ssW);
+            for (keel::i32 x = 0; x < pw; ++x) {
+                const keel::usize x2 = keel::as<keel::usize>(x * 2);
+                const keel::usize i00 = (r0 + x2) * 3u;
+                const keel::usize i01 = (r0 + x2 + 1u) * 3u;
+                const keel::usize i10 = (r1 + x2) * 3u;
+                const keel::usize i11 = (r1 + x2 + 1u) * 3u;
+                const keel::u32 r = keel::clamp<keel::u32>(keel::as<keel::u32>(keel::round_i32(0.25f * (cbuf[i00 + 0u] + cbuf[i01 + 0u] + cbuf[i10 + 0u] + cbuf[i11 + 0u]))), 0u, 255u);
+                const keel::u32 g = keel::clamp<keel::u32>(keel::as<keel::u32>(keel::round_i32(0.25f * (cbuf[i00 + 1u] + cbuf[i01 + 1u] + cbuf[i10 + 1u] + cbuf[i11 + 1u]))), 0u, 255u);
+                const keel::u32 b = keel::clamp<keel::u32>(keel::as<keel::u32>(keel::round_i32(0.25f * (cbuf[i00 + 2u] + cbuf[i01 + 2u] + cbuf[i10 + 2u] + cbuf[i11 + 2u]))), 0u, 255u);
+                dstRow[x] = 0xFF000000u | (b << 16u) | (g << 8u) | r;
+            }
         }
     }
 

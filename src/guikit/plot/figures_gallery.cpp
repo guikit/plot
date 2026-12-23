@@ -4,6 +4,7 @@
 #include "guikit/actions/menu_button.hpp"
 #include "guikit/display/canvas_widget.hpp"
 #include "guikit/display/empty_state.hpp"
+#include "guikit/graphics/draw_list.hpp"
 #include "guikit/display/text.hpp"
 #include "guikit/fields/input_field.hpp"
 #include "guikit/fields/select.hpp"
@@ -643,7 +644,30 @@ void FiguresGallery::Render(
                                             const keel::u64 cacheHash = h.state;
 
                                             bool restored = false;
-                                            if (canvas.UsesCpuFramebuffer() && entry->pixelCache.valid &&
+                                            if (auto* gpuLayer = canvas.QueryRetainedLayerCanvas()) {
+                                                const keel::u64 layerKey = 0x4647414C00000000ULL ^ keel::as<keel::u64>(keel::as<keel::u32>(entry->figNodeId));
+                                                if (gpuLayer->DrawCachedLayer(layerKey, cacheHash, bounds)) {
+                                                    restored = true;
+                                                } else {
+                                                    DrawList localList;
+                                                    DrawListRecorder localRec(localList, &canvas);
+                                                    localRec.Begin(
+                                                        keel::as<keel::u32>(keel::max(1, keel::round_i32(bounds.w * canvas.GetScale()))),
+                                                        keel::as<keel::u32>(keel::max(1, keel::round_i32(bounds.h * canvas.GetScale()))),
+                                                        canvas.GetScale()
+                                                    );
+                                                    FigurePainter::PaintFinalizedPreview(
+                                                        localRec,
+                                                        Rect(0.0f, 0.0f, bounds.w, bounds.h),
+                                                        pscene,
+                                                        &entry->surfaceCache
+                                                    );
+                                                    if (gpuLayer->BakeCachedLayer(layerKey, cacheHash, Vec2{bounds.w, bounds.h}, localList)) {
+                                                        restored = gpuLayer->DrawCachedLayer(layerKey, cacheHash, bounds);
+                                                    }
+                                                }
+                                            }
+                                            if (!restored && canvas.UsesCpuFramebuffer() && entry->pixelCache.valid &&
                                                 entry->pixelCache.stateHash == cacheHash &&
                                                 keel::abs(entry->pixelCache.rect.w - bounds.w) < 0.5f &&
                                                 keel::abs(entry->pixelCache.rect.h - bounds.h) < 0.5f) {

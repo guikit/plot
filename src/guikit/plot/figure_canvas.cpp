@@ -2,6 +2,7 @@
 
 #include "guikit/backend/system_dialogs.hpp"
 #include "guikit/display/canvas_widget.hpp"
+#include "guikit/graphics/draw_list.hpp"
 #include "guikit/overlays/context_menu.hpp"
 #include "guikit/plot/axes_layout.hpp"
 #include "guikit/plot/figure_exporter.hpp"
@@ -1088,8 +1089,39 @@ FigureCanvasResponse FigureCanvas::Render(
                 const keel::u64 curHash = ComputeSceneCacheHash(
                     fscene, self->m_axesStates.as_ref(), bounds, focusedId, canvas.GetScale()
                 );
-                const bool canUseCache = canvas.UsesCpuFramebuffer();
+                const bool interactiveDrag =
+                    (self->m_dragMode == DragMode::Orbit3D || self->m_dragMode == DragMode::Pan);
                 bool restored = false;
+                if (!interactiveDrag) {
+                    if (auto* gpuLayer = canvas.QueryRetainedLayerCanvas()) {
+                        const keel::u64 layerKey = 0x4643414E00000000ULL ^ keel::as<keel::u64>(keel::as<keel::u32>(fscene.figNodeId));
+                        if (gpuLayer->DrawCachedLayer(layerKey, curHash, bounds)) {
+                            restored = true;
+                        } else {
+                            Rect localSuperTitle{};
+                            keel::Array<ResolvedAxesBox> localBoxes;
+                            const Rect localBounds(0.0f, 0.0f, bounds.w, bounds.h);
+                            AxesLayout::ComputeFigureLayout(
+                                fscene, self->m_axesStates.as_ref(), localBounds, &canvas, localSuperTitle, localBoxes, focusedId
+                            );
+                            DrawList localList;
+                            DrawListRecorder localRec(localList, &canvas);
+                            localRec.Begin(
+                                keel::as<keel::u32>(keel::max(1, keel::round_i32(bounds.w * canvas.GetScale()))),
+                                keel::as<keel::u32>(keel::max(1, keel::round_i32(bounds.h * canvas.GetScale()))),
+                                canvas.GetScale()
+                            );
+                            FigurePainter::PaintBaseScene(
+                                localRec, localBounds, fscene, self->m_axesStates.as_ref(), localBoxes.as_ref(),
+                                localSuperTitle, self->m_activeAxesId, accent, &self->m_surfaceCache
+                            );
+                            if (gpuLayer->BakeCachedLayer(layerKey, curHash, Vec2{bounds.w, bounds.h}, localList)) {
+                                restored = gpuLayer->DrawCachedLayer(layerKey, curHash, bounds);
+                            }
+                        }
+                    }
+                }
+                const bool canUseCache = !interactiveDrag && !restored && canvas.UsesCpuFramebuffer();
                 if (canUseCache && self->m_baseCache.valid && self->m_baseCache.stateHash == curHash &&
                     keel::abs(self->m_baseCache.rect.x - bounds.x) < 0.5f &&
                     keel::abs(self->m_baseCache.rect.y - bounds.y) < 0.5f &&

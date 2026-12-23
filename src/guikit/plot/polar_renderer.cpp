@@ -276,7 +276,8 @@ void PolarRenderer::DrawPolarAxes(
             }
         } else if (s.kind == ChartKind::Histogram) {
             const keel::usize nbins = s.y.size();
-            if (nbins == 0u || s.aux1.size() < nbins + 1u) continue;
+            const keel::ArrayRef<keel::f64> edges = !s.aux1.empty() ? s.aux1 : s.x;
+            if (nbins == 0u || edges.size() < nbins + 1u) continue;
             const keel::u8 alpha = keel::as<keel::u8>(
                 keel::clamp(keel::round_i64(keel::as<keel::f64>(s.faceAlpha) * 255.0), keel::i64(40), keel::i64(235))
             );
@@ -285,8 +286,8 @@ void PolarRenderer::DrawPolarAxes(
 
             VectorPath wedge;
             for (keel::usize b = 0u; b < nbins; ++b) {
-                const keel::f64 th0 = s.aux1[b];
-                const keel::f64 th1 = s.aux1[b + 1u];
+                const keel::f64 th0 = edges[b];
+                const keel::f64 th1 = edges[b + 1u];
                 const keel::f64 cnt = s.y[b];
                 if (!keel::is_finite(th0) || !keel::is_finite(th1) || !keel::is_finite(cnt) || cnt <= state.rLo) continue;
 

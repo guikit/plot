@@ -18,6 +18,7 @@
 #include "guikit/plot/i_figure_host.hpp"
 #include "guikit/plot/in_memory_figure_host.hpp"
 #include "guikit/plot/plot_scope.hpp"
+#include "guikit/plot/plot_stats.hpp"
 #include "guikit/plot/plot_types.hpp"
 #include "guikit/plot/scene_finalizer.hpp"
 #include "guikit/plot/tick_engine.hpp"

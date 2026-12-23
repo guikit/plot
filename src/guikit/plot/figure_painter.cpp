@@ -241,6 +241,9 @@ void DrawAnnotations(
         const keel::f32 x2 = bounds.x + keel::as<keel::f32>(an.x2) * bounds.w;
         const keel::f32 y2 = bounds.y + (1.0f - keel::as<keel::f32>(an.y2)) * bounds.h;
         const Color col = an.color;
+        const Color strokeCol = an.hasEdge ? col : Color(0u, 0u, 0u, 0u);
+        const keel::f32 alignX = (an.halign == 1u) ? 0.5f : ((an.halign == 2u) ? 1.0f : 0.0f);
+        const keel::f32 alignY = (an.valign == 0u) ? 0.0f : ((an.valign == 2u) ? 1.0f : 0.5f);
 
         if (an.shapeType == "textbox") {
             const keel::f32 rx = keel::min(x1, x2);
@@ -248,18 +251,50 @@ void DrawAnnotations(
             const keel::f32 rw = keel::max(24.0f, keel::abs(x2 - x1));
             const keel::f32 rh = keel::max(18.0f, keel::abs(y2 - y1));
             const Color fc = an.hasFaceColor ? an.faceColor.WithAlpha(220u) : Color(0u, 0u, 0u, 0u);
-            canvas.DrawRoundRect(Rect(rx, ry, rw, rh), 2.0f, fc, col, 1.0f);
-            canvas.DrawTextBox(an.text, Rect(rx + 4.0f, ry + 2.0f, rw - 8.0f, rh - 4.0f), keel::max(9.0f, an.fontSize), col, 0.0f, 0.5f);
+            if (fc.a > 0u || an.hasEdge) {
+                canvas.DrawRoundRect(Rect(rx, ry, rw, rh), 2.0f, fc, strokeCol, an.hasEdge ? 1.0f : 0.0f);
+            }
+            const FontStyle fstyle = (an.fontBold && an.fontItalic) ? FontStyle::BoldItalic
+                : (an.fontBold ? FontStyle::Bold : (an.fontItalic ? FontStyle::Italic : FontStyle::Regular));
+            canvas.DrawTextBoxStyled(an.text, Rect(rx + 4.0f, ry + 2.0f, rw - 8.0f, rh - 4.0f), keel::max(9.0f, an.fontSize), col, fstyle, alignX, alignY);
         } else if (an.shapeType == "rectangle") {
             const keel::f32 rx = keel::min(x1, x2);
             const keel::f32 ry = keel::min(y1, y2);
             const keel::f32 rw = keel::max(4.0f, keel::abs(x2 - x1));
             const keel::f32 rh = keel::max(4.0f, keel::abs(y2 - y1));
             const Color fc = an.hasFaceColor ? an.faceColor.WithAlpha(80u) : Color(0u, 0u, 0u, 0u);
-            canvas.DrawRoundRect(Rect(rx, ry, rw, rh), 0.0f, fc, col, 1.2f);
-        } else if (an.shapeType == "line" || an.shapeType == "arrow") {
+            if (fc.a > 0u || an.hasEdge) {
+                canvas.DrawRoundRect(Rect(rx, ry, rw, rh), 0.0f, fc, strokeCol, an.hasEdge ? 1.2f : 0.0f);
+            }
+        } else if (an.shapeType == "ellipse") {
+            const keel::f32 rx = keel::min(x1, x2);
+            const keel::f32 ry = keel::min(y1, y2);
+            const keel::f32 rw = keel::max(4.0f, keel::abs(x2 - x1));
+            const keel::f32 rh = keel::max(4.0f, keel::abs(y2 - y1));
+            const Vec2 cc{rx + rw * 0.5f, ry + rh * 0.5f};
+            const keel::f32 hx = rw * 0.5f;
+            const keel::f32 hy = rh * 0.5f;
+            VectorPath ep;
+            constexpr keel::usize kSegs = 40u;
+            ep.Reserve(kSegs + 2u, kSegs + 1u);
+            for (keel::usize k = 0u; k < kSegs; ++k) {
+                const keel::f32 ang = keel::kTauF * keel::as<keel::f32>(k) / keel::as<keel::f32>(kSegs);
+                const Vec2 pt{cc.x + hx * keel::cos(ang), cc.y + hy * keel::sin(ang)};
+                if (k == 0u) ep.MoveTo(pt);
+                else ep.LineTo(pt);
+            }
+            ep.Close();
+            const Color fc = an.hasFaceColor ? an.faceColor.WithAlpha(80u) : Color(0u, 0u, 0u, 0u);
+            canvas.DrawPath(ep, PathPaint{
+                .fillColor = fc,
+                .strokeColor = strokeCol,
+                .strokeWidthPx = an.hasEdge ? 1.2f : 0.0f,
+                .renderFill = (fc.a > 0u),
+                .renderStroke = an.hasEdge
+            });
+        } else if (an.shapeType == "line" || an.shapeType == "arrow" || an.shapeType == "textarrow") {
             canvas.DrawLine(Vec2(x1, y1), Vec2(x2, y2), col, 1.4f);
-            if (an.shapeType == "arrow") {
+            if (an.shapeType == "arrow" || an.shapeType == "textarrow") {
                 const keel::f32 dx = x2 - x1;
                 const keel::f32 dy = y2 - y1;
                 const keel::f32 len = keel::sqrt(dx * dx + dy * dy);
@@ -275,6 +310,11 @@ void DrawAnnotations(
                         col
                     );
                 }
+            }
+            if (an.shapeType == "textarrow" && !an.text.empty()) {
+                const keel::f32 tfs = keel::max(9.0f, an.fontSize);
+                const Vec2 tsz = canvas.MeasureText(an.text, tfs);
+                canvas.DrawTextBox(an.text, Rect(x1 - tsz.x * 0.5f, y1 - tsz.y * 0.5f, tsz.x + 4.0f, tsz.y + 2.0f), tfs, col, 0.5f, 0.5f);
             }
         }
     }

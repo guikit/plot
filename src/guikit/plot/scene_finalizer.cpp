@@ -68,8 +68,10 @@ void FinalizeRange(RangeAccum r, bool isLog, bool addPadding, keel::f64& outLo, 
 [[nodiscard]] bool NeedsColorCycle(const SeriesSceneView& s) noexcept {
     return (s.kind == ChartKind::Line || s.kind == ChartKind::Stairs ||
             s.kind == ChartKind::Stem || s.kind == ChartKind::Area ||
+            s.kind == ChartKind::Patch || s.kind == ChartKind::Quiver ||
             s.kind == ChartKind::ErrorBar || s.kind == ChartKind::Scatter ||
-            s.kind == ChartKind::Bar || s.kind == ChartKind::Histogram) &&
+            s.kind == ChartKind::Bar || s.kind == ChartKind::Histogram ||
+            s.kind == ChartKind::BoxChart) &&
            s.faceMode == ColorMode::Auto;
 }
 
@@ -203,6 +205,10 @@ AxesSceneView SceneFinalizer::FinalizeAxes(
             s.visible = !s.visible;
         }
 
+        if (s.kind == ChartKind::Histogram && s.aux1.empty() && s.x.size() == s.y.size() + 1u) {
+            s.aux1 = s.x;
+        }
+
         if (s.visible) {
             const bool isRight = s.rightYAxis && ax.yyEnabled;
             const bool yLog = isRight ? ax.y2Log : ax.yLog;
@@ -242,12 +248,54 @@ AxesSceneView SceneFinalizer::FinalizeAxes(
                     }
                 }
                 if (needAutoC && s.kind != ChartKind::ImageRgb) {
-                    for (keel::usize k = 0u; k < s.cdata.size(); ++k) {
-                        rc.Include(s.cdata[k]);
+                    const keel::ArrayRef<keel::f64> cSrc = !s.cdata.empty() ? s.cdata : s.z;
+                    if (!cSrc.empty()) {
+                        for (keel::usize k = 0u; k < cSrc.size(); ++k) {
+                            rc.Include(cSrc[k]);
+                        }
+                    } else if (!s.imagePixels.empty() && s.cMax > s.cMin) {
+                        rc.Include(s.cMin);
+                        rc.Include(s.cMax);
                     }
                 }
             } else if (s.kind == ChartKind::Text) {
                 // Text annotations do not expand data auto-limits by default.
+            } else if (s.kind == ChartKind::Rectangle) {
+                hasNonImage = true;
+                if (s.x.size() >= 4u) {
+                    const keel::f64 rx0 = s.x[0u];
+                    const keel::f64 ry0 = s.x[1u];
+                    const keel::f64 rw = s.x[2u];
+                    const keel::f64 rh = s.x[3u];
+                    if (needAutoX) {
+                        rx.Include(rx0, ax.xLog);
+                        rx.Include(rx0 + rw, ax.xLog);
+                    }
+                    if (needTargetY) {
+                        targetY.Include(ry0, yLog);
+                        targetY.Include(ry0 + rh, yLog);
+                    }
+                }
+            } else if (s.kind == ChartKind::Histogram2) {
+                if (s.is3D || ax.is3D) {
+                    hasNonImage = true;
+                } else {
+                    hasImage = true;
+                }
+                if (needAutoX) {
+                    for (keel::usize k = 0u; k < s.aux1.size(); ++k) rx.Include(s.aux1[k], ax.xLog);
+                }
+                if (needTargetY) {
+                    for (keel::usize k = 0u; k < s.aux2.size(); ++k) targetY.Include(s.aux2[k], yLog);
+                }
+                if (needAutoZ && (s.is3D || ax.is3D)) {
+                    rz.Include(0.0, ax.zLog);
+                    for (keel::usize k = 0u; k < s.z.size(); ++k) rz.Include(s.z[k], ax.zLog);
+                }
+                if (needAutoC) {
+                    rc.Include(0.0);
+                    for (keel::usize k = 0u; k < s.z.size(); ++k) rc.Include(s.z[k]);
+                }
             } else if (s.kind == ChartKind::BoxChart) {
                 hasNonImage = true;
                 hasBarLike = true;
@@ -292,6 +340,14 @@ AxesSceneView SceneFinalizer::FinalizeAxes(
                 if (needAutoZ) {
                     for (keel::usize k = 0u; k < s.z.size(); ++k) rz.Include(s.z[k], ax.zLog);
                 }
+                if (!(s.cMax > s.cMin) && !s.z.empty()) {
+                    RangeAccum zr;
+                    for (keel::usize k = 0u; k < s.z.size(); ++k) zr.Include(s.z[k]);
+                    if (zr.valid) {
+                        s.cMin = zr.lo;
+                        s.cMax = (zr.hi > zr.lo) ? zr.hi : (zr.lo + 1.0);
+                    }
+                }
                 if (needAutoC) {
                     if (!s.cdata.empty()) {
                         for (keel::usize k = 0u; k < s.cdata.size(); ++k) rc.Include(s.cdata[k]);
@@ -303,7 +359,7 @@ AxesSceneView SceneFinalizer::FinalizeAxes(
                 hasNonImage = true;
                 const keel::usize ny = s.y.size();
                 const keel::usize nx = s.x.size();
-                if (s.kind == ChartKind::Bar || s.kind == ChartKind::Histogram || s.kind == ChartKind::Area) {
+                if (s.kind == ChartKind::Bar || s.kind == ChartKind::Area || s.barStacked) {
                     hasBarLike = true;
                 }
                 if (ax.polar) {
@@ -312,20 +368,107 @@ AxesSceneView SceneFinalizer::FinalizeAxes(
                             rr.Include(keel::abs(s.y[k]), false);
                         }
                     }
-                } else {
-                    if (needAutoX) {
-                        for (keel::usize k = 0u; k < nx; ++k) rx.Include(s.x[k], ax.xLog);
+                    if (needAutoC && !s.cdata.empty() && s.cdataCols <= 1u) {
+                        for (keel::usize k = 0u; k < s.cdata.size(); ++k) rc.Include(s.cdata[k]);
                     }
-                    if (needTargetY) {
-                        for (keel::usize k = 0u; k < ny; ++k) targetY.Include(s.y[k], yLog);
+                } else {
+                    if (s.kind == ChartKind::Histogram) {
+                        const keel::ArrayRef<keel::f64> edges = !s.aux1.empty() ? s.aux1 : s.x;
+                        if (needAutoX && !edges.empty()) {
+                            RangeAccum er;
+                            for (keel::usize k = 0u; k < edges.size(); ++k) er.Include(edges[k], ax.xLog);
+                            if (er.valid) {
+                                const keel::f64 pad = (er.hi > er.lo) ? (er.hi - er.lo) * 0.04 : 0.5;
+                                rx.Include(er.lo - pad, ax.xLog);
+                                rx.Include(er.hi + pad, ax.xLog);
+                            }
+                        }
+                        if (needTargetY) {
+                            targetY.Include(0.0, yLog);
+                            for (keel::usize k = 0u; k < ny; ++k) targetY.Include(s.y[k], yLog);
+                        }
+                    } else if (s.kind == ChartKind::Bar && s.barHorizontal) {
+                        // Horizontal bars store categories in s.x and widths in s.y.
+                        const keel::f64 pad = (s.barWidth > 0.0) ? (s.barWidth * 0.65) : 0.5;
+                        if (needTargetY) {
+                            for (keel::usize k = 0u; k < nx; ++k) {
+                                targetY.Include(s.x[k] - pad, yLog);
+                                targetY.Include(s.x[k] + pad, yLog);
+                            }
+                        }
+                        if (needAutoX) {
+                            rx.Include(s.baseValue, ax.xLog);
+                            for (keel::usize k = 0u; k < ny; ++k) rx.Include(s.y[k], ax.xLog);
+                        }
+                    } else {
+                        if (needAutoX) {
+                            for (keel::usize k = 0u; k < nx; ++k) rx.Include(s.x[k], ax.xLog);
+                        }
+                        if (needTargetY) {
+                            for (keel::usize k = 0u; k < ny; ++k) targetY.Include(s.y[k], yLog);
+                        }
                     }
                     if (needAutoZ) {
                         for (keel::usize k = 0u; k < s.z.size(); ++k) rz.Include(s.z[k], ax.zLog);
+                        if (s.kind == ChartKind::Stem && s.is3D) {
+                            rz.Include(s.baseValue, ax.zLog);
+                        }
                     }
-                    if (needTargetY && (s.kind == ChartKind::Bar || s.kind == ChartKind::Histogram || s.kind == ChartKind::Area)) {
+                    if (s.kind == ChartKind::Quiver) {
+                        const keel::usize nq = keel::min(keel::min(nx, ny), keel::min(s.aux1.size(), s.aux2.size()));
+                        if (nq > 0u) {
+                            keel::f64 qScale = s.quiverScale;
+                            if (s.quiverAutoscale) {
+                                RangeAccum qx, qy, qz;
+                                keel::f64 lenSqSum = 0.0;
+                                keel::usize validN = 0u;
+                                for (keel::usize k = 0u; k < nq; ++k) {
+                                    const keel::f64 u = s.aux1[k];
+                                    const keel::f64 v = s.aux2[k];
+                                    const keel::f64 w = (s.is3D && k < s.sizes.size()) ? s.sizes[k] : 0.0;
+                                    if (!keel::is_finite(s.x[k]) || !keel::is_finite(s.y[k]) || !keel::is_finite(u) || !keel::is_finite(v)) continue;
+                                    qx.Include(s.x[k]);
+                                    qy.Include(s.y[k]);
+                                    if (s.is3D && k < s.z.size()) qz.Include(s.z[k]);
+                                    lenSqSum += u * u + v * v + w * w;
+                                    ++validN;
+                                }
+                                if (validN > 0u && lenSqSum > 1e-24) {
+                                    const keel::f64 side = s.is3D
+                                        ? keel::max(1.0, keel::pow(keel::as<keel::f64>(validN), 1.0 / 3.0) - 1.0)
+                                        : keel::max(1.0, keel::sqrt(keel::as<keel::f64>(validN)) - 1.0);
+                                    const keel::f64 dx = (qx.valid && qx.hi > qx.lo) ? ((qx.hi - qx.lo) / side) : 1.0;
+                                    const keel::f64 dy = (qy.valid && qy.hi > qy.lo) ? ((qy.hi - qy.lo) / side) : 1.0;
+                                    const keel::f64 dz = (s.is3D && qz.valid && qz.hi > qz.lo) ? ((qz.hi - qz.lo) / side) : 1.0;
+                                    keel::f64 normSq = 0.0;
+                                    for (keel::usize k = 0u; k < nq; ++k) {
+                                        const keel::f64 u = s.aux1[k];
+                                        const keel::f64 v = s.aux2[k];
+                                        const keel::f64 w = (s.is3D && k < s.sizes.size()) ? s.sizes[k] : 0.0;
+                                        if (!keel::is_finite(u) || !keel::is_finite(v) || !keel::is_finite(w)) continue;
+                                        const keel::f64 nu = u / keel::max(1e-12, dx);
+                                        const keel::f64 nv = v / keel::max(1e-12, dy);
+                                        const keel::f64 nw = s.is3D ? (w / keel::max(1e-12, dz)) : 0.0;
+                                        normSq += nu * nu + nv * nv + nw * nw;
+                                    }
+                                    const keel::f64 rms = keel::sqrt(normSq / keel::as<keel::f64>(validN));
+                                    if (rms > 1e-12) qScale = s.quiverScale / rms;
+                                }
+                            }
+                            for (keel::usize k = 0u; k < nq; ++k) {
+                                const keel::f64 u = s.aux1[k] * qScale;
+                                const keel::f64 v = s.aux2[k] * qScale;
+                                const keel::f64 w = (s.is3D && k < s.sizes.size()) ? (s.sizes[k] * qScale) : 0.0;
+                                if (needAutoX) rx.Include(s.x[k] + u, ax.xLog);
+                                if (needTargetY) targetY.Include(s.y[k] + v, yLog);
+                                if (needAutoZ && s.is3D && k < s.z.size()) rz.Include(s.z[k] + w, ax.zLog);
+                            }
+                        }
+                    }
+                    if (needTargetY && ((s.kind == ChartKind::Bar && !s.barHorizontal) || s.kind == ChartKind::Area || s.kind == ChartKind::Stem)) {
                         targetY.Include(s.baseValue, yLog);
                     }
-                    if (needAutoX && s.kind == ChartKind::Bar && s.barWidth > 0.0 && nx > 0u) {
+                    if (needAutoX && s.kind == ChartKind::Bar && !s.barHorizontal && s.barWidth > 0.0 && nx > 0u) {
                         rx.Include(s.x[0u] - s.barWidth * 0.65, ax.xLog);
                         rx.Include(s.x[nx - 1u] + s.barWidth * 0.65, ax.xLog);
                     }
@@ -389,6 +532,69 @@ AxesSceneView SceneFinalizer::FinalizeAxes(
     if (!ax.hasExplicitCLim && rc.valid) {
         ax.cLo = rc.lo;
         ax.cHi = (rc.hi > rc.lo) ? rc.hi : (rc.lo + 1.0);
+    }
+
+    // 2b. Synthesize indexed pixel buffers for standalone C++ Heatmap / ImageIndexed / RGB8 ImageRgb,
+    //     and auto-populate numeric Heatmap ticks when only labels are provided.
+    const keel::f64 effCLo = ax.cLo;
+    const keel::f64 effCHi = (ax.cHi > ax.cLo) ? ax.cHi : (ax.cLo + 1.0);
+    const keel::f64 invCSpan = 1.0 / (effCHi - effCLo);
+    for (keel::usize i = 0u; i < nSeries; ++i) {
+        SeriesSceneView& s = outSeries[i];
+        if (s.kind == ChartKind::Heatmap || s.kind == ChartKind::ImageIndexed) {
+            const keel::u32 rows = (s.imageRows > 0u) ? s.imageRows : s.gridRows;
+            const keel::u32 cols = (s.imageCols > 0u) ? s.imageCols : s.gridCols;
+            s.imageRows = rows;
+            s.imageCols = cols;
+            const keel::ArrayRef<keel::f64> rawVals = !s.z.empty() ? s.z : s.cdata;
+            if (s.kind == ChartKind::Heatmap && s.z.empty() && !rawVals.empty()) {
+                s.z = rawVals;
+            }
+            const keel::usize nCells = keel::as<keel::usize>(rows) * keel::as<keel::usize>(cols);
+            if (s.imagePixels.empty() && nCells > 0u && rawVals.size() >= nCells) {
+                auto qpx = arena.alloc_slice<keel::u8>(nCells);
+                for (keel::usize k = 0u; k < nCells; ++k) {
+                    const keel::f64 v = rawVals[k];
+                    if (!keel::is_finite(v)) {
+                        qpx[k] = 255u;
+                    } else {
+                        const keel::f64 t = keel::clamp((v - effCLo) * invCSpan, 0.0, 1.0);
+                        qpx[k] = keel::as<keel::u8>(keel::clamp<keel::i64>(keel::round_i64(t * 254.0), 0, 254));
+                    }
+                }
+                s.imagePixels = keel::ArrayRef<keel::u8>(qpx.data(), nCells);
+                s.cMin = effCLo;
+                s.cMax = effCHi;
+            }
+        } else if (s.kind == ChartKind::ImageRgb) {
+            const keel::u32 rows = (s.imageRows > 0u) ? s.imageRows : s.gridRows;
+            const keel::u32 cols = (s.imageCols > 0u) ? s.imageCols : s.gridCols;
+            s.imageRows = rows;
+            s.imageCols = cols;
+            const keel::usize nPx = keel::as<keel::usize>(rows) * keel::as<keel::usize>(cols);
+            if (nPx > 0u && s.imagePixels.size() == nPx * 3u) {
+                auto rgba = arena.alloc_slice<keel::u8>(nPx * 4u);
+                for (keel::usize k = 0u; k < nPx; ++k) {
+                    rgba[k * 4u + 0u] = s.imagePixels[k * 3u + 0u];
+                    rgba[k * 4u + 1u] = s.imagePixels[k * 3u + 1u];
+                    rgba[k * 4u + 2u] = s.imagePixels[k * 3u + 2u];
+                    rgba[k * 4u + 3u] = 255u;
+                }
+                s.imagePixels = keel::ArrayRef<keel::u8>(rgba.data(), rgba.size());
+            }
+        }
+    }
+    if (ax.isHeatmap) {
+        if (!ax.xTickLabels.empty() && ax.xTicks.empty()) {
+            auto xt = arena.alloc_slice<keel::f64>(ax.xTickLabels.size());
+            for (keel::usize k = 0u; k < ax.xTickLabels.size(); ++k) xt[k] = keel::as<keel::f64>(k + 1u);
+            ax.xTicks = keel::ArrayRef<keel::f64>(xt.data(), xt.size());
+        }
+        if (!ax.yTickLabels.empty() && ax.yTicks.empty()) {
+            auto yt = arena.alloc_slice<keel::f64>(ax.yTickLabels.size());
+            for (keel::usize k = 0u; k < ax.yTickLabels.size(); ++k) yt[k] = keel::as<keel::f64>(k + 1u);
+            ax.yTicks = keel::ArrayRef<keel::f64>(yt.data(), yt.size());
+        }
     }
 
     // 3. Populate built-in colormap LUT when caller did not provide one; otherwise clone into arena.

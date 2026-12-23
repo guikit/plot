@@ -27,6 +27,7 @@ add_library(guikit_plot STATIC
     src/guikit/plot/decimator.cpp
     src/guikit/plot/hit_tester.cpp
     src/guikit/plot/scene_finalizer.cpp
+    src/guikit/plot/plot_stats.cpp
     src/guikit/plot/figure_document.cpp
     src/guikit/plot/axes_layout.cpp
     src/guikit/plot/marker_painter.cpp

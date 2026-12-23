@@ -1678,6 +1678,21 @@ void AxesLayout::ComputeFigureLayout(
             work.h = keel::max(24.0f, work.h - (stH + 3.0f));
         }
     }
+    if (!singleFocus && !fig.annotations.empty() && canvasBounds.h >= 120.0f) {
+        keel::f64 maxFooterNorm = 0.0;
+        for (keel::usize i = 0u; i < fig.annotations.size(); ++i) {
+            const AnnotationSceneView& an = fig.annotations[i];
+            if (an.shapeType != "textbox") continue;
+            const keel::f64 topY = keel::max(an.y1, an.y2);
+            if (topY > 0.0 && topY <= 0.08) {
+                maxFooterNorm = keel::max(maxFooterNorm, topY);
+            }
+        }
+        if (maxFooterNorm > 0.0) {
+            const keel::f32 footPx = keel::ceil(keel::as<keel::f32>(maxFooterNorm) * canvasBounds.h) + 4.0f;
+            work.h = keel::max(24.0f, work.h - footPx);
+        }
+    }
 
     if (!singleFocus) {
         SubplotGrid grid;

@@ -9,6 +9,28 @@
 
 namespace guikit::plot {
 
+enum class HistogramNorm : keel::u8;
+
+/// Owning storage for a normalized figure-space annotation overlay.
+struct AnnotationDocument {
+    keel::i32 nodeId = -1;
+    keel::String shapeType{};
+    keel::f64 x1 = 0.0;
+    keel::f64 y1 = 0.0;
+    keel::f64 x2 = 0.1;
+    keel::f64 y2 = 0.1;
+    keel::String text{};
+    Color color{38u, 38u, 38u, 255u};
+    Color faceColor{255u, 255u, 255u, 255u};
+    bool hasFaceColor = false;
+    bool hasEdge = true;
+    keel::u8 halign = 0u; // 0 = left, 1 = center, 2 = right
+    keel::u8 valign = 1u; // 0 = top, 1 = middle, 2 = bottom
+    keel::f32 fontSize = 10.0f;
+    bool fontBold = false;
+    bool fontItalic = false;
+};
+
 /// Owning storage for a single box-and-whisker group inside `SeriesDocument`.
 struct BoxSummaryDocument {
     keel::f64 xPos = 1.0;
@@ -120,6 +142,8 @@ public:
     bool yReverse = false;
     bool zReverse = false;
     bool yyEnabled = false;
+    bool hasYLeftColor = false;
+    bool hasYRightColor = false;
     bool hasDataAspect = false;
     bool hasPba = false;
     bool thetaClockwise = false;
@@ -168,8 +192,13 @@ public:
     keel::f64 viewEl = 30.0;
     keel::f64 rAxisDeg = 80.0;
 
+    Color yLeftColor{0u, 114u, 189u, 255u};
+    Color yRightColor{217u, 83u, 25u, 255u};
+
     keel::f32 fontSize = 10.0f;
     keel::f32 lineWidth = 0.75f;
+    keel::f32 xTickRot = 0.0f;
+    keel::f32 yTickRot = 0.0f;
 
     keel::String title{};
     keel::String subtitle{};
@@ -247,18 +276,81 @@ public:
 
     keel::Array<keel::f64> xTicks{};
     keel::Array<keel::f64> yTicks{};
+    keel::Array<keel::f64> zTicks{};
+    keel::Array<keel::f64> rTicks{};
+    keel::Array<keel::f64> thetaTicks{};
     keel::Array<keel::String> xTickLabels{};
     keel::Array<keel::String> yTickLabels{};
+    keel::Array<keel::String> zTickLabels{};
+    keel::Array<keel::String> thetaTickLabels{};
     keel::Array<SeriesDocument> series{};
 
+    // Fluent/explicit limit & view helpers
+    AxesDocument& SetXLim(keel::f64 lo, keel::f64 hi) noexcept { hasExplicitXLim = true; xLo = lo; xHi = hi; return *this; }
+    AxesDocument& SetYLim(keel::f64 lo, keel::f64 hi) noexcept { hasExplicitYLim = true; yLo = lo; yHi = hi; return *this; }
+    AxesDocument& SetY2Lim(keel::f64 lo, keel::f64 hi) noexcept { hasExplicitY2Lim = true; y2Lo = lo; y2Hi = hi; return *this; }
+    AxesDocument& SetZLim(keel::f64 lo, keel::f64 hi) noexcept { hasExplicitZLim = true; zLo = lo; zHi = hi; return *this; }
+    AxesDocument& SetRLim(keel::f64 lo, keel::f64 hi) noexcept { hasExplicitRLim = true; rLo = lo; rHi = hi; return *this; }
+    AxesDocument& SetCLim(keel::f64 lo, keel::f64 hi) noexcept { hasExplicitCLim = true; climAuto = false; cLo = lo; cHi = hi; return *this; }
+    AxesDocument& SetView3D(keel::f64 azDeg, keel::f64 elDeg) noexcept { is3D = true; viewAz = azDeg; viewEl = elDeg; return *this; }
+    AxesDocument& SetGrid(bool majorOn, bool minorOn = false) noexcept { xGrid = yGrid = zGrid = majorOn; gridMinor = xMinorGrid = yMinorGrid = zMinorGrid = minorOn; return *this; }
+    AxesDocument& SetXTicks(keel::ArrayRef<keel::f64> ticks, keel::ArrayRef<keel::StringRef> labels = {});
+    AxesDocument& SetYTicks(keel::ArrayRef<keel::f64> ticks, keel::ArrayRef<keel::StringRef> labels = {});
+
+    // 2D Cartesian & geometric series
     SeriesDocument& AddLine(keel::StringRef label, keel::ArrayRef<keel::f64> x, keel::ArrayRef<keel::f64> y);
+    SeriesDocument& AddStairs(keel::StringRef label, keel::ArrayRef<keel::f64> x, keel::ArrayRef<keel::f64> y);
+    SeriesDocument& AddStem(keel::StringRef label, keel::ArrayRef<keel::f64> x, keel::ArrayRef<keel::f64> y, keel::f64 baseValue = 0.0);
+    SeriesDocument& AddArea(keel::StringRef label, keel::ArrayRef<keel::f64> x, keel::ArrayRef<keel::f64> y, keel::f64 baseValue = 0.0);
+    void AddStackedArea(keel::ArrayRef<keel::f64> x, keel::ArrayRef<keel::ArrayRef<keel::f64>> layersY, keel::ArrayRef<keel::StringRef> labels = {}, keel::f32 faceAlpha = 0.78f);
+    SeriesDocument& AddErrorBar(keel::StringRef label, keel::ArrayRef<keel::f64> x, keel::ArrayRef<keel::f64> y, keel::ArrayRef<keel::f64> errSymmetric);
+    SeriesDocument& AddErrorBar(keel::StringRef label, keel::ArrayRef<keel::f64> x, keel::ArrayRef<keel::f64> y, keel::ArrayRef<keel::f64> errNeg, keel::ArrayRef<keel::f64> errPos);
     SeriesDocument& AddScatter(keel::StringRef label, keel::ArrayRef<keel::f64> x, keel::ArrayRef<keel::f64> y, keel::f32 markerSize = 6.0f);
-    SeriesDocument& AddBar(keel::StringRef label, keel::ArrayRef<keel::f64> x, keel::ArrayRef<keel::f64> y, keel::f64 barWidth = 0.75);
-    SeriesDocument& AddHistogram(keel::StringRef label, keel::ArrayRef<keel::f64> edges, keel::ArrayRef<keel::f64> counts);
-    SeriesDocument& AddPolarLine(keel::StringRef label, keel::ArrayRef<keel::f64> thetaRad, keel::ArrayRef<keel::f64> rho);
-    SeriesDocument& AddHeatmap(keel::ArrayRef<keel::f64> valuesColMajor, keel::u32 rows, keel::u32 cols);
-    SeriesDocument& AddSurface(keel::ArrayRef<keel::f64> xVec, keel::ArrayRef<keel::f64> yVec, keel::ArrayRef<keel::f64> zColMajor, keel::u32 rows, keel::u32 cols);
+    SeriesDocument& AddScatter(keel::StringRef label, keel::ArrayRef<keel::f64> x, keel::ArrayRef<keel::f64> y, keel::ArrayRef<keel::f64> sizes, keel::ArrayRef<keel::f64> cdata, keel::f32 markerSize = 6.0f);
+    SeriesDocument& AddPatch(keel::StringRef label, keel::ArrayRef<keel::f64> x, keel::ArrayRef<keel::f64> y, Color fillColor, keel::f32 faceAlpha = 0.5f, bool hasEdge = true);
+    SeriesDocument& AddRectangle(keel::f64 x, keel::f64 y, keel::f64 w, keel::f64 h, keel::f64 curvatureX = 0.0, keel::f64 curvatureY = 0.0);
+    SeriesDocument& AddConstantLineX(keel::f64 xVal, keel::StringRef label = {}, LineStyle style = LineStyle::Dashed);
+    SeriesDocument& AddConstantLineY(keel::f64 yVal, keel::StringRef label = {}, LineStyle style = LineStyle::Dashed);
     SeriesDocument& AddText(keel::f64 x, keel::f64 y, keel::StringRef text, Color color = Color(33u, 33u, 33u, 255u), keel::f32 textFontSize = 10.0f);
+
+    // Statistical & categorical series
+    SeriesDocument& AddBar(keel::StringRef label, keel::ArrayRef<keel::f64> x, keel::ArrayRef<keel::f64> y, keel::f64 barWidth = 0.75);
+    SeriesDocument& AddBarH(keel::StringRef label, keel::ArrayRef<keel::f64> yCategories, keel::ArrayRef<keel::f64> widths, keel::f64 barWidth = 0.65);
+    SeriesDocument& AddHistogram(keel::StringRef label, keel::ArrayRef<keel::f64> edges, keel::ArrayRef<keel::f64> counts);
+    SeriesDocument& AddHistogramSamples(keel::StringRef label, keel::ArrayRef<keel::f64> samples, keel::u32 numBins = 0u, HistogramNorm norm = static_cast<HistogramNorm>(0u));
+    SeriesDocument& AddHistogram2(keel::ArrayRef<keel::f64> xEdges, keel::ArrayRef<keel::f64> yEdges, keel::ArrayRef<keel::f64> countsRowMajor, keel::u32 nbx, keel::u32 nby);
+    SeriesDocument& AddHistogram2Samples(keel::ArrayRef<keel::f64> xSamples, keel::ArrayRef<keel::f64> ySamples, keel::u32 binsX = 16u, keel::u32 binsY = 16u, HistogramNorm norm = static_cast<HistogramNorm>(0u));
+    SeriesDocument& AddBoxChart(keel::StringRef label, keel::ArrayRef<BoxSummaryDocument> boxes);
+    SeriesDocument& AddBoxChartSamples(keel::ArrayRef<keel::f64> groupIds, keel::ArrayRef<keel::f64> values, keel::StringRef label = {});
+
+    // Matrix, field & image series
+    SeriesDocument& AddHeatmap(keel::ArrayRef<keel::f64> valuesRowMajor, keel::u32 rows, keel::u32 cols);
+    SeriesDocument& AddHeatmap(keel::ArrayRef<keel::f64> valuesRowMajor, keel::u32 rows, keel::u32 cols, keel::ArrayRef<keel::StringRef> xLabels, keel::ArrayRef<keel::StringRef> yLabels);
+    SeriesDocument& AddImageIndexed(keel::ArrayRef<keel::f64> valuesRowMajor, keel::u32 rows, keel::u32 cols, keel::ArrayRef<keel::f64> xVec = {}, keel::ArrayRef<keel::f64> yVec = {});
+    SeriesDocument& AddImageRgb(keel::ArrayRef<keel::u8> rgbOrRgbaPixels, keel::u32 rows, keel::u32 cols, keel::ArrayRef<keel::f64> xVec = {}, keel::ArrayRef<keel::f64> yVec = {});
+    SeriesDocument& AddContour(keel::ArrayRef<keel::f64> xVecOrGrid, keel::ArrayRef<keel::f64> yVecOrGrid, keel::ArrayRef<keel::f64> zRowMajor, keel::u32 rows, keel::u32 cols, keel::u32 numLevels = 10u, bool filled = false);
+    SeriesDocument& AddContourf(keel::ArrayRef<keel::f64> xVecOrGrid, keel::ArrayRef<keel::f64> yVecOrGrid, keel::ArrayRef<keel::f64> zRowMajor, keel::u32 rows, keel::u32 cols, keel::u32 numLevels = 12u);
+    SeriesDocument& AddPcolor(keel::ArrayRef<keel::f64> xVecOrGrid, keel::ArrayRef<keel::f64> yVecOrGrid, keel::ArrayRef<keel::f64> zRowMajor, keel::u32 rows, keel::u32 cols);
+    SeriesDocument& AddQuiver(keel::StringRef label, keel::ArrayRef<keel::f64> x, keel::ArrayRef<keel::f64> y, keel::ArrayRef<keel::f64> u, keel::ArrayRef<keel::f64> v, keel::f64 scale = 0.9);
+
+    // 3D series
+    SeriesDocument& AddSurface(keel::ArrayRef<keel::f64> xVec, keel::ArrayRef<keel::f64> yVec, keel::ArrayRef<keel::f64> zRowMajor, keel::u32 rows, keel::u32 cols);
+    SeriesDocument& AddMesh(keel::ArrayRef<keel::f64> xVec, keel::ArrayRef<keel::f64> yVec, keel::ArrayRef<keel::f64> zRowMajor, keel::u32 rows, keel::u32 cols);
+    SeriesDocument& AddSurfc(keel::ArrayRef<keel::f64> xVec, keel::ArrayRef<keel::f64> yVec, keel::ArrayRef<keel::f64> zRowMajor, keel::u32 rows, keel::u32 cols, keel::u32 numLevels = 10u);
+    SeriesDocument& AddWaterfall(keel::ArrayRef<keel::f64> xVecOrGrid, keel::ArrayRef<keel::f64> yVecOrGrid, keel::ArrayRef<keel::f64> zRowMajor, keel::u32 rows, keel::u32 cols);
+    SeriesDocument& AddPlot3(keel::StringRef label, keel::ArrayRef<keel::f64> x, keel::ArrayRef<keel::f64> y, keel::ArrayRef<keel::f64> z);
+    SeriesDocument& AddScatter3(keel::StringRef label, keel::ArrayRef<keel::f64> x, keel::ArrayRef<keel::f64> y, keel::ArrayRef<keel::f64> z, keel::ArrayRef<keel::f64> sizes = {}, keel::ArrayRef<keel::f64> cdata = {}, keel::f32 markerSize = 6.0f);
+    SeriesDocument& AddStem3(keel::StringRef label, keel::ArrayRef<keel::f64> x, keel::ArrayRef<keel::f64> y, keel::ArrayRef<keel::f64> z, keel::f64 baseValue = 0.0);
+    SeriesDocument& AddContour3(keel::ArrayRef<keel::f64> xVecOrGrid, keel::ArrayRef<keel::f64> yVecOrGrid, keel::ArrayRef<keel::f64> zRowMajor, keel::u32 rows, keel::u32 cols, keel::u32 numLevels = 12u);
+    SeriesDocument& AddQuiver3(keel::StringRef label, keel::ArrayRef<keel::f64> x, keel::ArrayRef<keel::f64> y, keel::ArrayRef<keel::f64> z, keel::ArrayRef<keel::f64> u, keel::ArrayRef<keel::f64> v, keel::ArrayRef<keel::f64> w, keel::f64 scale = 0.85);
+    SeriesDocument& AddText3(keel::f64 x, keel::f64 y, keel::f64 z, keel::StringRef text, Color color = Color(33u, 33u, 33u, 255u), keel::f32 textFontSize = 10.0f);
+
+    // Polar & proportional pie series
+    SeriesDocument& AddPolarLine(keel::StringRef label, keel::ArrayRef<keel::f64> thetaRad, keel::ArrayRef<keel::f64> rho);
+    SeriesDocument& AddPolarScatter(keel::StringRef label, keel::ArrayRef<keel::f64> thetaRad, keel::ArrayRef<keel::f64> rho, keel::ArrayRef<keel::f64> sizes = {}, keel::ArrayRef<keel::f64> cdata = {}, keel::f32 markerSize = 6.0f);
+    SeriesDocument& AddPolarHistogram(keel::StringRef label, keel::ArrayRef<keel::f64> thetaEdges, keel::ArrayRef<keel::f64> counts);
+    SeriesDocument& AddPolarHistogramSamples(keel::StringRef label, keel::ArrayRef<keel::f64> thetaRadSamples, keel::u32 numBins = 20u, HistogramNorm norm = static_cast<HistogramNorm>(0u));
+    void AddPie(keel::ArrayRef<keel::f64> values, keel::ArrayRef<keel::f64> explode = {}, keel::ArrayRef<keel::StringRef> labels = {});
 
     [[nodiscard]] keel::i32 NextSeriesId() noexcept { return m_nextSeriesId++; }
 
@@ -284,6 +376,7 @@ public:
     SeriesPalette seriesPalette = SeriesPalette::Classic;
     bool hasCustomSeriesPalette = false;
     keel::Array<AxesDocument> axes{};
+    keel::Array<AnnotationDocument> annotations{};
 
     struct FigureBaseline {
         bool valid = false;
@@ -302,6 +395,9 @@ public:
 
     AxesDocument& AddAxes(keel::StringRef title = {});
     AxesDocument& AddSubplot(keel::i32 rows, keel::i32 cols, keel::i32 index1Based, keel::StringRef title = {});
+    AxesDocument& AddSubplotSpan(keel::i32 rows, keel::i32 cols, keel::i32 firstIndex1Based, keel::i32 lastIndex1Based, keel::StringRef title = {});
+    AnnotationDocument& AddTextboxAnnotation(Rect normRect, keel::StringRef text, bool hasEdge = true, keel::u8 halign = 1u);
+    AnnotationDocument& AddAnnotation(keel::StringRef shapeType, keel::f64 x1, keel::f64 y1, keel::f64 x2, keel::f64 y2, keel::StringRef text = {});
     [[nodiscard]] AxesDocument* FindAxes(keel::i32 axesNodeId) noexcept;
     [[nodiscard]] const AxesDocument* FindAxes(keel::i32 axesNodeId) const noexcept;
     [[nodiscard]] FigureSummary BuildSummary() const;
@@ -309,6 +405,7 @@ public:
 
 private:
     keel::i32 m_nextAxesId = 1;
+    keel::i32 m_nextAnnotationId = 1;
 };
 
 } // namespace guikit::plot

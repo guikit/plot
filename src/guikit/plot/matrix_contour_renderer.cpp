@@ -20,7 +20,8 @@ namespace {
 }
 
 [[nodiscard]] keel::f64 gridCoordX(const SeriesSceneView& s, keel::usize r, keel::usize c, keel::usize cols) noexcept {
-    if (s.x.size() >= (r + 1u) * cols) {
+    const keel::usize rows = keel::as<keel::usize>(s.gridRows);
+    if (rows >= 2u && r < rows && s.x.size() >= rows * cols) {
         return s.x[r * cols + c];
     }
     if (c < s.x.size()) {
@@ -30,7 +31,8 @@ namespace {
 }
 
 [[nodiscard]] keel::f64 gridCoordY(const SeriesSceneView& s, keel::usize r, keel::usize c, keel::usize cols) noexcept {
-    if (s.y.size() >= (r + 1u) * cols) {
+    const keel::usize rows = keel::as<keel::usize>(s.gridRows);
+    if (rows >= 2u && r < rows && s.y.size() >= rows * cols) {
         return s.y[r * cols + c];
     }
     if (r < s.y.size()) {
@@ -887,21 +889,29 @@ void drawContour2D(
 
     // 1. Filled contour bands (`contourf`) via exact half-plane polygon clipping per cell
     if (s.contourFilled && fill_alpha > 0u) {
+        keel::f64 dataZMin = zmin;
+        keel::f64 dataZMax = zmax;
+        for (keel::usize idx = 0u; idx < rows * cols; ++idx) {
+            const keel::f64 zv = s.z[idx];
+            if (!keel::is_finite(zv)) continue;
+            if (zv < dataZMin) dataZMin = zv;
+            if (zv > dataZMax) dataZMax = zv;
+        }
         keel::Array<keel::f64> band_bounds;
         band_bounds.reserve(levels.size() + 2u);
-        band_bounds.push_back(keel::min(zmin, levels[0u]) - 1.0);
+        band_bounds.push_back(keel::min(dataZMin, levels[0u]) - 1.0);
         for (keel::usize i = 0u; i < levels.size(); ++i) {
             if (levels[i] > band_bounds[band_bounds.size() - 1u]) {
                 band_bounds.push_back(levels[i]);
             }
         }
-        const keel::f64 top_bound = keel::max(zmax, band_bounds[band_bounds.size() - 1u]) + 1.0;
+        const keel::f64 top_bound = keel::max(dataZMax, band_bounds[band_bounds.size() - 1u]) + 1.0;
         if (top_bound > band_bounds[band_bounds.size() - 1u]) {
             band_bounds.push_back(top_bound);
         }
 
-        VectorPath poly_path;
-        poly_path.Reserve(12u, 10u);
+        keel::Array<ColoredVertex2D> band_tris;
+        band_tris.reserve((rows - 1u) * (cols - 1u) * 6u);
         keel::StaticArray<ValVertex, 12> buf_a{};
         keel::StaticArray<ValVertex, 12> buf_b{};
 
@@ -946,23 +956,18 @@ void drawContour2D(
                     }
 
                     if (np >= 3u) {
-                        poly_path.Clear();
-                        poly_path.MoveTo({buf_b[0u].sx, buf_b[0u].sy});
-                        for (keel::usize k = 1u; k < np; ++k) {
-                            poly_path.LineTo({buf_b[k].sx, buf_b[k].sy});
+                        const Vec2 v0{buf_b[0u].sx, buf_b[0u].sy};
+                        for (keel::usize k = 1u; k + 1u < np; ++k) {
+                            band_tris.push_back(ColoredVertex2D{v0, band_col});
+                            band_tris.push_back(ColoredVertex2D{{buf_b[k].sx, buf_b[k].sy}, band_col});
+                            band_tris.push_back(ColoredVertex2D{{buf_b[k + 1u].sx, buf_b[k + 1u].sy}, band_col});
                         }
-                        poly_path.Close();
-                        // Draw a tiny matching anti-seam stroke so adjacent bands never show subpixel hairline gaps
-                        canvas.DrawPath(poly_path, PathPaint{
-                            .fillColor = band_col,
-                            .strokeColor = band_col,
-                            .strokeWidthPx = 0.6f,
-                            .renderFill = true,
-                            .renderStroke = true
-                        });
                     }
                 }
             }
+        }
+        if (!band_tris.empty()) {
+            canvas.DrawTriangles(band_tris.as_ref());
         }
     }
 

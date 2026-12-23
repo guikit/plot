@@ -163,12 +163,12 @@ HitTestResult HitTester::FindNearestPoint(
                 const keel::f64 qx = TickEngine::ScreenToDataX(cursorPx.x, state.xLo, state.xHi, ax.xLog, ax.xReverse, plotRect);
                 const keel::f64 qy = TickEngine::ScreenToDataY(cursorPx.y, yLo, yHi, yLog, yRev, plotRect);
                 auto surfX = [&](keel::usize r, keel::usize c) noexcept -> keel::f64 {
-                    if (sd.x.size() >= (r + 1u) * cols) return sd.x[r * cols + c];
+                    if (rows >= 2u && sd.x.size() >= rows * cols) return sd.x[r * cols + c];
                     if (c < sd.x.size()) return sd.x[c];
                     return keel::as<keel::f64>(c + 1u);
                 };
                 auto surfY = [&](keel::usize r, keel::usize c) noexcept -> keel::f64 {
-                    if (sd.y.size() >= (r + 1u) * cols) return sd.y[r * cols + c];
+                    if (rows >= 2u && sd.y.size() >= rows * cols) return sd.y[r * cols + c];
                     if (r < sd.y.size()) return sd.y[r];
                     return keel::as<keel::f64>(r + 1u);
                 };
