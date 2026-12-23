@@ -7697,6 +7697,7 @@ int main(int argc, char** argv) { // keel-lint: ignore
                 keel::u32 drawCachedCount = 0u;
                 keel::u32 pathCount = 0u;
                 Vec2 lastBakeSize{};
+                Rect lastDrawDest{};
                 keel::Array<Rec> layers{};
 
                 guikit::IRetainedLayerCanvas* QueryRetainedLayerCanvas() noexcept override {
@@ -7718,6 +7719,7 @@ int main(int argc, char** argv) { // keel-lint: ignore
                 }
                 bool DrawCachedLayer(keel::u64 k, keel::u64 h, Rect dest) override {
                     if (!IsCachedLayerValid(k, h, Vec2{dest.w, dest.h}, 1.0f)) return false;
+                    lastDrawDest = dest;
                     ++drawCachedCount;
                     return true;
                 }
@@ -7791,6 +7793,223 @@ int main(int argc, char** argv) { // keel-lint: ignore
             Cartesian2DRenderer::DrawSignalSeries(cpuSpy, ax, st, box, Color(255u, 255u, 255u, 255u), &cache, 3u);
             Check(cpuSpy.bakeCount == 0u && cpuSpy.drawCachedCount == 0u && cpuSpy.pathCount >= 1u,
                   "Cartesian2DRenderer falls back cleanly to direct CPU vector drawing without retained GPU layer");
+
+            // 3. Exact O(N) monotonicity on multi-segment NaN-separated >5000-pt curve
+            {
+                const keel::usize mn = 5001u;
+                keel::Array<keel::f64> mx, my;
+                mx.resize(mn, 0.0);
+                my.resize(mn, 0.0);
+                for (keel::usize i = 0u; i < 2500u; ++i) {
+                    mx[i] = keel::as<keel::f64>(i) * (10.0 / 2499.0);
+                    my[i] = 0.0;
+                }
+                mx[2500u] = keel::Limits<keel::f64>::quiet_nan();
+                my[2500u] = keel::Limits<keel::f64>::quiet_nan();
+                for (keel::usize i = 0u; i < 2500u; ++i) {
+                    mx[2501u + i] = keel::as<keel::f64>(i) * (10.0 / 2499.0);
+                    my[2501u + i] = 1.0;
+                }
+                SeriesSceneView ms{};
+                ms.nodeId = 88;
+                ms.kind = ChartKind::Line;
+                ms.visible = true;
+                ms.x = mx.as_ref();
+                ms.y = my.as_ref();
+                AxesSceneView maxAx{};
+                maxAx.nodeId = 8;
+                maxAx.series = keel::ArrayRef<SeriesSceneView>(&ms, 1u);
+                AxesInteractiveState mst{};
+                mst.axesNodeId = 8;
+                mst.xLo = 2.0; mst.xHi = 4.0;
+                mst.yLo = -1.0; mst.yHi = 2.0;
+                SignalSpyCanvas monoSpy;
+                monoSpy.allowRetained = false;
+                PlotSurfaceCache monoCache{};
+                Cartesian2DRenderer::DrawSignalSeries(monoSpy, maxAx, mst, box, Color(255u, 255u, 255u, 255u), &monoCache, 4u);
+                Check(monoSpy.pathCount == 2u,
+                      "Exact monotonicity check preserves both segments of NaN-separated >5000-pt curve");
+            }
+
+            // 4. Log-Y Area with default baseValue=0.0 fills down to st.yLo in retained GPU layer
+            {
+                const keel::usize an = 600u;
+                keel::Array<keel::f64> axd, ayd;
+                axd.resize(an, 0.0);
+                ayd.resize(an, 0.0);
+                for (keel::usize i = 0u; i < an; ++i) {
+                    axd[i] = keel::as<keel::f64>(i) * (10.0 / keel::as<keel::f64>(an - 1u));
+                    ayd[i] = 100.0 + 900.0 * (keel::as<keel::f64>(i) / keel::as<keel::f64>(an - 1u));
+                }
+                SeriesSceneView as{};
+                as.nodeId = 99;
+                as.kind = ChartKind::Area;
+                as.visible = true;
+                as.baseValue = 0.0;
+                as.faceMode = ColorMode::Flat;
+                as.faceColor = Color(30u, 120u, 220u, 255u);
+                as.faceAlpha = 0.6f;
+                as.x = axd.as_ref();
+                as.y = ayd.as_ref();
+                AxesSceneView areaAx{};
+                areaAx.nodeId = 9;
+                areaAx.yLog = true;
+                areaAx.series = keel::ArrayRef<SeriesSceneView>(&as, 1u);
+                AxesInteractiveState ast{};
+                ast.axesNodeId = 9;
+                ast.xLo = 0.0; ast.xHi = 10.0;
+                ast.yLo = 10.0; ast.yHi = 1000.0;
+                SignalSpyCanvas areaSpy;
+                PlotSurfaceCache areaCache{};
+                Cartesian2DRenderer::DrawSignalSeries(areaSpy, areaAx, ast, box, Color(255u, 255u, 255u, 255u), &areaCache, 5u);
+                const bool reachedFloor = (areaSpy.lastDrawDest.Bottom() >= box.plotRect.Bottom() - 0.5f);
+                ast.xLo = 1.0; ast.xHi = 11.0;
+                Cartesian2DRenderer::DrawSignalSeries(areaSpy, areaAx, ast, box, Color(255u, 255u, 255u, 255u), &areaCache, 5u);
+                Check(areaSpy.bakeCount == 1u && areaSpy.drawCachedCount == 2u && reachedFloor,
+                      "Log-Y Area with baseValue=0 fills to st.yLo and reuses cached GPU layer on horizontal pan");
+            }
+
+            // 5. drawContour2D 1-ULP pan-span hysteresis & offscreen early-out
+            {
+                const keel::usize cn = 40u;
+                keel::Array<keel::f64> cx, cy, cz;
+                cx.resize(cn, 0.0);
+                cy.resize(cn, 0.0);
+                cz.resize(cn * cn, 0.0);
+                for (keel::usize i = 0u; i < cn; ++i) {
+                    cx[i] = keel::as<keel::f64>(i) * (10.0 / keel::as<keel::f64>(cn - 1u));
+                    cy[i] = cx[i];
+                }
+                for (keel::usize r = 0u; r < cn; ++r) {
+                    for (keel::usize c = 0u; c < cn; ++c) {
+                        cz[r * cn + c] = keel::sin(cx[c]) * keel::cos(cy[r]);
+                    }
+                }
+                SeriesSceneView cs{};
+                cs.nodeId = 111;
+                cs.kind = ChartKind::Contour;
+                cs.visible = true;
+                cs.contourFilled = true;
+                cs.gridRows = keel::as<keel::u32>(cn);
+                cs.gridCols = keel::as<keel::u32>(cn);
+                cs.x = cx.as_ref();
+                cs.y = cy.as_ref();
+                cs.z = cz.as_ref();
+                cs.cMin = -1.0; cs.cMax = 1.0;
+                cs.lineStyle = LineStyle::Solid;
+                cs.lineWidth = 0.8f;
+                cs.faceAlpha = 1.0f;
+                AxesSceneView cAx{};
+                cAx.nodeId = 11;
+                cAx.visible = true;
+                cAx.cLo = -1.0; cAx.cHi = 1.0;
+                cAx.series = keel::ArrayRef<SeriesSceneView>(&cs, 1u);
+                ResolvedAxesBox cBox{};
+                cBox.axesNodeId = 11;
+                cBox.plotRect = Rect(40.0f, 30.0f, 400.0f, 320.0f);
+                AxesInteractiveState cst{};
+                cst.axesNodeId = 11;
+                cst.xLo = 1.0; cst.xHi = 5.0;
+                cst.yLo = 1.0; cst.yHi = 5.0;
+                SignalSpyCanvas cSpy;
+                PlotSurfaceCache cCache{};
+                MatrixContourRenderer::DrawMatrixAndContourSeries(cSpy, cAx, cst, cBox, Color(255u, 255u, 255u, 255u), &cCache, 6u);
+                cst.xLo = 1.3; cst.xHi = 5.3 + 1e-13;
+                MatrixContourRenderer::DrawMatrixAndContourSeries(cSpy, cAx, cst, cBox, Color(255u, 255u, 255u, 255u), &cCache, 6u);
+                const keel::u32 pathsBeforeOffscreen = cSpy.pathCount;
+                cst.xLo = 50.0; cst.xHi = 54.0;
+                MatrixContourRenderer::DrawMatrixAndContourSeries(cSpy, cAx, cst, cBox, Color(255u, 255u, 255u, 255u), &cCache, 6u);
+                Check(cSpy.bakeCount == 1u && cSpy.drawCachedCount == 2u && cSpy.pathCount == pathsBeforeOffscreen,
+                      "drawContour2D reuses cached GPU layer across 1-ULP pan jitter and early-outs when offscreen");
+            }
+
+            // 6. Manual-xlim / narrow-buffer pan emits host viewport LOD notification
+            {
+                struct EdgeLodSpyHost final : IFigureHost {
+                    InMemoryFigureHost inner;
+                    keel::u32 notifyCount = 0u;
+                    [[nodiscard]] keel::usize FigureCount() const noexcept override { return inner.FigureCount(); }
+                    [[nodiscard]] FigureSummary FigureSummaryAt(keel::usize index) const override { return inner.FigureSummaryAt(index); }
+                    bool TryGetFigureScene(keel::i32 figId, keel::u64 expectedGen, keel::Arena& arena, FigureSceneView& outScene) override {
+                        return inner.TryGetFigureScene(figId, expectedGen, arena, outScene);
+                    }
+                    void CommitAxesLimits(keel::i32 figId, keel::i32 axesId, const AxesLimitsCommit& commit) override {
+                        inner.CommitAxesLimits(figId, axesId, commit);
+                    }
+                    void ResetAxesView(keel::i32 figId, keel::i32 axesId) override {
+                        inner.ResetAxesView(figId, axesId);
+                    }
+                    void ApplyStylePatch(keel::i32 figId, keel::i32 targetAxesId, const FigureStylePatch& patch) override {
+                        inner.ApplyStylePatch(figId, targetAxesId, patch);
+                    }
+                    void NotifyViewportOverrides(keel::i32, keel::u32, keel::u32, keel::ArrayRef<AxesViewportOverride>) override {
+                        ++notifyCount;
+                    }
+                };
+
+                EdgeLodSpyHost host;
+                auto& f = host.inner.AddFigure("ManualXLimEdge");
+                auto& lax = f.AddAxes("A");
+                lax.hasExplicitXLim = true;
+                lax.xLo = 4.0; lax.xHi = 5.0;
+                keel::f64 lx[2] = {3.5, 5.5};
+                keel::f64 ly[2] = {0.0, 1.0};
+                lax.AddLine("sig", keel::ArrayRef<keel::f64>(lx, 2u), keel::ArrayRef<keel::f64>(ly, 2u));
+
+                keel::Arena arena(64u * 1024u);
+                FigureSceneView scene{};
+                keel::discard(host.TryGetFigureScene(f.figNodeId, f.generation, arena, scene));
+                auto* mutSeries = arena.alloc_slice<SeriesSceneView>(1u).data();
+                mutSeries[0u] = scene.axes[0u].series[0u];
+                mutSeries[0u].isPreDecimated = true;
+                auto* mutAxes = arena.alloc_slice<AxesSceneView>(1u).data();
+                mutAxes[0u] = scene.axes[0u];
+                mutAxes[0u].series = keel::ArrayRef<SeriesSceneView>(mutSeries, 1u);
+                scene.axes = keel::ArrayRef<AxesSceneView>(mutAxes, 1u);
+
+                NullCanvas canvas;
+                Context ui;
+                FigureCanvas fc;
+                FigureCanvasOptions opts;
+                opts.showToolbar = false;
+                opts.host = &host;
+                const Vec2 sz{800.0f, 600.0f};
+                ui.SetCurrentTime(0.0);
+                ui.BeginFrame(sz, 1.0f);
+                keel::discard(fc.Render(ui, scene, opts));
+                ui.EndFrame(canvas);
+
+                const Rect pr = fc.LayoutBoxes()[0u].plotRect;
+                const Vec2 p0 = pr.Center();
+                ui.SetCurrentTime(0.01);
+                ui.OnMouseMove(p0);
+                ui.OnMouseDown(MouseButton::Left);
+                ui.BeginFrame(sz, 1.0f);
+                keel::discard(fc.Render(ui, scene, opts));
+                ui.EndFrame(canvas);
+
+                host.notifyCount = 0u;
+                // Pan left by ~0.9 plot width -> viewport [4.9, 5.9] crosses loaded bufHi=5.5
+                ui.SetCurrentTime(0.10);
+                ui.OnMouseMove(Vec2{p0.x - pr.w * 0.9f, p0.y});
+                ui.BeginFrame(sz, 1.0f);
+                keel::discard(fc.Render(ui, scene, opts));
+                ui.EndFrame(canvas);
+                // Pan further left by another ~1.1 plot width -> viewport [6.0, 7.0]
+                ui.SetCurrentTime(0.20);
+                ui.OnMouseMove(Vec2{p0.x - pr.w * 2.0f, p0.y});
+                ui.BeginFrame(sz, 1.0f);
+                keel::discard(fc.Render(ui, scene, opts));
+                ui.EndFrame(canvas);
+                const keel::u32 edgeNotifies = host.notifyCount;
+                ui.SetCurrentTime(0.25);
+                ui.OnMouseUp(MouseButton::Left);
+                ui.BeginFrame(sz, 1.0f);
+                keel::discard(fc.Render(ui, scene, opts));
+                ui.EndFrame(canvas);
+                Check(edgeNotifies >= 2u,
+                      "Manual-xlim narrow-buffer pan emits host viewport LOD notifications across buffer edges");
+            }
         }
     }
 

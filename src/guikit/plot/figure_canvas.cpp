@@ -916,6 +916,7 @@ void HashQuantizedTileAxis(keel::Fnv1aHasher& h, keel::f64 limLo, keel::f64 limH
         const AxesInteractiveState* st = findState(ax.nodeId);
         if (st == nullptr || !st->hasLocalLimits) continue;
         bool has1DPreDec = false;
+        bool need1DEdgeTileHash = false;
         bool hasSurfPreDec = false;
         bool surfY2 = false;
         bool hasScatterPreDec = false;
@@ -926,6 +927,22 @@ void HashQuantizedTileAxis(keel::Fnv1aHasher& h, keel::f64 limLo, keel::f64 limH
             if (sd.kind == ChartKind::Line || sd.kind == ChartKind::Stairs ||
                 sd.kind == ChartKind::Area || sd.kind == ChartKind::Stem) {
                 has1DPreDec = true;
+                if (sd.x.size() >= 2u && keel::is_finite(sd.x.front()) && keel::is_finite(sd.x.back()) &&
+                    keel::is_finite(st->xLo) && keel::is_finite(st->xHi) && (st->xHi > st->xLo)) {
+                    const keel::f64 bufLo = keel::min(sd.x.front(), sd.x.back());
+                    const keel::f64 bufHi = keel::max(sd.x.front(), sd.x.back());
+                    const keel::f64 uLo = ax.xLog ? keel::log10(keel::max(1e-300, st->xLo)) : st->xLo;
+                    const keel::f64 uHi = ax.xLog ? keel::log10(keel::max(1e-300, st->xHi)) : st->xHi;
+                    const keel::f64 uBufLo = ax.xLog ? keel::log10(keel::max(1e-300, bufLo)) : bufLo;
+                    const keel::f64 uBufHi = ax.xLog ? keel::log10(keel::max(1e-300, bufHi)) : bufHi;
+                    const keel::f64 uSpan = uHi - uLo;
+                    if (uSpan > 0.0 && keel::is_finite(uBufLo) && keel::is_finite(uBufHi)) {
+                        const keel::f64 guard = 0.15 * uSpan;
+                        if (uLo <= uBufLo + guard || uHi >= uBufHi - guard) {
+                            need1DEdgeTileHash = true;
+                        }
+                    }
+                }
             } else if (sd.kind == ChartKind::Surface && !sd.is3D) {
                 hasSurfPreDec = true;
                 if (sd.rightYAxis && ax.yyEnabled) surfY2 = true;
@@ -937,11 +954,18 @@ void HashQuantizedTileAxis(keel::Fnv1aHasher& h, keel::f64 limLo, keel::f64 limH
         if (!has1DPreDec && !hasSurfPreDec && !hasScatterPreDec) continue;
         h.add_int(ax.nodeId);
         if (has1DPreDec) {
+            if (st->xLo < ax.autoXLo || st->xHi > ax.autoXHi) {
+                need1DEdgeTileHash = true;
+            }
             const QuantizedAxisTileKey tx = Decimator::ComputeQuantized1DTile(ax.autoXLo, ax.autoXHi, st->xLo, st->xHi, ax.xLog);
             h.add_int(tx.active ? 1 : 0);
             h.add_int(tx.scaleExp);
             h.add_int(tx.qLoIdx);
             h.add_int(tx.qHiIdx);
+            h.add_int(need1DEdgeTileHash ? 1 : 0);
+            if (!tx.active && need1DEdgeTileHash) {
+                HashQuantizedTileAxis(h, st->xLo, st->xHi, ax.xLog);
+            }
         }
         if (hasSurfPreDec) {
             const bool zx = IsAxisZoomedInForTile(st->xLo, st->xHi, ax.autoXLo, ax.autoXHi, ax.xLog);

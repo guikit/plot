@@ -945,6 +945,8 @@ struct PlotSurfaceCacheEntry {
     keel::f64 vMin = 0.0;
     keel::f64 vMax = 0.0;
     bool bboxValid = false;
+    bool xMonotonic = false;
+    bool xMonotonicKnown = false;
     keel::u64 layerDomainKey = 0u;
     keel::i64 lastSpanPxW = 0;
     keel::i64 lastSpanPxH = 0;
@@ -1005,6 +1007,8 @@ struct PlotSurfaceCache {
             entries[i].stateHash = 0u;
             entries[i].bboxHash = 0u;
             entries[i].bboxValid = false;
+            entries[i].xMonotonic = false;
+            entries[i].xMonotonicKnown = false;
             entries[i].layerDomainKey = 0u;
             entries[i].lastSpanPxW = 0;
             entries[i].lastSpanPxH = 0;

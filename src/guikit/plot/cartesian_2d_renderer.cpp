@@ -65,26 +65,14 @@ void hashArrayFast(keel::Fnv1aHasher& h, keel::ArrayRef<T> arr, keel::u64 sceneG
     }
 }
 
-[[nodiscard]] bool isMonotonicNonDecreasingFast(keel::ArrayRef<keel::f64> x, keel::usize n) noexcept {
+[[nodiscard]] bool isMonotonicNonDecreasingExact(keel::ArrayRef<keel::f64> x, keel::usize n) noexcept {
     if (n < 2u || x.size() < n) return false;
-    const keel::usize step = keel::max<keel::usize>(1u, n / 32u);
-    keel::f64 prev = -1e308;
-    bool havePrev = false;
-    for (keel::usize i = 0u; i < n; i += step) {
+    keel::f64 prev = x[0u];
+    if (!keel::is_finite(prev)) return false;
+    for (keel::usize i = 1u; i < n; ++i) {
         const keel::f64 v = x[i];
-        if (!keel::is_finite(v)) return false;
-        if (havePrev && v < prev) return false;
+        if (!keel::is_finite(v) || v < prev) return false;
         prev = v;
-        havePrev = true;
-    }
-    if (n <= 4096u) {
-        prev = x[0u];
-        if (!keel::is_finite(prev)) return false;
-        for (keel::usize i = 1u; i < n; ++i) {
-            const keel::f64 v = x[i];
-            if (!keel::is_finite(v) || v < prev) return false;
-            prev = v;
-        }
     }
     return true;
 }
@@ -94,13 +82,13 @@ void computeMonotonicXSlice(
     keel::usize n,
     keel::f64 xLo,
     keel::f64 xHi,
+    bool xIsMonotonic,
     keel::usize& outStart,
     keel::usize& outEnd
 ) noexcept {
     outStart = 0u;
     outEnd = n;
-    if (n < 64u || !keel::is_finite(xLo) || !keel::is_finite(xHi)) return;
-    if (!isMonotonicNonDecreasingFast(x, n)) return;
+    if (!xIsMonotonic || n < 64u || x.size() < n || !keel::is_finite(xLo) || !keel::is_finite(xHi)) return;
     const keel::f64 loVal = keel::min(xLo, xHi);
     const keel::f64 hiVal = keel::max(xLo, xHi);
 
@@ -128,6 +116,7 @@ void computeMonotonicXSlice(
     keel::usize n,
     bool xLog,
     bool yLog,
+    keel::f64 effBaseVal,
     keel::f64 axisUSpan,
     keel::f64 axisVSpan,
     PlotSurfaceCacheEntry* entry,
@@ -137,7 +126,8 @@ void computeMonotonicXSlice(
     keel::f64& outUMin,
     keel::f64& outUMax,
     keel::f64& outVMin,
-    keel::f64& outVMax
+    keel::f64& outVMax,
+    bool& outXMonotonic
 ) noexcept {
     keel::Fnv1aHasher bh;
     bh.add_int(0x53494742424F5831ULL);
@@ -147,16 +137,17 @@ void computeMonotonicXSlice(
     bh.add_int(keel::to_underlying(s.kind));
     bh.add_int(xLog ? 1 : 0);
     bh.add_int(yLog ? 1 : 0);
-    bh.add_int(hashDoubleBits(s.baseValue));
+    bh.add_int(hashDoubleBits(effBaseVal));
     hashArrayFast(bh, s.x, sceneGeneration);
     hashArrayFast(bh, s.y, sceneGeneration);
     const keel::u64 bboxHash = bh.state;
 
-    if (entry != nullptr && entry->bboxHash == bboxHash) {
+    if (entry != nullptr && entry->bboxHash == bboxHash && entry->xMonotonicKnown) {
         outUMin = entry->uMin;
         outUMax = entry->uMax;
         outVMin = entry->vMin;
         outVMax = entry->vMax;
+        outXMonotonic = entry->xMonotonic;
         return entry->bboxValid;
     }
 
@@ -175,9 +166,9 @@ void computeMonotonicXSlice(
         if (!vHas) { vMin = vMax = v; vHas = true; }
         else { vMin = keel::min(vMin, v); vMax = keel::max(vMax, v); }
     }
-    if ((s.kind == ChartKind::Area || s.kind == ChartKind::Stem) && keel::is_finite(s.baseValue)) {
-        if (!yLog || s.baseValue > 0.0) {
-            const keel::f64 vb = yLog ? keel::log10(s.baseValue) : s.baseValue;
+    if ((s.kind == ChartKind::Area || s.kind == ChartKind::Stem) && keel::is_finite(effBaseVal)) {
+        if (!yLog || effBaseVal > 0.0) {
+            const keel::f64 vb = yLog ? keel::log10(effBaseVal) : effBaseVal;
             if (keel::is_finite(vb)) {
                 if (!vHas) { vMin = vMax = vb; vHas = true; }
                 else { vMin = keel::min(vMin, vb); vMax = keel::max(vMax, vb); }
@@ -198,6 +189,7 @@ void computeMonotonicXSlice(
             vMax += pad;
         }
     }
+    const bool xMono = isMonotonicNonDecreasingExact(s.x, n);
     if (entry != nullptr) {
         entry->bboxHash = bboxHash;
         entry->uMin = uMin;
@@ -205,11 +197,14 @@ void computeMonotonicXSlice(
         entry->vMin = vMin;
         entry->vMax = vMax;
         entry->bboxValid = valid;
+        entry->xMonotonic = xMono;
+        entry->xMonotonicKnown = true;
     }
     outUMin = uMin;
     outUMax = uMax;
     outVMin = vMin;
     outVMax = vMax;
+    outXMonotonic = xMono;
     return valid;
 }
 
@@ -474,6 +469,9 @@ void Cartesian2DRenderer::DrawSignalSeries(
         const keel::f64 yHi = s.rightYAxis ? st.y2Hi : st.yHi;
         const bool yLog = s.rightYAxis ? ax.y2Log : ax.yLog;
         const bool y_rev = s.rightYAxis ? false : ax.yReverse;
+        const keel::f64 effBaseVal = (s.kind == ChartKind::Area || s.kind == ChartKind::Stem)
+            ? (yLog ? ((s.baseValue > 0.0) ? s.baseValue : keel::max(1e-300, yLo)) : s.baseValue)
+            : s.baseValue;
         const Color line_col = AdaptNeutralInkForSurface(WithPlotAlpha(s.color), fig_bg);
         const keel::f32 lw = keel::max(0.8f, s.lineWidth);
 
@@ -486,6 +484,8 @@ void Cartesian2DRenderer::DrawSignalSeries(
 
         auto renderSignalCachedOrDirect = [&](keel::usize n, auto&& emitFn) {
             bool drewGpu = false;
+            bool xMonoResolved = false;
+            bool xMono = false;
             if (gpuLayer != nullptr && surfaceCache != nullptr && n >= 512u &&
                 keel::is_finite(st.xLo) && keel::is_finite(st.xHi) && (st.xHi > st.xLo) &&
                 keel::is_finite(yLo) && keel::is_finite(yHi) && (yHi > yLo)) {
@@ -507,9 +507,10 @@ void Cartesian2DRenderer::DrawSignalSeries(
 
                     keel::f64 uMin = 0.0, uMax = 0.0, vMin = 0.0, vMax = 0.0;
                     const bool bboxOk = resolveSignalTransformedBBox(
-                        s, n, ax.xLog, yLog, uAxisSpan, vAxisSpan, ce, ax.nodeId, cacheSeriesId, sceneGeneration,
-                        uMin, uMax, vMin, vMax
+                        s, n, ax.xLog, yLog, effBaseVal, uAxisSpan, vAxisSpan, ce, ax.nodeId, cacheSeriesId, sceneGeneration,
+                        uMin, uMax, vMin, vMax, xMono
                     );
+                    xMonoResolved = true;
                     if (bboxOk) {
                         const keel::f32 effScale = keel::max(0.25f, canvas.GetScale());
                         const keel::f32 markerPad = s.marker.empty()
@@ -592,7 +593,7 @@ void Cartesian2DRenderer::DrawSignalSeries(
                                 lh.add_int(keel::round_i64(keel::as<keel::f64>(s.faceAlpha) * 1000.0));
                                 lh.add_int(keel::to_underlying(s.edgeMode));
                                 lh.add_int(s.edgeColor.r); lh.add_int(s.edgeColor.g); lh.add_int(s.edgeColor.b);
-                                lh.add_int(hashDoubleBits(s.baseValue));
+                                lh.add_int(hashDoubleBits(effBaseVal));
                                 lh.add_int(ax.xLog ? 1 : 0);
                                 lh.add_int(yLog ? 1 : 0);
                                 lh.add_int(ax.xReverse ? 1 : 0);
@@ -630,7 +631,7 @@ void Cartesian2DRenderer::DrawSignalSeries(
                                         localRec,
                                         Rect(padLogical, padLogical, innerW, innerH),
                                         bakeXLo, bakeXHi, bakeYLo, bakeYHi,
-                                        winX.subWindowed
+                                        winX.subWindowed && xMono
                                     );
                                     if (gpuLayer->BakeCachedLayer(layerKey, layerHash, Vec2{bakedW, bakedH}, localList)) {
                                         drewGpu = gpuLayer->DrawCachedLayer(layerKey, layerHash, destRect);
@@ -642,7 +643,10 @@ void Cartesian2DRenderer::DrawSignalSeries(
                 }
             }
             if (!drewGpu) {
-                emitFn(canvas, pr, st.xLo, st.xHi, yLo, yHi, true);
+                if (!xMonoResolved) {
+                    xMono = (n >= 64u) ? isMonotonicNonDecreasingExact(s.x, n) : false;
+                }
+                emitFn(canvas, pr, st.xLo, st.xHi, yLo, yHi, xMono);
             }
         };
 
@@ -716,8 +720,9 @@ void Cartesian2DRenderer::DrawSignalSeries(
                                 bool cullMonotonicX) {
                 keel::usize iStart = 0u;
                 keel::usize iEnd = n;
-                if (cullMonotonicX) {
-                    computeMonotonicXSlice(s.x, n, mapXLo, mapXHi, iStart, iEnd);
+                const bool hasPatternedStroke = (s.lineStyle != LineStyle::Solid && s.lineStyle != LineStyle::None);
+                if (cullMonotonicX && !hasPatternedStroke) {
+                    computeMonotonicXSlice(s.x, n, mapXLo, mapXHi, true, iStart, iEnd);
                 }
                 if (iEnd <= iStart) return;
 
@@ -777,8 +782,9 @@ void Cartesian2DRenderer::DrawSignalSeries(
                                   bool cullMonotonicX) {
                 keel::usize iStart = 0u;
                 keel::usize iEnd = n;
-                if (cullMonotonicX) {
-                    computeMonotonicXSlice(s.x, n, mapXLo, mapXHi, iStart, iEnd);
+                const bool hasPatternedStroke = (s.lineStyle != LineStyle::Solid && s.lineStyle != LineStyle::None);
+                if (cullMonotonicX && !hasPatternedStroke) {
+                    computeMonotonicXSlice(s.x, n, mapXLo, mapXHi, true, iStart, iEnd);
                 }
                 if (iEnd <= iStart) return;
 
@@ -813,7 +819,9 @@ void Cartesian2DRenderer::DrawSignalSeries(
                     bool de = false, df = false;
                     resolveMarkerColors(s, fig_bg, me, de, mf, df);
                     const keel::f32 mr = keel::clamp(s.markerSize * 0.55f, 0.8f, 64.0f);
-                    for (keel::usize i = iStart; i < iEnd; ++i) {
+                    const keel::usize stride = (s.isPreDecimated && n > 1200u) ? (n / 600u) : 1u;
+                    const keel::usize mStart = ((iStart + stride - 1u) / stride) * stride;
+                    for (keel::usize i = mStart; i < iEnd; i += stride) {
                         if (keel::is_finite(s.x[i]) && keel::is_finite(s.y[i])) {
                             MarkerPainter::DrawMarker(target, mapLocal(s.x[i], s.y[i]), s.marker, mr, me, de, mf, df, lw);
                         }
@@ -827,10 +835,7 @@ void Cartesian2DRenderer::DrawSignalSeries(
             if (s.is3D) break;
             const keel::usize n = keel::min(s.x.size(), s.y.size());
             if (n == 0u) break;
-            const keel::f32 base_y = TickEngine::DataToScreenY(
-                yLog ? keel::max(yLo, s.baseValue > 0.0 ? s.baseValue : yLo) : s.baseValue,
-                yLo, yHi, yLog, y_rev, pr
-            );
+            const keel::f32 base_y = TickEngine::DataToScreenY(effBaseVal, yLo, yHi, yLog, y_rev, pr);
             canvas.DrawLine(Vec2(pr.x, base_y), Vec2(pr.Right(), base_y), ResolveFigureInk(fig_bg).WithAlpha(165u), 1.0f);
 
             auto emitStem = [&](ICanvas& target, Rect mapRect,
@@ -840,14 +845,11 @@ void Cartesian2DRenderer::DrawSignalSeries(
                 keel::usize iStart = 0u;
                 keel::usize iEnd = n;
                 if (cullMonotonicX) {
-                    computeMonotonicXSlice(s.x, n, mapXLo, mapXHi, iStart, iEnd);
+                    computeMonotonicXSlice(s.x, n, mapXLo, mapXHi, true, iStart, iEnd);
                 }
                 if (iEnd <= iStart) return;
 
-                const keel::f32 localBaseY = TickEngine::DataToScreenY(
-                    yLog ? keel::max(mapYLo, s.baseValue > 0.0 ? s.baseValue : mapYLo) : s.baseValue,
-                    mapYLo, mapYHi, yLog, y_rev, mapRect
-                );
+                const keel::f32 localBaseY = TickEngine::DataToScreenY(effBaseVal, mapYLo, mapYHi, yLog, y_rev, mapRect);
                 Color me{}, mf{};
                 bool de = false, df = false;
                 resolveMarkerColors(s, fig_bg, me, de, mf, df);
@@ -880,15 +882,15 @@ void Cartesian2DRenderer::DrawSignalSeries(
                                 bool cullMonotonicX) {
                 keel::usize iStart = 0u;
                 keel::usize iEnd = n;
-                if (cullMonotonicX) {
-                    computeMonotonicXSlice(s.x, n, mapXLo, mapXHi, iStart, iEnd);
+                const bool hasPatternedEdge = (s.edgeMode != ColorMode::None &&
+                                               s.lineStyle != LineStyle::Solid &&
+                                               s.lineStyle != LineStyle::None);
+                if (cullMonotonicX && !hasPatternedEdge) {
+                    computeMonotonicXSlice(s.x, n, mapXLo, mapXHi, true, iStart, iEnd);
                 }
                 if (iEnd <= iStart + 1u) return;
 
-                const keel::f32 localBaseY = TickEngine::DataToScreenY(
-                    yLog ? keel::max(mapYLo, s.baseValue > 0.0 ? s.baseValue : mapYLo) : s.baseValue,
-                    mapYLo, mapYHi, yLog, y_rev, mapRect
-                );
+                const keel::f32 localBaseY = TickEngine::DataToScreenY(effBaseVal, mapYLo, mapYHi, yLog, y_rev, mapRect);
 
                 VectorPath poly;
                 seg_pts.clear();

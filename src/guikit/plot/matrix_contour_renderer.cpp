@@ -332,6 +332,11 @@ void drawImageOrHeatmap(
         keel::max(1.0f, keel::abs(sy1 - sy0))
     );
 
+    if (dest_rect.Right() < pr.x - 1.0f || dest_rect.x > pr.Right() + 1.0f ||
+        dest_rect.Bottom() < pr.y - 1.0f || dest_rect.y > pr.Bottom() + 1.0f) {
+        return;
+    }
+
     const keel::u8 opacity = keel::as<keel::u8>(
         keel::clamp(keel::round_i64(keel::as<keel::f64>(s.faceAlpha) * 255.0), keel::i64(0), keel::i64(255))
     );
@@ -431,8 +436,31 @@ void drawImageOrHeatmap(
             const keel::f64 vSpan = keel::abs(vHi - vLo);
             if (uSpan > 0.0 && vSpan > 0.0 && keel::is_finite(u0) && keel::is_finite(u1) &&
                 keel::is_finite(v0) && keel::is_finite(v1)) {
-                const keel::i64 spanPxW = keel::round_i64((keel::abs(u1 - u0) / uSpan) * keel::as<keel::f64>(pr.w * effScale));
-                const keel::i64 spanPxH = keel::round_i64((keel::abs(v1 - v0) / vSpan) * keel::as<keel::f64>(pr.h * effScale));
+                keel::i64 spanPxW = keel::round_i64((keel::abs(u1 - u0) / uSpan) * keel::as<keel::f64>(pr.w * effScale));
+                keel::i64 spanPxH = keel::round_i64((keel::abs(v1 - v0) / vSpan) * keel::as<keel::f64>(pr.h * effScale));
+                if (cacheEntry != nullptr && spanPxW >= 2 && spanPxH >= 2) {
+                    const keel::u64 domainKey = keel::hash_args(
+                        0x494D4732445F444BULL,
+                        hashDoubleBits(u0),
+                        hashDoubleBits(u1),
+                        hashDoubleBits(v0),
+                        hashDoubleBits(v1),
+                        ax.xLog ? 1 : 0,
+                        yLog ? 1 : 0,
+                        keel::round_i64(keel::as<keel::f64>(effScale) * 100.0)
+                    );
+                    if (cacheEntry->layerDomainKey == domainKey) {
+                        if (cacheEntry->lastSpanPxW >= 2 && keel::abs(spanPxW - cacheEntry->lastSpanPxW) <= 1) {
+                            spanPxW = cacheEntry->lastSpanPxW;
+                        }
+                        if (cacheEntry->lastSpanPxH >= 2 && keel::abs(spanPxH - cacheEntry->lastSpanPxH) <= 1) {
+                            spanPxH = cacheEntry->lastSpanPxH;
+                        }
+                    }
+                    cacheEntry->layerDomainKey = domainKey;
+                    cacheEntry->lastSpanPxW = spanPxW;
+                    cacheEntry->lastSpanPxH = spanPxH;
+                }
                 if (spanPxW >= 2 && spanPxH >= 2 && spanPxW <= 4096 && spanPxH <= 4096) {
                     const keel::f32 bakedW = keel::as<keel::f32>(spanPxW) / effScale;
                     const keel::f32 bakedH = keel::as<keel::f32>(spanPxH) / effScale;
@@ -1731,18 +1759,54 @@ void drawContour2D(
         return;
     }
 
+    const keel::f32 effScale = keel::clamp(canvas.GetScale(), 0.5f, 4.0f);
+    const keel::i64 padPx = drawLines ? keel::as<keel::i64>(keel::ceil(keel::as<keel::f64>((lw + 2.0f) * effScale))) : 0;
+    keel::f64 uMin = 0.0, uMax = 0.0, vMin = 0.0, vMax = 0.0;
+    const bool bboxOk = (surfaceCache != nullptr) &&
+        resolveGridTransformedBBox(s, rows, cols, ax.xLog, yLog, surfaceCache, ax.nodeId, cacheSeriesId, seriesSlot, sceneGeneration,
+                                   uMin, uMax, vMin, vMax);
+    if (bboxOk) {
+        const keel::f64 padU = uAxisSpan * (keel::as<keel::f64>(padPx + 2) / keel::max(1.0, keel::as<keel::f64>(pr.w * effScale)));
+        const keel::f64 padV = vAxisSpan * (keel::as<keel::f64>(padPx + 2) / keel::max(1.0, keel::as<keel::f64>(pr.h * effScale)));
+        if (uMax < uLo - padU || uMin > uHi + padU || vMax < vLo - padV || vMin > vHi + padV) {
+            return;
+        }
+    }
+
     if (!canvas.UsesCpuFramebuffer()) {
         if (auto* gpuLayer = canvas.QueryRetainedLayerCanvas()) {
-            const keel::f32 effScale = keel::clamp(canvas.GetScale(), 0.5f, 4.0f);
-            keel::f64 uMin = 0.0, uMax = 0.0, vMin = 0.0, vMax = 0.0;
-            if (surfaceCache != nullptr &&
-                resolveGridTransformedBBox(s, rows, cols, ax.xLog, yLog, surfaceCache, ax.nodeId, cacheSeriesId, seriesSlot, sceneGeneration,
-                                           uMin, uMax, vMin, vMax)) {
+            if (bboxOk) {
                 const keel::f64 uDataSpan = uMax - uMin;
                 const keel::f64 vDataSpan = vMax - vMin;
-                const keel::i64 spanPxW = keel::round_i64((uDataSpan / uAxisSpan) * keel::as<keel::f64>(pr.w * effScale));
-                const keel::i64 spanPxH = keel::round_i64((vDataSpan / vAxisSpan) * keel::as<keel::f64>(pr.h * effScale));
-                const keel::i64 padPx = drawLines ? keel::as<keel::i64>(keel::ceil(keel::as<keel::f64>((lw + 2.0f) * effScale))) : 0;
+                keel::i64 spanPxW = keel::round_i64((uDataSpan / uAxisSpan) * keel::as<keel::f64>(pr.w * effScale));
+                keel::i64 spanPxH = keel::round_i64((vDataSpan / vAxisSpan) * keel::as<keel::f64>(pr.h * effScale));
+                if (spanPxW >= 2 && spanPxH >= 2) {
+                    const keel::u64 domainKey = keel::hash_args(
+                        0x434E5432445F444BULL,
+                        hashDoubleBits(uMin),
+                        hashDoubleBits(uMax),
+                        hashDoubleBits(vMin),
+                        hashDoubleBits(vMax),
+                        ax.xLog ? 1 : 0,
+                        yLog ? 1 : 0,
+                        keel::round_i64(keel::as<keel::f64>(effScale) * 100.0)
+                    );
+                    PlotSurfaceCacheEntry* ce = surfaceCache->FindOrAllocEntry(ax.nodeId, cacheSeriesId, seriesSlot);
+                    if (ce != nullptr) {
+                        if (ce->layerDomainKey == domainKey) {
+                            if (ce->lastSpanPxW >= 2 && keel::abs(spanPxW - ce->lastSpanPxW) <= 1) {
+                                spanPxW = ce->lastSpanPxW;
+                            }
+                            if (ce->lastSpanPxH >= 2 && keel::abs(spanPxH - ce->lastSpanPxH) <= 1) {
+                                spanPxH = ce->lastSpanPxH;
+                            }
+                        }
+                        ce->layerDomainKey = domainKey;
+                        ce->lastSpanPxW = spanPxW;
+                        ce->lastSpanPxH = spanPxH;
+                        ce->lastUsedTick = ++surfaceCache->tick;
+                    }
+                }
                 const keel::i64 totalPxW = spanPxW + 2 * padPx;
                 const keel::i64 totalPxH = spanPxH + 2 * padPx;
                 if (spanPxW >= 2 && spanPxH >= 2 && totalPxW <= 4096 && totalPxH <= 4096) {
