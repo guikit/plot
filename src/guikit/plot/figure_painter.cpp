@@ -328,21 +328,14 @@ void DrawAnnotations(
 
 } // namespace
 
-void FigurePainter::PaintBaseScene(
+void FigurePainter::PaintFigureBackdropAndSuperTitle(
     ICanvas& canvas,
     Rect bounds,
     const FigureSceneView& figData,
-    keel::ArrayRef<AxesInteractiveState> states,
-    keel::ArrayRef<ResolvedAxesBox> boxes,
-    Rect superTitleRect,
-    keel::i32 activeAxesId,
-    Color activeAccent,
-    PlotSurfaceCache* surfaceCache
+    Rect superTitleRect
 ) {
     const Color figBg = figData.bgColor;
     const Color figInk = ResolveFigureInk(figBg);
-
-    canvas.PushClip(bounds);
     canvas.DrawRect(bounds, figBg);
 
     if (figData.superTitleVisible && !figData.superTitle.empty() && superTitleRect.h > 4.0f) {
@@ -360,6 +353,62 @@ void FigurePainter::PaintBaseScene(
             );
         }
     }
+}
+
+void FigurePainter::PaintSingleAxes(
+    ICanvas& canvas,
+    const FigureSceneView& figData,
+    const AxesSceneView& ax,
+    const AxesInteractiveState& st,
+    const ResolvedAxesBox& box,
+    Color figBg,
+    bool isActive,
+    Color activeAccent,
+    PlotSurfaceCache* surfaceCache
+) {
+    if (box.plotRect.w < 4.0f || box.plotRect.h < 4.0f) return;
+
+    if (ax.polar) {
+        PolarRenderer::DrawPolarAxes(canvas, ax, st, box, isActive, figBg, activeAccent);
+    } else if (ax.is3D) {
+        Surface3DRenderer::DrawAxes3D(canvas, ax, st, box, isActive, figBg, activeAccent);
+    } else {
+        Cartesian2DRenderer::DrawBackdropAndGrids(canvas, ax, st, box, figBg);
+        MatrixContourRenderer::DrawMatrixAndContourSeries(canvas, ax, st, box, figBg, surfaceCache, figData.sceneGeneration);
+        StatisticalRenderer::DrawStatisticalSeries(canvas, ax, st, box, figBg);
+        Cartesian2DRenderer::DrawSignalSeries(canvas, ax, st, box, figBg);
+        MatrixContourRenderer::DrawScatterAndQuiverSeries(canvas, ax, st, box);
+        Cartesian2DRenderer::DrawTextSeries(canvas, ax, st, box, figBg);
+        Cartesian2DRenderer::DrawAxesBorderAndTitles(canvas, ax, st, box, isActive, figBg, activeAccent);
+    }
+
+    DrawBasicColorbar(canvas, ax, box, figBg);
+    DrawBasicLegend(canvas, ax, box, figBg);
+}
+
+void FigurePainter::PaintFigureAnnotations(
+    ICanvas& canvas,
+    Rect bounds,
+    const FigureSceneView& figData
+) {
+    DrawAnnotations(canvas, bounds, figData);
+}
+
+void FigurePainter::PaintBaseScene(
+    ICanvas& canvas,
+    Rect bounds,
+    const FigureSceneView& figData,
+    keel::ArrayRef<AxesInteractiveState> states,
+    keel::ArrayRef<ResolvedAxesBox> boxes,
+    Rect superTitleRect,
+    keel::i32 activeAxesId,
+    Color activeAccent,
+    PlotSurfaceCache* surfaceCache
+) {
+    const Color figBg = figData.bgColor;
+
+    canvas.PushClip(bounds);
+    PaintFigureBackdropAndSuperTitle(canvas, bounds, figData, superTitleRect);
 
     for (keel::usize i = 0u; i < figData.axes.size() && i < boxes.size(); ++i) {
         const AxesSceneView& ax = figData.axes[i];
@@ -377,27 +426,10 @@ void FigurePainter::PaintBaseScene(
             }
         }
         keel::discard(activeAxesId);
-        const bool isActive = false;
-
-        if (ax.polar) {
-            PolarRenderer::DrawPolarAxes(canvas, ax, *stPtr, box, isActive, figBg, activeAccent);
-        } else if (ax.is3D) {
-            Surface3DRenderer::DrawAxes3D(canvas, ax, *stPtr, box, isActive, figBg, activeAccent);
-        } else {
-            Cartesian2DRenderer::DrawBackdropAndGrids(canvas, ax, *stPtr, box, figBg);
-            MatrixContourRenderer::DrawMatrixAndContourSeries(canvas, ax, *stPtr, box, figBg, surfaceCache, figData.sceneGeneration);
-            StatisticalRenderer::DrawStatisticalSeries(canvas, ax, *stPtr, box, figBg);
-            Cartesian2DRenderer::DrawSignalSeries(canvas, ax, *stPtr, box, figBg);
-            MatrixContourRenderer::DrawScatterAndQuiverSeries(canvas, ax, *stPtr, box);
-            Cartesian2DRenderer::DrawTextSeries(canvas, ax, *stPtr, box, figBg);
-            Cartesian2DRenderer::DrawAxesBorderAndTitles(canvas, ax, *stPtr, box, isActive, figBg, activeAccent);
-        }
-
-        DrawBasicColorbar(canvas, ax, box, figBg);
-        DrawBasicLegend(canvas, ax, box, figBg);
+        PaintSingleAxes(canvas, figData, ax, *stPtr, box, figBg, false, activeAccent, surfaceCache);
     }
 
-    DrawAnnotations(canvas, bounds, figData);
+    PaintFigureAnnotations(canvas, bounds, figData);
     canvas.PopClip();
 }
 

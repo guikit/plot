@@ -1,5 +1,6 @@
 #include "guikit/plot/cartesian_2d_renderer.hpp"
 
+#include "keel/arena.h"
 #include "keel/format.h"
 #include "keel/math.h"
 #include "keel/small_array.h"
@@ -281,7 +282,8 @@ void Cartesian2DRenderer::DrawSignalSeries(
     if (pr.w <= 1.0f || pr.h <= 1.0f) return;
     canvas.PushClip(pr);
 
-    keel::Array<Vec2> seg_pts;
+    keel::ArenaTemp scratch = keel::get_scratch();
+    keel::Array<Vec2> seg_pts(scratch.allocator());
     seg_pts.reserve(4096u);
 
     for (keel::usize si = 0u; si < ax.series.size(); ++si) {

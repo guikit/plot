@@ -503,6 +503,333 @@ void DrawAutoBadge(
     canvas.DrawTextBoxStyled("A", r, 9.5f, ink, FontStyle::Bold, 0.5f, 0.5f);
 }
 
+[[nodiscard]] Rect OffsetRectIfNonEmpty(Rect r, keel::f32 dx, keel::f32 dy) noexcept {
+    if (r.w <= 0.0f || r.h <= 0.0f) return r;
+    return Rect(r.x + dx, r.y + dy, r.w, r.h);
+}
+
+[[nodiscard]] Rect UnionRectIfNonEmpty(Rect a, Rect b) noexcept {
+    const bool aValid = (a.w > 0.0f && a.h > 0.0f);
+    const bool bValid = (b.w > 0.0f && b.h > 0.0f);
+    if (!aValid) return bValid ? b : Rect{};
+    if (!bValid) return a;
+    const keel::f32 x0 = keel::min(a.x, b.x);
+    const keel::f32 y0 = keel::min(a.y, b.y);
+    const keel::f32 x1 = keel::max(a.Right(), b.Right());
+    const keel::f32 y1 = keel::max(a.Bottom(), b.Bottom());
+    return Rect(x0, y0, x1 - x0, y1 - y0);
+}
+
+[[nodiscard]] ResolvedAxesBox OffsetResolvedAxesBox(const ResolvedAxesBox& src, keel::f32 dx, keel::f32 dy) noexcept {
+    ResolvedAxesBox out = src;
+    out.cellBoundRect = OffsetRectIfNonEmpty(src.cellBoundRect, dx, dy);
+    out.outerRect = OffsetRectIfNonEmpty(src.outerRect, dx, dy);
+    out.cardRect = OffsetRectIfNonEmpty(src.cardRect, dx, dy);
+    out.plotRect = OffsetRectIfNonEmpty(src.plotRect, dx, dy);
+    out.colorbarRect = OffsetRectIfNonEmpty(src.colorbarRect, dx, dy);
+    out.legendRect = OffsetRectIfNonEmpty(src.legendRect, dx, dy);
+    out.xRulerRect = OffsetRectIfNonEmpty(src.xRulerRect, dx, dy);
+    out.yLeftRulerRect = OffsetRectIfNonEmpty(src.yLeftRulerRect, dx, dy);
+    out.yRightRulerRect = OffsetRectIfNonEmpty(src.yRightRulerRect, dx, dy);
+    out.yLeftAutoBadgeRect = OffsetRectIfNonEmpty(src.yLeftAutoBadgeRect, dx, dy);
+    out.yRightAutoBadgeRect = OffsetRectIfNonEmpty(src.yRightAutoBadgeRect, dx, dy);
+    return out;
+}
+
+[[nodiscard]] Rect ComputeAxesCacheTile(
+    Rect canvasBounds,
+    Rect superTitleRect,
+    bool hasSuperTitle,
+    const AxesSceneView& ax,
+    const ResolvedAxesBox& box
+) noexcept {
+    const bool hasCell = (box.cellBoundRect.w > 8.0f && box.cellBoundRect.h > 8.0f);
+    Rect u{};
+    if (hasCell) {
+        u = box.cellBoundRect;
+    } else if (ax.is3D) {
+        const Rect pr = box.plotRect;
+        const keel::f32 titlePad = box.titleFontSize * 1.5f + 6.0f;
+        u = Rect(pr.x - 28.0f, pr.y - titlePad, pr.w + 52.0f, pr.h + 24.0f + titlePad);
+    } else {
+        u = box.plotRect;
+    }
+    u = UnionRectIfNonEmpty(u, box.cardRect);
+    u = UnionRectIfNonEmpty(u, box.plotRect);
+    if (box.hasColorbar && box.colorbarRect.w > 0.0f && box.colorbarRect.h > 0.0f) {
+        Rect cb = box.colorbarRect;
+        if (!hasCell) {
+            if (box.colorbarHorizontal) {
+                if (ax.colorbarLocation == "northoutside") {
+                    cb.y -= 36.0f;
+                    cb.h += 36.0f;
+                } else {
+                    cb.h += 36.0f;
+                }
+            } else {
+                if (ax.colorbarLocation == "westoutside") {
+                    cb.x -= 68.0f;
+                    cb.w += 68.0f;
+                } else {
+                    cb.w += 68.0f;
+                }
+            }
+        }
+        u = UnionRectIfNonEmpty(u, cb);
+    }
+    if (box.hasLegend) {
+        u = UnionRectIfNonEmpty(u, box.legendRect);
+    }
+    if (u.w <= 0.0f || u.h <= 0.0f) return {};
+
+    keel::f32 x0 = keel::max(canvasBounds.x, keel::floor(u.x));
+    keel::f32 y0 = keel::max(canvasBounds.y, keel::floor(u.y));
+    const keel::f32 x1 = keel::min(canvasBounds.Right(), keel::ceil(u.Right()));
+    const keel::f32 y1 = keel::min(canvasBounds.Bottom(), keel::ceil(u.Bottom()));
+    if (hasSuperTitle && box.cellBoundRect.y >= superTitleRect.Bottom() - 0.5f) {
+        y0 = keel::max(y0, keel::ceil(superTitleRect.Bottom()));
+    }
+    if (x1 <= x0 || y1 <= y0) return {};
+    return Rect(x0, y0, x1 - x0, y1 - y0);
+}
+
+void HashSingleAxesForCache(keel::Fnv1aHasher& h, const AxesSceneView& ax) noexcept {
+    h.add_int(ax.nodeId);
+    h.add_int(ax.visible ? 1 : 0);
+    h.add_int(ax.boxOn ? 1 : 0);
+    h.add_int(ax.xGrid ? 1 : 0);
+    h.add_int(ax.yGrid ? 1 : 0);
+    h.add_int(ax.zGrid ? 1 : 0);
+    h.add_int(ax.gridMinor ? 1 : 0);
+    h.add_int(ax.xMinorGrid ? 1 : 0);
+    h.add_int(ax.yMinorGrid ? 1 : 0);
+    h.add_int(ax.zMinorGrid ? 1 : 0);
+    h.add_int(keel::to_underlying(ax.gridLineStyle));
+    h.add_int(keel::round_i64(keel::as<keel::f64>(ax.gridAlpha) * 1000.0));
+    h.add_int(keel::to_underlying(ax.aspectPreset));
+    h.add_int(ax.tightLimits ? 1 : 0);
+    h.add_int(ax.titleVisible ? 1 : 0);
+    h.add_int(ax.xLabelVisible ? 1 : 0);
+    h.add_int(ax.yLabelVisible ? 1 : 0);
+    h.add_int(ax.y2LabelVisible ? 1 : 0);
+    h.add_int(ax.zLabelVisible ? 1 : 0);
+    h.add_int(ax.cellLabelVisible ? 1 : 0);
+    h.add_int(ax.colormapReversed ? 1 : 0);
+    h.add_int(ax.legendVisible ? 1 : 0);
+    h.add_int(ax.legendBoxOn ? 1 : 0);
+    h.add_bytes(ax.legendLocation.data(), ax.legendLocation.size());
+    h.add_int(ax.colorbarVisible ? 1 : 0);
+    h.add_bytes(ax.colorbarLocation.data(), ax.colorbarLocation.size());
+    h.add_int(ax.thetaClockwise ? 1 : 0);
+    h.add_bytes(ax.thetaZeroLoc.data(), ax.thetaZeroLoc.size());
+    h.add_int(ax.xReverse ? 1 : 0);
+    h.add_int(ax.yReverse ? 1 : 0);
+    h.add_int(ax.zReverse ? 1 : 0);
+    h.add_int(ax.xLog ? 1 : 0);
+    h.add_int(ax.yLog ? 1 : 0);
+    h.add_int(ax.y2Log ? 1 : 0);
+    h.add_int(ax.zLog ? 1 : 0);
+    h.add_int(ax.hasDataAspect ? 1 : 0);
+    if (ax.hasDataAspect) {
+        h.add_bytes(&ax.darX, sizeof(keel::f64));
+        h.add_bytes(&ax.darY, sizeof(keel::f64));
+    }
+    h.add_int(ax.hasPba ? 1 : 0);
+    if (ax.hasPba) {
+        h.add_bytes(&ax.pbaX, sizeof(keel::f64));
+        h.add_bytes(&ax.pbaY, sizeof(keel::f64));
+    }
+    h.add_bytes(&ax.posLeft, sizeof(keel::f64));
+    h.add_bytes(&ax.posBottom, sizeof(keel::f64));
+    h.add_bytes(&ax.posWidth, sizeof(keel::f64));
+    h.add_bytes(&ax.posHeight, sizeof(keel::f64));
+    h.add_int(ax.posIsOuterSlot ? 1 : 0);
+    h.add_int(keel::round_i64(keel::as<keel::f64>(ax.fontSize) * 100.0));
+    h.add_int(ax.fontBold ? 1 : 0);
+    h.add_int(ax.fontItalic ? 1 : 0);
+    h.add_int(keel::round_i64(keel::as<keel::f64>(ax.xTickRot) * 10.0));
+    h.add_int(keel::round_i64(keel::as<keel::f64>(ax.yTickRot) * 10.0));
+    h.add_int(ax.yyEnabled ? 1 : 0);
+    h.add_bytes(&ax.cLo, sizeof(keel::f64));
+    h.add_bytes(&ax.cHi, sizeof(keel::f64));
+    h.add_bytes(ax.title.data(), ax.title.size());
+    h.add_bytes(ax.subtitle.data(), ax.subtitle.size());
+    h.add_bytes(ax.xLabel.data(), ax.xLabel.size());
+    h.add_bytes(ax.yLabel.data(), ax.yLabel.size());
+    h.add_bytes(ax.yLabel2.data(), ax.yLabel2.size());
+    h.add_bytes(ax.zLabel.data(), ax.zLabel.size());
+    h.add_bytes(ax.colorbarLabel.data(), ax.colorbarLabel.size());
+    h.add_int(ax.legendEntries.size());
+    h.add_bytes(ax.colormapName.data(), ax.colormapName.size());
+    h.add_int(ax.colormapLut.size());
+    if (!ax.colormapLut.empty()) {
+        const Color c0 = ax.colormapLut[0u];
+        const Color c1 = ax.colormapLut[ax.colormapLut.size() - 1u];
+        h.add_int(c0.r); h.add_int(c0.g); h.add_int(c0.b);
+        h.add_int(c1.r); h.add_int(c1.g); h.add_int(c1.b);
+    }
+    h.add_int(ax.series.size());
+    for (keel::usize s = 0u; s < ax.series.size(); ++s) {
+        const SeriesSceneView& sd = ax.series[s];
+        h.add_int(sd.nodeId);
+        h.add_int(keel::to_underlying(sd.kind));
+        h.add_int(sd.visible ? 1 : 0);
+        h.add_int(sd.is3D ? 1 : 0);
+        h.add_int(sd.gridRows);
+        h.add_int(sd.gridCols);
+        h.add_int(sd.imageRows);
+        h.add_int(sd.imageCols);
+        h.add_int(sd.color.r); h.add_int(sd.color.g); h.add_int(sd.color.b);
+        h.add_int(keel::to_underlying(sd.lineStyle));
+        h.add_int(keel::round_i64(keel::as<keel::f64>(sd.lineWidth) * 100.0));
+        h.add_bytes(sd.marker.data(), sd.marker.size());
+        h.add_int(keel::round_i64(keel::as<keel::f64>(sd.markerSize) * 100.0));
+        h.add_int(keel::to_underlying(sd.faceMode));
+        h.add_int(sd.faceColor.r); h.add_int(sd.faceColor.g); h.add_int(sd.faceColor.b);
+        h.add_int(keel::round_i64(keel::as<keel::f64>(sd.faceAlpha) * 1000.0));
+        h.add_int(keel::to_underlying(sd.edgeMode));
+        h.add_int(sd.edgeColor.r); h.add_int(sd.edgeColor.g); h.add_int(sd.edgeColor.b);
+        h.add_int(keel::to_underlying(sd.markerFaceMode));
+        h.add_int(sd.markerFaceColor.r); h.add_int(sd.markerFaceColor.g); h.add_int(sd.markerFaceColor.b);
+        h.add_int(keel::to_underlying(sd.markerEdgeMode));
+        h.add_int(sd.markerEdgeColor.r); h.add_int(sd.markerEdgeColor.g); h.add_int(sd.markerEdgeColor.b);
+        h.add_int(sd.x.size());
+        h.add_int(sd.y.size());
+        h.add_int(sd.z.size());
+        h.add_int(sd.imagePixels.size());
+        if (!sd.x.empty()) {
+            h.add_bytes(&sd.x.front(), sizeof(keel::f64));
+            h.add_bytes(&sd.x.back(), sizeof(keel::f64));
+        }
+        if (!sd.y.empty()) {
+            h.add_bytes(&sd.y.front(), sizeof(keel::f64));
+            h.add_bytes(&sd.y.back(), sizeof(keel::f64));
+        }
+        h.add_int(sd.cdata.size());
+        if (sd.kind == ChartKind::Text) {
+            h.add_bytes(sd.label.data(), sd.label.size());
+            h.add_int(sd.halign);
+            h.add_int(sd.valign);
+            h.add_int(sd.textClip ? 1 : 0);
+            h.add_int(sd.textBox ? 1 : 0);
+            h.add_int(keel::round_i64(keel::as<keel::f64>(sd.textMargin) * 100.0));
+            h.add_int(keel::round_i64(keel::as<keel::f64>(sd.textRotation) * 10.0));
+            h.add_int(keel::round_i64(keel::as<keel::f64>(sd.fontSize) * 100.0));
+            h.add_int(sd.fontBold ? 1 : 0);
+            h.add_int(sd.fontItalic ? 1 : 0);
+        }
+    }
+}
+
+void HashAxesStateForCache(keel::Fnv1aHasher& h, const AxesInteractiveState& s) noexcept {
+    h.add_int(s.axesNodeId);
+    h.add_int(s.hiddenSeriesIds.size());
+    h.add_bytes(&s.xLo, sizeof(keel::f64));
+    h.add_bytes(&s.xHi, sizeof(keel::f64));
+    h.add_bytes(&s.yLo, sizeof(keel::f64));
+    h.add_bytes(&s.yHi, sizeof(keel::f64));
+    h.add_bytes(&s.y2Lo, sizeof(keel::f64));
+    h.add_bytes(&s.y2Hi, sizeof(keel::f64));
+    h.add_bytes(&s.zLo, sizeof(keel::f64));
+    h.add_bytes(&s.zHi, sizeof(keel::f64));
+    h.add_bytes(&s.rLo, sizeof(keel::f64));
+    h.add_bytes(&s.rHi, sizeof(keel::f64));
+    h.add_bytes(&s.viewAz, sizeof(keel::f64));
+    h.add_bytes(&s.viewEl, sizeof(keel::f64));
+    h.add_bytes(&s.zoom3D, sizeof(keel::f64));
+    h.add_bytes(&s.pan3DX, sizeof(keel::f64));
+    h.add_bytes(&s.pan3DY, sizeof(keel::f64));
+    h.add_int(s.hasGridOverride ? 1 : 0);
+    h.add_int(s.overrideMajorGrid ? 1 : 0);
+    h.add_int(s.overrideMinorGrid ? 1 : 0);
+    h.add_int(s.hasLegendOverride ? 1 : 0);
+    h.add_int(s.overrideLegendVisible ? 1 : 0);
+    h.add_int(s.hasColorbarOverride ? 1 : 0);
+    h.add_int(s.overrideColorbarVisible ? 1 : 0);
+    h.add_int(s.autoFitMask);
+    h.add_bytes(s.colormapOverride.data(), s.colormapOverride.size());
+}
+
+[[nodiscard]] keel::u64 ComputeSingleAxesCacheHash(
+    const FigureSceneView& fig,
+    const AxesSceneView& ax,
+    const AxesInteractiveState& st,
+    const ResolvedAxesBox& localBox,
+    Rect tileRect,
+    keel::f32 scale
+) noexcept {
+    keel::Fnv1aHasher h;
+    h.add_int(fig.figNodeId);
+    h.add_int(fig.sceneGeneration);
+    h.add_int(keel::to_underlying(fig.canvasTheme));
+    h.add_int(keel::to_underlying(fig.seriesPalette));
+    h.add_int(fig.hasCustomSeriesPalette ? 1 : 0);
+    h.add_int(fig.bgColor.r); h.add_int(fig.bgColor.g); h.add_int(fig.bgColor.b);
+    h.add_int(keel::round_i64(tileRect.w));
+    h.add_int(keel::round_i64(tileRect.h));
+    h.add_int(keel::round_i64(keel::as<keel::f64>(scale) * 100.0));
+    auto hashRect = [&](Rect r) noexcept {
+        h.add_int(keel::round_i64(keel::as<keel::f64>(r.x) * 4.0));
+        h.add_int(keel::round_i64(keel::as<keel::f64>(r.y) * 4.0));
+        h.add_int(keel::round_i64(keel::as<keel::f64>(r.w) * 4.0));
+        h.add_int(keel::round_i64(keel::as<keel::f64>(r.h) * 4.0));
+    };
+    hashRect(localBox.cellBoundRect);
+    hashRect(localBox.cardRect);
+    hashRect(localBox.plotRect);
+    hashRect(localBox.colorbarRect);
+    hashRect(localBox.legendRect);
+    h.add_int(keel::round_i64(keel::as<keel::f64>(localBox.tickFontSize) * 100.0));
+    h.add_int(keel::round_i64(keel::as<keel::f64>(localBox.labelFontSize) * 100.0));
+    h.add_int(keel::round_i64(keel::as<keel::f64>(localBox.titleFontSize) * 100.0));
+    h.add_int(keel::round_i64(keel::as<keel::f64>(localBox.subtitleFontSize) * 100.0));
+    h.add_int(keel::round_i64(keel::as<keel::f64>(localBox.colorbarFontSize) * 100.0));
+    h.add_int(keel::round_i64(keel::as<keel::f64>(localBox.legendFontSize) * 100.0));
+    h.add_int(localBox.hasColorbar ? 1 : 0);
+    h.add_int(localBox.colorbarHorizontal ? 1 : 0);
+    h.add_int(localBox.hasLegend ? 1 : 0);
+    h.add_int(localBox.showTitle ? 1 : 0);
+    h.add_int(localBox.showSubtitle ? 1 : 0);
+    h.add_int(localBox.showAxisLabels ? 1 : 0);
+    h.add_int(localBox.showTickLabels ? 1 : 0);
+    h.add_int(localBox.showColorbarTicks ? 1 : 0);
+    h.add_int(localBox.showColorbarLabel ? 1 : 0);
+    HashSingleAxesForCache(h, ax);
+    HashAxesStateForCache(h, st);
+    return h.state;
+}
+
+[[nodiscard]] bool AxesHasViewportDependentHostLod(const AxesSceneView& ax) noexcept {
+    if (ax.is3D || ax.polar) return false;
+    for (keel::usize s = 0u; s < ax.series.size(); ++s) {
+        const SeriesSceneView& sd = ax.series[s];
+        if (!sd.visible || !sd.isPreDecimated) continue;
+        if (sd.kind == ChartKind::Line || sd.kind == ChartKind::Stairs ||
+            sd.kind == ChartKind::Area || sd.kind == ChartKind::Stem ||
+            sd.kind == ChartKind::Scatter) {
+            return true;
+        }
+    }
+    return false;
+}
+
+[[nodiscard]] bool AxesNeedsLiveHostViewportLod(
+    const FigureSceneView& scene,
+    const AxesSceneView& draggedAx
+) noexcept {
+    if (AxesHasViewportDependentHostLod(draggedAx)) return true;
+    if (draggedAx.linkGroupId >= 0) {
+        for (keel::usize i = 0u; i < scene.axes.size(); ++i) {
+            const AxesSceneView& other = scene.axes[i];
+            if (other.nodeId == draggedAx.nodeId) continue;
+            if (other.linkGroupId == draggedAx.linkGroupId && (other.linkX || other.linkY)) {
+                if (AxesHasViewportDependentHostLod(other)) return true;
+            }
+        }
+    }
+    return false;
+}
+
 [[nodiscard]] keel::u64 ComputeSceneCacheHash(
     const FigureSceneView& fig,
     keel::ArrayRef<AxesInteractiveState> states,
@@ -527,153 +854,10 @@ void DrawAutoBadge(
     h.add_int(keel::round_i64(keel::as<keel::f64>(scale) * 100.0));
     h.add_int(fig.axes.size());
     for (keel::usize a = 0u; a < fig.axes.size(); ++a) {
-        const AxesSceneView& ax = fig.axes[a];
-        h.add_int(ax.nodeId);
-        h.add_int(ax.visible ? 1 : 0);
-        h.add_int(ax.boxOn ? 1 : 0);
-        h.add_int(ax.xGrid ? 1 : 0);
-        h.add_int(ax.yGrid ? 1 : 0);
-        h.add_int(ax.zGrid ? 1 : 0);
-        h.add_int(ax.gridMinor ? 1 : 0);
-        h.add_int(ax.xMinorGrid ? 1 : 0);
-        h.add_int(ax.yMinorGrid ? 1 : 0);
-        h.add_int(ax.zMinorGrid ? 1 : 0);
-        h.add_int(keel::to_underlying(ax.gridLineStyle));
-        h.add_int(keel::round_i64(keel::as<keel::f64>(ax.gridAlpha) * 1000.0));
-        h.add_int(keel::to_underlying(ax.aspectPreset));
-        h.add_int(ax.tightLimits ? 1 : 0);
-        h.add_int(ax.titleVisible ? 1 : 0);
-        h.add_int(ax.xLabelVisible ? 1 : 0);
-        h.add_int(ax.yLabelVisible ? 1 : 0);
-        h.add_int(ax.y2LabelVisible ? 1 : 0);
-        h.add_int(ax.zLabelVisible ? 1 : 0);
-        h.add_int(ax.cellLabelVisible ? 1 : 0);
-        h.add_int(ax.colormapReversed ? 1 : 0);
-        h.add_int(ax.legendVisible ? 1 : 0);
-        h.add_int(ax.legendBoxOn ? 1 : 0);
-        h.add_bytes(ax.legendLocation.data(), ax.legendLocation.size());
-        h.add_int(ax.colorbarVisible ? 1 : 0);
-        h.add_bytes(ax.colorbarLocation.data(), ax.colorbarLocation.size());
-        h.add_int(ax.thetaClockwise ? 1 : 0);
-        h.add_bytes(ax.thetaZeroLoc.data(), ax.thetaZeroLoc.size());
-        h.add_int(ax.xReverse ? 1 : 0);
-        h.add_int(ax.yReverse ? 1 : 0);
-        h.add_int(ax.zReverse ? 1 : 0);
-        h.add_int(ax.xLog ? 1 : 0);
-        h.add_int(ax.yLog ? 1 : 0);
-        h.add_int(ax.y2Log ? 1 : 0);
-        h.add_int(ax.zLog ? 1 : 0);
-        h.add_int(ax.hasDataAspect ? 1 : 0);
-        if (ax.hasDataAspect) {
-            h.add_bytes(&ax.darX, sizeof(keel::f64));
-            h.add_bytes(&ax.darY, sizeof(keel::f64));
-        }
-        h.add_int(ax.hasPba ? 1 : 0);
-        if (ax.hasPba) {
-            h.add_bytes(&ax.pbaX, sizeof(keel::f64));
-            h.add_bytes(&ax.pbaY, sizeof(keel::f64));
-        }
-        h.add_bytes(&ax.posLeft, sizeof(keel::f64));
-        h.add_bytes(&ax.posBottom, sizeof(keel::f64));
-        h.add_bytes(&ax.posWidth, sizeof(keel::f64));
-        h.add_bytes(&ax.posHeight, sizeof(keel::f64));
-        h.add_int(ax.posIsOuterSlot ? 1 : 0);
-        h.add_int(keel::round_i64(keel::as<keel::f64>(ax.fontSize) * 100.0));
-        h.add_int(ax.fontBold ? 1 : 0);
-        h.add_int(ax.fontItalic ? 1 : 0);
-        h.add_int(keel::round_i64(keel::as<keel::f64>(ax.xTickRot) * 10.0));
-        h.add_int(keel::round_i64(keel::as<keel::f64>(ax.yTickRot) * 10.0));
-        h.add_int(ax.yyEnabled ? 1 : 0);
-        h.add_bytes(&ax.cLo, sizeof(keel::f64));
-        h.add_bytes(&ax.cHi, sizeof(keel::f64));
-        h.add_bytes(ax.title.data(), ax.title.size());
-        h.add_bytes(ax.subtitle.data(), ax.subtitle.size());
-        h.add_bytes(ax.xLabel.data(), ax.xLabel.size());
-        h.add_bytes(ax.yLabel.data(), ax.yLabel.size());
-        h.add_bytes(ax.yLabel2.data(), ax.yLabel2.size());
-        h.add_bytes(ax.zLabel.data(), ax.zLabel.size());
-        h.add_bytes(ax.colorbarLabel.data(), ax.colorbarLabel.size());
-        h.add_int(ax.legendEntries.size());
-        h.add_bytes(ax.colormapName.data(), ax.colormapName.size());
-        h.add_int(ax.colormapLut.size());
-        if (!ax.colormapLut.empty()) {
-            const Color c0 = ax.colormapLut[0u];
-            const Color c1 = ax.colormapLut[ax.colormapLut.size() - 1u];
-            h.add_int(c0.r); h.add_int(c0.g); h.add_int(c0.b);
-            h.add_int(c1.r); h.add_int(c1.g); h.add_int(c1.b);
-        }
-        h.add_int(ax.series.size());
-        for (keel::usize s = 0u; s < ax.series.size(); ++s) {
-            const SeriesSceneView& sd = ax.series[s];
-            h.add_int(keel::to_underlying(sd.kind));
-            h.add_int(sd.visible ? 1 : 0);
-            h.add_int(sd.color.r); h.add_int(sd.color.g); h.add_int(sd.color.b);
-            h.add_int(keel::to_underlying(sd.lineStyle));
-            h.add_int(keel::round_i64(keel::as<keel::f64>(sd.lineWidth) * 100.0));
-            h.add_bytes(sd.marker.data(), sd.marker.size());
-            h.add_int(keel::round_i64(keel::as<keel::f64>(sd.markerSize) * 100.0));
-            h.add_int(keel::to_underlying(sd.faceMode));
-            h.add_int(sd.faceColor.r); h.add_int(sd.faceColor.g); h.add_int(sd.faceColor.b);
-            h.add_int(keel::round_i64(keel::as<keel::f64>(sd.faceAlpha) * 1000.0));
-            h.add_int(keel::to_underlying(sd.edgeMode));
-            h.add_int(sd.edgeColor.r); h.add_int(sd.edgeColor.g); h.add_int(sd.edgeColor.b);
-            h.add_int(keel::to_underlying(sd.markerFaceMode));
-            h.add_int(sd.markerFaceColor.r); h.add_int(sd.markerFaceColor.g); h.add_int(sd.markerFaceColor.b);
-            h.add_int(keel::to_underlying(sd.markerEdgeMode));
-            h.add_int(sd.markerEdgeColor.r); h.add_int(sd.markerEdgeColor.g); h.add_int(sd.markerEdgeColor.b);
-            h.add_int(sd.x.size());
-            h.add_int(sd.y.size());
-            if (!sd.x.empty()) {
-                h.add_bytes(&sd.x.front(), sizeof(keel::f64));
-                h.add_bytes(&sd.x.back(), sizeof(keel::f64));
-            }
-            if (!sd.y.empty()) {
-                h.add_bytes(&sd.y.front(), sizeof(keel::f64));
-                h.add_bytes(&sd.y.back(), sizeof(keel::f64));
-            }
-            h.add_int(sd.cdata.size());
-            if (sd.kind == ChartKind::Text) {
-                h.add_bytes(sd.label.data(), sd.label.size());
-                h.add_int(sd.halign);
-                h.add_int(sd.valign);
-                h.add_int(sd.textClip ? 1 : 0);
-                h.add_int(sd.textBox ? 1 : 0);
-                h.add_int(keel::round_i64(keel::as<keel::f64>(sd.textMargin) * 100.0));
-                h.add_int(keel::round_i64(keel::as<keel::f64>(sd.textRotation) * 10.0));
-                h.add_int(keel::round_i64(keel::as<keel::f64>(sd.fontSize) * 100.0));
-                h.add_int(sd.fontBold ? 1 : 0);
-                h.add_int(sd.fontItalic ? 1 : 0);
-            }
-        }
+        HashSingleAxesForCache(h, fig.axes[a]);
     }
     for (keel::usize i = 0u; i < states.size(); ++i) {
-        const AxesInteractiveState& s = states[i];
-        h.add_int(s.axesNodeId);
-        h.add_int(s.hiddenSeriesIds.size());
-        h.add_bytes(&s.xLo, sizeof(keel::f64));
-        h.add_bytes(&s.xHi, sizeof(keel::f64));
-        h.add_bytes(&s.yLo, sizeof(keel::f64));
-        h.add_bytes(&s.yHi, sizeof(keel::f64));
-        h.add_bytes(&s.y2Lo, sizeof(keel::f64));
-        h.add_bytes(&s.y2Hi, sizeof(keel::f64));
-        h.add_bytes(&s.zLo, sizeof(keel::f64));
-        h.add_bytes(&s.zHi, sizeof(keel::f64));
-        h.add_bytes(&s.rLo, sizeof(keel::f64));
-        h.add_bytes(&s.rHi, sizeof(keel::f64));
-        h.add_bytes(&s.viewAz, sizeof(keel::f64));
-        h.add_bytes(&s.viewEl, sizeof(keel::f64));
-        h.add_bytes(&s.zoom3D, sizeof(keel::f64));
-        h.add_bytes(&s.pan3DX, sizeof(keel::f64));
-        h.add_bytes(&s.pan3DY, sizeof(keel::f64));
-        h.add_int(s.hasGridOverride ? 1 : 0);
-        h.add_int(s.overrideMajorGrid ? 1 : 0);
-        h.add_int(s.overrideMinorGrid ? 1 : 0);
-        h.add_int(s.hasLegendOverride ? 1 : 0);
-        h.add_int(s.overrideLegendVisible ? 1 : 0);
-        h.add_int(s.hasColorbarOverride ? 1 : 0);
-        h.add_int(s.overrideColorbarVisible ? 1 : 0);
-        h.add_int(s.autoFitMask);
-        h.add_bytes(s.colormapOverride.data(), s.colormapOverride.size());
+        HashAxesStateForCache(h, states[i]);
     }
     return h.state;
 }
@@ -1585,25 +1769,29 @@ FigureCanvasResponse FigureCanvas::Render(
             }
         }
         if (const AxesInteractiveState* st = FindAxesState(ax.nodeId)) {
-            fk.add_int(st->hasLocalLimits ? 1 : 0);
-            fk.add_int(st->localLimitMask);
-            fk.add_int(st->autoFitMask);
-            if (st->hasLocalLimits) {
-                hashF64Bits(fk, st->xLo);
-                hashF64Bits(fk, st->xHi);
-                hashF64Bits(fk, st->yLo);
-                hashF64Bits(fk, st->yHi);
-                hashF64Bits(fk, st->y2Lo);
-                hashF64Bits(fk, st->y2Hi);
-                hashF64Bits(fk, st->zLo);
-                hashF64Bits(fk, st->zHi);
-                hashF64Bits(fk, st->rLo);
-                hashF64Bits(fk, st->rHi);
+            bool axesHasViewportClientDecimation = false;
+            for (keel::usize si = 0u; si < ax.series.size(); ++si) {
+                const SeriesSceneView& sd = ax.series[si];
+                if (!sd.visible || sd.isPreDecimated || st->IsSeriesHidden(sd.nodeId)) continue;
+                const bool is2DLineLike = (sd.kind == ChartKind::Line || sd.kind == ChartKind::Stairs || sd.kind == ChartKind::Area) &&
+                                          !ax.polar && !sd.is3D;
+                const bool is2DScatter = (sd.kind == ChartKind::Scatter && !sd.is3D && !ax.polar);
+                if (is2DLineLike || is2DScatter) {
+                    axesHasViewportClientDecimation = true;
+                    break;
+                }
             }
-            fk.add_int(st->hasLocalView ? 1 : 0);
-            if (st->hasLocalView) {
-                hashF64Bits(fk, st->viewAz);
-                hashF64Bits(fk, st->viewEl);
+            if (axesHasViewportClientDecimation) {
+                fk.add_int(st->hasLocalLimits ? 1 : 0);
+                fk.add_int(st->localLimitMask);
+                if (st->hasLocalLimits) {
+                    hashF64Bits(fk, st->xLo);
+                    hashF64Bits(fk, st->xHi);
+                    hashF64Bits(fk, st->yLo);
+                    hashF64Bits(fk, st->yHi);
+                    hashF64Bits(fk, st->y2Lo);
+                    hashF64Bits(fk, st->y2Hi);
+                }
             }
             fk.add_int(st->hasGridOverride ? 1 : 0);
             fk.add_int(st->overrideMajorGrid ? 1 : 0);
@@ -2093,8 +2281,120 @@ FigureCanvasResponse FigureCanvas::Render(
                 const bool interactiveDrag =
                     (self->m_dragMode == DragMode::Orbit3D || self->m_dragMode == DragMode::Pan);
                 bool restored = false;
-                if (!interactiveDrag) {
-                    if (auto* gpuLayer = canvas.QueryRetainedLayerCanvas()) {
+                if (auto* gpuLayer = canvas.QueryRetainedLayerCanvas()) {
+                    const bool isMultiSubplot =
+                        (focusedId < 0 && fscene.axes.size() > 1u &&
+                         fscene.axes.size() == self->m_layoutBoxes.size());
+                    bool usePerAxes = false;
+                    keel::Array<Rect> tiles;
+                    keel::Array<keel::u8> overlapsOther;
+                    if (isMultiSubplot) {
+                        const bool hasSuperTitle =
+                            fscene.superTitleVisible && !fscene.superTitle.empty() && self->m_superTitleRect.h > 4.0f;
+                        const keel::usize nAx = fscene.axes.size();
+                        tiles.reserve(nAx);
+                        overlapsOther.resize(nAx, 0u);
+                        for (keel::usize i = 0u; i < nAx; ++i) {
+                            tiles.push_back(ComputeAxesCacheTile(bounds, self->m_superTitleRect, hasSuperTitle, fscene.axes[i], self->m_layoutBoxes[i]));
+                        }
+                        bool anyOverlaps = false;
+                        for (keel::usize i = 0u; i < nAx; ++i) {
+                            if (self->m_layoutBoxes[i].plotRect.w < 4.0f || self->m_layoutBoxes[i].plotRect.h < 4.0f) continue;
+                            const Rect ti = tiles[i];
+                            if (ti.w < 8.0f || ti.h < 8.0f) continue;
+                            for (keel::usize j = i + 1u; j < nAx; ++j) {
+                                if (self->m_layoutBoxes[j].plotRect.w < 4.0f || self->m_layoutBoxes[j].plotRect.h < 4.0f) continue;
+                                const Rect tj = tiles[j];
+                                if (tj.w < 8.0f || tj.h < 8.0f) continue;
+                                const keel::f32 ovX = keel::min(ti.Right(), tj.Right()) - keel::max(ti.x, tj.x);
+                                const keel::f32 ovY = keel::min(ti.Bottom(), tj.Bottom()) - keel::max(ti.y, tj.y);
+                                if (ovX > 0.25f && ovY > 0.25f) {
+                                    overlapsOther[i] = 1u;
+                                    overlapsOther[j] = 1u;
+                                    anyOverlaps = true;
+                                }
+                            }
+                        }
+                        // Use unified per-axes layers in Idle, Hover, BoxZoom, Wheel, Orbit3D, and Pan;
+                        // only fall back to whole-figure FBO when idle with overlapping custom inset axes.
+                        usePerAxes = (!anyOverlaps || interactiveDrag || self->m_wheelLodPending);
+                    }
+
+                    if (usePerAxes) {
+                        const keel::f32 scale = canvas.GetScale();
+                        const AxesSceneView* draggedAx = interactiveDrag ? self->FindAxes(fscene, self->m_dragAxesId) : nullptr;
+                        const keel::usize nAx = fscene.axes.size();
+
+                        canvas.PushClip(bounds);
+                        FigurePainter::PaintFigureBackdropAndSuperTitle(canvas, bounds, fscene, self->m_superTitleRect);
+
+                        for (keel::usize i = 0u; i < nAx; ++i) {
+                            const AxesSceneView& ax = fscene.axes[i];
+                            const ResolvedAxesBox& box = self->m_layoutBoxes[i];
+                            if (box.plotRect.w < 4.0f || box.plotRect.h < 4.0f) continue;
+
+                            AxesInteractiveState fallback{};
+                            fallback.axesNodeId = ax.nodeId;
+                            fallback.SyncFromSceneIfIdle(ax);
+                            const AxesInteractiveState* stPtr = &fallback;
+                            for (keel::usize s = 0u; s < self->m_axesStates.size(); ++s) {
+                                if (self->m_axesStates[s].axesNodeId == ax.nodeId) {
+                                    stPtr = &self->m_axesStates[s];
+                                    break;
+                                }
+                            }
+
+                            const bool linkedToDragged =
+                                (interactiveDrag && draggedAx != nullptr && self->m_dragMode == DragMode::Pan &&
+                                 !draggedAx->is3D && ax.linkGroupId >= 0 && ax.linkGroupId == draggedAx->linkGroupId &&
+                                 (ax.linkX || ax.linkY));
+                            const bool isActivelyDragged =
+                                interactiveDrag && ((ax.nodeId == self->m_dragAxesId) || linkedToDragged);
+                            const Rect tile = tiles[i];
+                            const keel::i32 pw = keel::max(1, keel::round_i32(tile.w * scale));
+                            const keel::i32 ph = keel::max(1, keel::round_i32(tile.h * scale));
+                            const bool useAxesLayer =
+                                !isActivelyDragged && (overlapsOther[i] == 0u) &&
+                                tile.w >= 8.0f && tile.h >= 8.0f && pw <= 4096 && ph <= 4096;
+
+                            if (useAxesLayer) {
+                                const ResolvedAxesBox localBox = OffsetResolvedAxesBox(box, -tile.x, -tile.y);
+                                const keel::u64 axesLayerKey = keel::hash_args(
+                                    0x4641584C5F4C5952ULL,
+                                    self->m_layerInstanceId,
+                                    self->m_layerEpoch,
+                                    state.id.value,
+                                    fscene.figNodeId,
+                                    ax.nodeId
+                                );
+                                const keel::u64 axesHash = ComputeSingleAxesCacheHash(fscene, ax, *stPtr, localBox, tile, scale);
+                                if (!gpuLayer->DrawCachedLayer(axesLayerKey, axesHash, tile)) {
+                                    DrawList localList;
+                                    DrawListRecorder localRec(localList, &canvas);
+                                    localRec.Begin(keel::as<keel::u32>(pw), keel::as<keel::u32>(ph), scale);
+                                    localRec.DrawRect(Rect(0.0f, 0.0f, tile.w, tile.h), fscene.bgColor);
+                                    FigurePainter::PaintSingleAxes(
+                                        localRec, fscene, ax, *stPtr, localBox, fscene.bgColor, false, accent, &self->m_surfaceCache
+                                    );
+                                    if (gpuLayer->BakeCachedLayer(axesLayerKey, axesHash, Vec2{tile.w, tile.h}, localList)) {
+                                        keel::discard(gpuLayer->DrawCachedLayer(axesLayerKey, axesHash, tile));
+                                    } else {
+                                        FigurePainter::PaintSingleAxes(
+                                            canvas, fscene, ax, *stPtr, box, fscene.bgColor, false, accent, &self->m_surfaceCache
+                                        );
+                                    }
+                                }
+                            } else {
+                                FigurePainter::PaintSingleAxes(
+                                    canvas, fscene, ax, *stPtr, box, fscene.bgColor, false, accent, &self->m_surfaceCache
+                                );
+                            }
+                        }
+
+                        FigurePainter::PaintFigureAnnotations(canvas, bounds, fscene);
+                        canvas.PopClip();
+                        restored = true;
+                    } else if (!interactiveDrag) {
                         const keel::u64 layerKey = keel::hash_args(
                             0x4643414E5F4C5952ULL,
                             self->m_layerInstanceId,
@@ -2924,8 +3224,10 @@ FigureCanvasResponse FigureCanvas::Render(
                     PropagateLinkedAxes(scene, *dax, *st);
                     m_baseCache.Invalidate();
 
-                    // Live streaming LOD refresh during sustained drag for remote hosts
-                    if (opts.host != nullptr && (ui.GetCurrentTimeSec() - m_lastPanLodSec) >= 0.05) {
+                    // Live streaming LOD refresh during sustained drag for remote hosts with viewport-dependent series
+                    if (opts.host != nullptr &&
+                        AxesNeedsLiveHostViewportLod(scene, *dax) &&
+                        (ui.GetCurrentTimeSec() - m_lastPanLodSec) >= 0.05) {
                         EmitViewportOverrides(scene, opts.host);
                         m_lastPanLodSec = ui.GetCurrentTimeSec();
                     }

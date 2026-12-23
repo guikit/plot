@@ -10,6 +10,31 @@ namespace guikit::plot {
 /// Unified stateless figure painter dispatching to the 2D, statistical, matrix/contour, polar, and 3D renderers.
 class FigurePainter {
 public:
+    static void PaintFigureBackdropAndSuperTitle(
+        ICanvas& canvas,
+        Rect bounds,
+        const FigureSceneView& figData,
+        Rect superTitleRect
+    );
+
+    static void PaintSingleAxes(
+        ICanvas& canvas,
+        const FigureSceneView& figData,
+        const AxesSceneView& ax,
+        const AxesInteractiveState& st,
+        const ResolvedAxesBox& box,
+        Color figBg,
+        bool isActive = false,
+        Color activeAccent = Color(0u, 122u, 204u, 220u),
+        PlotSurfaceCache* surfaceCache = nullptr
+    );
+
+    static void PaintFigureAnnotations(
+        ICanvas& canvas,
+        Rect bounds,
+        const FigureSceneView& figData
+    );
+
     static void PaintBaseScene(
         ICanvas& canvas,
         Rect bounds,

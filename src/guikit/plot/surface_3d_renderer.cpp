@@ -1,6 +1,7 @@
 #include "guikit/plot/surface_3d_renderer.hpp"
 
 #include "keel/algo.h"
+#include "keel/arena.h"
 #include "keel/math.h"
 #include "keel/static_array.h"
 #include "guikit/plot/cartesian_2d_renderer.hpp"
@@ -275,6 +276,64 @@ void emitStyledLine3D(
     }
 }
 
+constexpr keel::StaticArray<Vec2, 8> kUnitCircle8{{
+    {1.0f, 0.0f},
+    {0.70710678f, 0.70710678f},
+    {0.0f, 1.0f},
+    {-0.70710678f, 0.70710678f},
+    {-1.0f, 0.0f},
+    {-0.70710678f, -0.70710678f},
+    {0.0f, -1.0f},
+    {0.70710678f, -0.70710678f},
+}};
+
+constexpr keel::StaticArray<Vec2, 10> kUnitCircle10{{
+    {1.0f, 0.0f},
+    {0.80901699f, 0.58778525f},
+    {0.30901699f, 0.95105652f},
+    {-0.30901699f, 0.95105652f},
+    {-0.80901699f, 0.58778525f},
+    {-1.0f, 0.0f},
+    {-0.80901699f, -0.58778525f},
+    {-0.30901699f, -0.95105652f},
+    {0.30901699f, -0.95105652f},
+    {0.80901699f, -0.58778525f},
+}};
+
+constexpr keel::StaticArray<Vec2, 14> kUnitCircle14{{
+    {1.0f, 0.0f},
+    {0.90096887f, 0.43388374f},
+    {0.62348980f, 0.78183148f},
+    {0.22252093f, 0.97492791f},
+    {-0.22252093f, 0.97492791f},
+    {-0.62348980f, 0.78183148f},
+    {-0.90096887f, 0.43388374f},
+    {-1.0f, 0.0f},
+    {-0.90096887f, -0.43388374f},
+    {-0.62348980f, -0.78183148f},
+    {-0.22252093f, -0.97492791f},
+    {0.22252093f, -0.97492791f},
+    {0.62348980f, -0.78183148f},
+    {0.90096887f, -0.43388374f},
+}};
+
+constexpr keel::StaticArray<Vec2, 5> kUnitPentagon5{{
+    {0.0f, -1.0f},
+    {0.95105652f, -0.30901699f},
+    {0.58778525f, 0.80901699f},
+    {-0.58778525f, 0.80901699f},
+    {-0.95105652f, -0.30901699f},
+}};
+
+constexpr keel::StaticArray<Vec2, 6> kUnitHexagon6{{
+    {0.0f, -1.0f},
+    {0.86602540f, -0.5f},
+    {0.86602540f, 0.5f},
+    {0.0f, 1.0f},
+    {-0.86602540f, 0.5f},
+    {-0.86602540f, -0.5f},
+}};
+
 void emitMarker3D(
     Vec2 center,
     keel::f32 depth,
@@ -295,20 +354,25 @@ void emitMarker3D(
     const keel::f32 ld = keel::clamp(depth + 0.0055f, -0.96f, 0.96f);
     const char ch = sym.empty() ? 'o' : sym[0u];
 
-    auto pushTri = [&](Vec2 a, Vec2 b, Vec2 c, Color col) {
-        if (col.a == 0u) return;
+    auto emitConvexFan = [&](const Vec2* pts, keel::usize npts, Color col) {
+        if (col.a == 0u || npts < 3u) return;
         if (col.a >= 250u) {
             const keel::u32 base = keel::as<keel::u32>(opaque_verts.size());
-            opaque_verts.push_back(Vertex3D{a, md, col});
-            opaque_verts.push_back(Vertex3D{b, md, col});
-            opaque_verts.push_back(Vertex3D{c, md, col});
-            opaque_idx.push_back(base + 0u);
-            opaque_idx.push_back(base + 1u);
-            opaque_idx.push_back(base + 2u);
+            for (keel::usize k = 0u; k < npts; ++k) {
+                opaque_verts.push_back(Vertex3D{pts[k], md, col});
+            }
+            for (keel::usize k = 1u; k + 1u < npts; ++k) {
+                opaque_idx.push_back(base);
+                opaque_idx.push_back(base + keel::as<keel::u32>(k));
+                opaque_idx.push_back(base + keel::as<keel::u32>(k + 1u));
+            }
         } else {
-            trans_tris.push_back(TranslucentTri3D{
-                Vertex3D{a, md, col}, Vertex3D{b, md, col}, Vertex3D{c, md, col}, md
-            });
+            const Vertex3D v0{pts[0u], md, col};
+            for (keel::usize k = 1u; k + 1u < npts; ++k) {
+                trans_tris.push_back(TranslucentTri3D{
+                    v0, Vertex3D{pts[k], md, col}, Vertex3D{pts[k + 1u], md, col}, md
+                });
+            }
         }
     };
 
@@ -330,14 +394,11 @@ void emitMarker3D(
     if (ch == '.') {
         const keel::f32 r = keel::max(1.6f, rad * 0.55f);
         const Color col = draw_fill ? fill : stroke;
-        constexpr keel::usize kSegs = 8u;
-        Vec2 prev{center.x + r, center.y};
-        for (keel::usize k = 1u; k <= kSegs; ++k) {
-            const keel::f32 ang = keel::kTauF * keel::as<keel::f32>(k) / keel::as<keel::f32>(kSegs);
-            const Vec2 cur{center.x + r * keel::cos(ang), center.y + r * keel::sin(ang)};
-            pushTri(center, prev, cur, col);
-            prev = cur;
+        keel::StaticArray<Vec2, 8> pts{};
+        for (keel::usize k = 0u; k < kUnitCircle8.size(); ++k) {
+            pts[k] = {center.x + r * kUnitCircle8[k].x, center.y + r * kUnitCircle8[k].y};
         }
+        emitConvexFan(pts.data(), kUnitCircle8.size(), col);
         return;
     }
 
@@ -376,27 +437,40 @@ void emitMarker3D(
         ring[1u] = {center.x + rad * 0.72f, center.y + rad * 0.92f};
         ring[2u] = {center.x + rad * 0.72f, center.y - rad * 0.92f};
         count = 3u;
-    } else if (ch == 'p' || ch == 'h') {
-        const keel::usize npts = (ch == 'p') ? 5u : 6u;
-        for (keel::usize k = 0u; k < npts; ++k) {
-            const keel::f32 ang = -keel::kPiF * 0.5f + keel::kTauF * keel::as<keel::f32>(k) / keel::as<keel::f32>(npts);
-            ring[k] = {center.x + rad * keel::cos(ang), center.y + rad * keel::sin(ang)};
+    } else if (ch == 'p') {
+        for (keel::usize k = 0u; k < kUnitPentagon5.size(); ++k) {
+            ring[k] = {center.x + rad * kUnitPentagon5[k].x, center.y + rad * kUnitPentagon5[k].y};
         }
-        count = npts;
+        count = kUnitPentagon5.size();
+    } else if (ch == 'h') {
+        for (keel::usize k = 0u; k < kUnitHexagon6.size(); ++k) {
+            ring[k] = {center.x + rad * kUnitHexagon6[k].x, center.y + rad * kUnitHexagon6[k].y};
+        }
+        count = kUnitHexagon6.size();
+    } else if (rad <= 3.5f) {
+        for (keel::usize k = 0u; k < kUnitCircle8.size(); ++k) {
+            ring[k] = {center.x + rad * kUnitCircle8[k].x, center.y + rad * kUnitCircle8[k].y};
+        }
+        count = kUnitCircle8.size();
+    } else if (rad <= 7.0f) {
+        for (keel::usize k = 0u; k < kUnitCircle10.size(); ++k) {
+            ring[k] = {center.x + rad * kUnitCircle10[k].x, center.y + rad * kUnitCircle10[k].y};
+        }
+        count = kUnitCircle10.size();
     } else {
-        count = (rad > 7.0f) ? 14u : 10u;
-        for (keel::usize k = 0u; k < count; ++k) {
-            const keel::f32 ang = keel::kTauF * keel::as<keel::f32>(k) / keel::as<keel::f32>(count);
-            ring[k] = {center.x + rad * keel::cos(ang), center.y + rad * keel::sin(ang)};
+        for (keel::usize k = 0u; k < kUnitCircle14.size(); ++k) {
+            ring[k] = {center.x + rad * kUnitCircle14[k].x, center.y + rad * kUnitCircle14[k].y};
         }
+        count = kUnitCircle14.size();
     }
 
     if (draw_fill && fill.a > 0u) {
-        for (keel::usize k = 0u; k < count; ++k) {
-            pushTri(center, ring[k], ring[(k + 1u) % count], fill);
-        }
+        emitConvexFan(ring.data(), count, fill);
     }
-    if (draw_stroke && stroke.a > 0u) {
+    const bool redundantSameColorEdge =
+        draw_fill && (fill.a >= 250u) && (rad <= 4.5f) &&
+        (stroke.r == fill.r) && (stroke.g == fill.g) && (stroke.b == fill.b);
+    if (draw_stroke && stroke.a > 0u && !redundantSameColorEdge) {
         for (keel::usize k = 0u; k < count; ++k) {
             lines.push_back(Line3D{ring[k], ring[(k + 1u) % count], ld, ld, stroke_w, stroke});
         }
@@ -958,11 +1032,14 @@ void Surface3DRenderer::DrawAxes3D(
         }
     }
 
-    // 3. Build unified hardware depth-buffered 3D scene pass
-    keel::Array<Vertex3D> opaque_verts;
-    keel::Array<keel::u32> opaque_idx;
-    keel::Array<Line3D> lines_3d;
-    keel::Array<TranslucentTri3D> trans_tris;
+    // 3. Build unified hardware depth-buffered 3D scene pass (scratch arena eliminates per-frame malloc/free)
+    keel::ArenaTemp scratch = keel::get_scratch();
+    keel::Allocator* scratchAlloc = scratch.allocator();
+
+    keel::Array<Vertex3D> opaque_verts(scratchAlloc);
+    keel::Array<keel::u32> opaque_idx(scratchAlloc);
+    keel::Array<Line3D> lines_3d(scratchAlloc);
+    keel::Array<TranslucentTri3D> trans_tris(scratchAlloc);
 
     // Headlight slightly above-right of camera for crisp scientific relief shading
     const Vec3 light_dir = normalize3({
@@ -975,20 +1052,20 @@ void Surface3DRenderer::DrawAxes3D(
     const keel::f64 chi = (ax.cHi > ax.cLo) ? ax.cHi : (clo + 1.0);
 
     // Reusable scratch buffers across series
-    keel::Array<Vec3> grid_cube;
-    keel::Array<Vec2> grid_px;
-    keel::Array<keel::f32> grid_depth;
-    keel::Array<keel::u8> grid_valid;
-    keel::Array<keel::u8> grid_outcode;
-    keel::Array<Vec3> grid_nrm;
-    keel::Array<keel::u32> grid_vert_map;
-    keel::Array<Color> grid_vcol;
-    keel::Array<Vertex3D> patch_ring;
-    keel::Array<Vec3> patch_cube;
-    keel::Array<Color> patch_col;
-    keel::Array<keel::f64> patch_cval;
-    keel::Array<keel::f64> patch_raw_z;
-    keel::Array<keel::usize> ear_idx;
+    keel::Array<Vec3> grid_cube(scratchAlloc);
+    keel::Array<Vec2> grid_px(scratchAlloc);
+    keel::Array<keel::f32> grid_depth(scratchAlloc);
+    keel::Array<keel::u8> grid_valid(scratchAlloc);
+    keel::Array<keel::u8> grid_outcode(scratchAlloc);
+    keel::Array<Vec3> grid_nrm(scratchAlloc);
+    keel::Array<keel::u32> grid_vert_map(scratchAlloc);
+    keel::Array<Color> grid_vcol(scratchAlloc);
+    keel::Array<Vertex3D> patch_ring(scratchAlloc);
+    keel::Array<Vec3> patch_cube(scratchAlloc);
+    keel::Array<Color> patch_col(scratchAlloc);
+    keel::Array<keel::f64> patch_cval(scratchAlloc);
+    keel::Array<keel::f64> patch_raw_z(scratchAlloc);
+    keel::Array<keel::usize> ear_idx(scratchAlloc);
 
     for (keel::usize si = 0u; si < ax.series.size(); ++si) {
         const SeriesSceneView& s = ax.series[si];
@@ -1490,6 +1567,9 @@ void Surface3DRenderer::DrawAxes3D(
             const keel::f32 lw = keel::max(1.0f, s.lineWidth);
 
             if (s.lineStyle != LineStyle::None) {
+                if (n > 64u) {
+                    lines_3d.reserve(lines_3d.size() + n);
+                }
                 for (keel::usize i = 0u; i + 1u < n; ++i) {
                     const keel::f64 z0 = (i < s.z.size()) ? s.z[i] : 0.0;
                     const keel::f64 z1 = (i + 1u < s.z.size()) ? s.z[i + 1u] : 0.0;
@@ -1521,6 +1601,21 @@ void Surface3DRenderer::DrawAxes3D(
         case ChartKind::Scatter: {
             const keel::usize n = keel::min(s.x.size(), s.y.size());
             const keel::StringRef mk = s.marker.empty() ? keel::StringRef("o") : s.marker;
+            const keel::u8 effAlpha = keel::max<keel::u8>(40u, alpha);
+            if (n > 64u) {
+                if (s.markerFaceMode != ColorMode::None) {
+                    if (effAlpha >= 250u) {
+                        opaque_verts.reserve(opaque_verts.size() + n * 10u);
+                        opaque_idx.reserve(opaque_idx.size() + n * 24u);
+                    } else {
+                        trans_tris.reserve(trans_tris.size() + n * 8u);
+                    }
+                }
+                if (s.markerEdgeMode != ColorMode::None &&
+                    (s.markerFaceMode == ColorMode::None || s.markerEdgeMode == ColorMode::Fixed || s.markerSize > 9.0f)) {
+                    lines_3d.reserve(lines_3d.size() + n * 8u);
+                }
+            }
             for (keel::usize i = 0u; i < n; ++i) {
                 const keel::f64 zv = (i < s.z.size()) ? s.z[i] : 0.0;
                 if (!keel::is_finite(s.x[i]) || !keel::is_finite(s.y[i]) || !keel::is_finite(zv)) continue;
@@ -1532,19 +1627,19 @@ void Surface3DRenderer::DrawAxes3D(
                 if (i < s.sizes.size() && keel::is_finite(s.sizes[i]) && s.sizes[i] > 0.0) {
                     diam = keel::clamp(keel::as<keel::f32>(keel::sqrt(s.sizes[i])) * 1.15f, 2.0f, 52.0f);
                 }
-                Color pc = WithPlotAlpha(s.color, keel::max<keel::u8>(40u, alpha));
+                Color pc = WithPlotAlpha(s.color, effAlpha);
                 if (s.cdataCols == 3u && (i * 3u + 2u) < s.cdata.size()) {
                     pc = Color(
                         keel::as<keel::u8>(keel::clamp(keel::round_i64(s.cdata[i * 3u + 0u] * 255.0), keel::i64(0), keel::i64(255))),
                         keel::as<keel::u8>(keel::clamp(keel::round_i64(s.cdata[i * 3u + 1u] * 255.0), keel::i64(0), keel::i64(255))),
                         keel::as<keel::u8>(keel::clamp(keel::round_i64(s.cdata[i * 3u + 2u] * 255.0), keel::i64(0), keel::i64(255))),
-                        keel::max<keel::u8>(40u, alpha)
+                        effAlpha
                     );
                 } else if (s.cdataCols == 1u && i < s.cdata.size()) {
-                    pc = SampleColormapLut(ax.colormapLut, s.cdata[i], clo, chi, keel::max<keel::u8>(40u, alpha));
+                    pc = SampleColormapLut(ax.colormapLut, s.cdata[i], clo, chi, effAlpha);
                 }
-                const Color edge_col = (s.markerEdgeMode == ColorMode::Fixed) ? WithPlotAlpha(s.markerEdgeColor, 235u) : pc;
-                const Color fill_col = (s.markerFaceMode == ColorMode::Fixed) ? WithPlotAlpha(s.markerFaceColor, 220u) : Color(pc.r, pc.g, pc.b, 220u);
+                const Color edge_col = (s.markerEdgeMode == ColorMode::Fixed) ? WithPlotAlpha(s.markerEdgeColor, effAlpha) : pc;
+                const Color fill_col = (s.markerFaceMode == ColorMode::Fixed) ? WithPlotAlpha(s.markerFaceColor, effAlpha) : Color(pc.r, pc.g, pc.b, effAlpha);
                 emitMarker3D(
                     mp, dp, mk, 0.5f * diam,
                     edge_col, (s.markerEdgeMode != ColorMode::None),
@@ -1665,7 +1760,7 @@ void Surface3DRenderer::DrawAxes3D(
     }
 
     // Sort translucent triangles back-to-front once for clean alpha blending over the depth buffer
-    keel::Array<Vertex3D> sorted_trans;
+    keel::Array<Vertex3D> sorted_trans(scratchAlloc);
     if (!trans_tris.empty()) {
         keel::sort(trans_tris.begin(), trans_tris.end(), [](const TranslucentTri3D& a, const TranslucentTri3D& b) noexcept {
             return a.depth < b.depth;

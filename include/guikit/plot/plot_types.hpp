@@ -927,7 +927,7 @@ struct PlotBaseLayerCache {
     }
 };
 
-/// Single cached RGBA raster entry for a 2D curvilinear `ChartKind::Surface` (`pcolor`).
+/// Single cached RGBA raster entry for a 2D curvilinear `ChartKind::Surface` (`pcolor`) / image / grid bbox.
 struct PlotSurfaceCacheEntry {
     keel::i32 seriesNodeId = -1;
     keel::u64 stateHash = 0u;
@@ -935,23 +935,35 @@ struct PlotSurfaceCacheEntry {
     keel::u32 width = 0u;
     keel::u32 height = 0u;
     keel::Array<keel::u32> pixels{};
+    keel::u64 bboxHash = 0u;
+    keel::f64 uMin = 0.0;
+    keel::f64 uMax = 0.0;
+    keel::f64 vMin = 0.0;
+    keel::f64 vMax = 0.0;
+    bool bboxValid = false;
 };
 
-/// Widget-owned LRU cache of rasterized 2D `ChartKind::Surface` pixel buffers (stateless renderers).
+/// Widget-owned LRU cache of rasterized 2D `ChartKind::Surface` / decoded image pixel buffers (stateless renderers).
 struct PlotSurfaceCache {
     static constexpr keel::usize kMaxEntries = 16u;
     keel::Array<PlotSurfaceCacheEntry> entries{};
     keel::u64 tick = 0u;
+    keel::u64 layerInstanceId = 0u;
+    keel::u64 layerEpoch = 1u;
 
     void Invalidate() noexcept {
         for (keel::usize i = 0u; i < entries.size(); ++i) {
             entries[i].stateHash = 0u;
+            entries[i].bboxHash = 0u;
+            entries[i].bboxValid = false;
         }
+        ++layerEpoch;
     }
 
     void Clear() noexcept {
         entries.clear();
         tick = 0u;
+        ++layerEpoch;
     }
 };
 

@@ -4,6 +4,7 @@
 #include "guikit/plot/decimator.hpp"
 #include "keel/algo.h"
 #include "keel/math.h"
+#include "keel/memory.h"
 
 namespace guikit::plot {
 
@@ -78,20 +79,58 @@ void FinalizeRange(RangeAccum r, bool isLog, bool addPadding, keel::f64& outLo, 
 [[nodiscard]] keel::StringRef CloneStr(keel::Arena& arena, keel::StringRef src) {
     if (src.empty()) return {};
     auto dst = arena.alloc_slice<char>(src.size());
-    for (keel::usize i = 0u; i < src.size(); ++i) {
-        dst[i] = src[i];
-    }
+    keel::mem_copy(dst.data(), src.data(), src.size());
     return keel::StringRef(dst.data(), src.size());
 }
 
 template <typename T>
-[[nodiscard]] keel::ArrayRef<T> CloneSlice(keel::Arena& arena, keel::ArrayRef<T> src) {
+[[nodiscard]] keel::ArrayRef<T> CloneSliceImpl(keel::Arena& arena, keel::ArrayRef<T> src) {
     if (src.empty()) return {};
     auto dst = arena.alloc_slice<T>(src.size());
     for (keel::usize i = 0u; i < src.size(); ++i) {
         dst[i] = src[i];
     }
     return keel::ArrayRef<T>(dst.data(), src.size());
+}
+
+[[nodiscard]] inline keel::ArrayRef<keel::f64> CloneSlice(keel::Arena& arena, keel::ArrayRef<keel::f64> src) {
+    if (src.empty()) return {};
+    auto dst = arena.alloc_slice<keel::f64>(src.size());
+    keel::mem_copy(dst.data(), src.data(), src.size() * sizeof(keel::f64));
+    return keel::ArrayRef<keel::f64>(dst.data(), src.size());
+}
+
+[[nodiscard]] inline keel::ArrayRef<keel::u8> CloneSlice(keel::Arena& arena, keel::ArrayRef<keel::u8> src) {
+    if (src.empty()) return {};
+    auto dst = arena.alloc_slice<keel::u8>(src.size());
+    keel::mem_copy(dst.data(), src.data(), src.size() * sizeof(keel::u8));
+    return keel::ArrayRef<keel::u8>(dst.data(), src.size());
+}
+
+[[nodiscard]] inline keel::ArrayRef<keel::i32> CloneSlice(keel::Arena& arena, keel::ArrayRef<keel::i32> src) {
+    if (src.empty()) return {};
+    auto dst = arena.alloc_slice<keel::i32>(src.size());
+    keel::mem_copy(dst.data(), src.data(), src.size() * sizeof(keel::i32));
+    return keel::ArrayRef<keel::i32>(dst.data(), src.size());
+}
+
+[[nodiscard]] inline keel::ArrayRef<keel::u32> CloneSlice(keel::Arena& arena, keel::ArrayRef<keel::u32> src) {
+    if (src.empty()) return {};
+    auto dst = arena.alloc_slice<keel::u32>(src.size());
+    keel::mem_copy(dst.data(), src.data(), src.size() * sizeof(keel::u32));
+    return keel::ArrayRef<keel::u32>(dst.data(), src.size());
+}
+
+[[nodiscard]] inline keel::ArrayRef<Color> CloneSlice(keel::Arena& arena, keel::ArrayRef<Color> src) {
+    if (src.empty()) return {};
+    auto dst = arena.alloc_slice<Color>(src.size());
+    keel::mem_copy(dst.data(), src.data(), src.size() * sizeof(Color));
+    return keel::ArrayRef<Color>(dst.data(), src.size());
+}
+
+template <typename T>
+[[nodiscard]] keel::ArrayRef<T> CloneSlice(keel::Arena& arena, keel::ArrayRef<T> src) {
+    return CloneSliceImpl(arena, src);
 }
 
 template <typename T>

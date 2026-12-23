@@ -6917,6 +6917,492 @@ int main(int argc, char** argv) { // keel-lint: ignore
         Check(true, "Retained scenes render after hardware PAGE_NOACCESS revocation of every raw buffer");
     }
 
+    // 6. Drag/orbit 60+ FPS invariants: opaque scatter3 depth routing, per-subplot GPU drag cache,
+    //    pan-invariant GPU pcolor/imagesc layers with deep-zoom fallback, and smart live viewport LOD gating.
+    {
+        using namespace guikit;
+        using namespace guikit::plot;
+        struct SpyDragGpuCanvas final : public NullCanvas, public IRetainedLayerCanvas {
+            struct LayerRec {
+                keel::u64 key = 0u;
+                keel::u64 hash = 0u;
+                Vec2 size{};
+                keel::f32 scale = 1.0f;
+            };
+            keel::u32 drawScene3DCount = 0u;
+            keel::u32 opaqueVertexCount = 0u;
+            keel::u32 opaqueIndexCount = 0u;
+            keel::u32 translucentTriVertexCount = 0u;
+            keel::u32 drawTrianglesCount = 0u;
+            keel::u32 drawLineCount = 0u;
+            keel::u32 drawPathCount = 0u;
+            keel::u32 bakeCount = 0u;
+            keel::u32 drawCachedCount = 0u;
+            keel::Array<LayerRec> layers{};
+
+            void ResetCounts() noexcept {
+                drawScene3DCount = 0u;
+                opaqueVertexCount = 0u;
+                opaqueIndexCount = 0u;
+                translucentTriVertexCount = 0u;
+                drawTrianglesCount = 0u;
+                drawLineCount = 0u;
+                drawPathCount = 0u;
+            }
+
+            IRetainedLayerCanvas* QueryRetainedLayerCanvas() noexcept override { return this; }
+            const IRetainedLayerCanvas* QueryRetainedLayerCanvas() const noexcept override { return this; }
+
+            void DrawLine(Vec2, Vec2, Color, keel::f32) override {
+                ++drawLineCount;
+            }
+
+            void DrawPath(const VectorPath&, const PathPaint&) override {
+                ++drawPathCount;
+            }
+
+            void DrawTriangles(keel::ArrayRef<ColoredVertex2D> vertices) override {
+                if (!vertices.empty()) ++drawTrianglesCount;
+            }
+
+            void DrawScene3D(const Scene3DPassDesc& desc) override {
+                ++drawScene3DCount;
+                opaqueVertexCount += keel::as<keel::u32>(desc.opaqueVertices.size());
+                opaqueIndexCount += keel::as<keel::u32>(desc.opaqueIndices.size());
+                translucentTriVertexCount += keel::as<keel::u32>(desc.translucentTris.size());
+            }
+
+            bool IsCachedLayerValid(keel::u64 layerKey, keel::u64 stateHash, Vec2 logicalSize, keel::f32 scale) const noexcept override {
+                for (const auto& rec : layers) {
+                    if (rec.key == layerKey && rec.hash == stateHash &&
+                        keel::abs(rec.size.x - logicalSize.x) < 0.5f &&
+                        keel::abs(rec.size.y - logicalSize.y) < 0.5f &&
+                        keel::abs(rec.scale - scale) < 0.01f) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+
+            bool DrawCachedLayer(keel::u64 layerKey, keel::u64 stateHash, Rect destRect) override {
+                if (!IsCachedLayerValid(layerKey, stateHash, Vec2{destRect.w, destRect.h}, 1.0f)) return false;
+                ++drawCachedCount;
+                return true;
+            }
+
+            bool BakeCachedLayer(keel::u64 layerKey, keel::u64 stateHash, Vec2 logicalSize, const DrawList& localCommands) override {
+                ++bakeCount;
+                localCommands.Replay(*this);
+                for (auto& rec : layers) {
+                    if (rec.key == layerKey) {
+                        rec.hash = stateHash;
+                        rec.size = logicalSize;
+                        rec.scale = 1.0f;
+                        return true;
+                    }
+                }
+                layers.push_back(LayerRec{layerKey, stateHash, logicalSize, 1.0f});
+                return true;
+            }
+
+            void InvalidateCachedLayer(keel::u64 layerKey) noexcept override {
+                for (keel::usize i = 0u; i < layers.size(); ++i) {
+                    if (layers[i].key == layerKey) {
+                        layers[i] = layers.back();
+                        layers.pop_back();
+                        return;
+                    }
+                }
+            }
+        };
+
+        // Test A: Opaque scatter3 routes to indexed opaqueVertices/opaqueIndices with zero translucent sort;
+        // translucent scatter3 (faceAlpha = 0.5f) routes to translucentTris.
+        {
+            const keel::usize nPts = 2000u;
+            keel::Array<keel::f64> xs, ys, zs, cs;
+            xs.reserve(nPts); ys.reserve(nPts); zs.reserve(nPts); cs.reserve(nPts);
+            for (keel::usize i = 0u; i < nPts; ++i) {
+                const keel::f64 t = keel::as<keel::f64>(i) * 0.03;
+                xs.push_back(keel::cos(t));
+                ys.push_back(keel::sin(t));
+                zs.push_back(keel::as<keel::f64>(i) / keel::as<keel::f64>(nPts));
+                cs.push_back(zs.back());
+            }
+
+            auto runScatterCase = [&](keel::f32 faceAlpha, SpyDragGpuCanvas& outSpy) {
+                SeriesSceneView sc{};
+                sc.nodeId = 9001;
+                sc.kind = ChartKind::Scatter;
+                sc.visible = true;
+                sc.is3D = true;
+                sc.x = xs.as_ref();
+                sc.y = ys.as_ref();
+                sc.z = zs.as_ref();
+                sc.cdata = cs.as_ref();
+                sc.cdataCols = 1u;
+                sc.marker = keel::StringRef("o");
+                sc.markerSize = 6.0f;
+                sc.markerFaceMode = ColorMode::Auto;
+                sc.markerEdgeMode = ColorMode::Auto;
+                sc.faceAlpha = faceAlpha;
+
+                AxesSceneView ax{};
+                ax.nodeId = 1;
+                ax.is3D = true;
+                ax.has3DContent = true;
+                ax.visible = true;
+                ax.xLo = -1.2; ax.xHi = 1.2;
+                ax.yLo = -1.2; ax.yHi = 1.2;
+                ax.zLo = -0.1; ax.zHi = 1.1;
+                ax.cLo = 0.0; ax.cHi = 1.0;
+                ax.viewAz = -37.5; ax.viewEl = 30.0;
+                ax.series = keel::ArrayRef<SeriesSceneView>(&sc, 1u);
+
+                AxesInteractiveState st{};
+                st.axesNodeId = 1;
+                st.SyncFromSceneIfIdle(ax);
+                ResolvedAxesBox box{};
+                box.axesNodeId = 1;
+                box.plotRect = Rect(40.0f, 30.0f, 400.0f, 320.0f);
+                box.cellBoundRect = Rect(0.0f, 0.0f, 480.0f, 380.0f);
+                Surface3DRenderer::DrawAxes3D(outSpy, ax, st, box, false, Color(255u, 255u, 255u, 255u), Color(0u, 122u, 204u, 255u));
+            };
+
+            SpyDragGpuCanvas spyOpaque;
+            runScatterCase(1.0f, spyOpaque);
+            Check(spyOpaque.drawScene3DCount == 1u &&
+                  spyOpaque.opaqueVertexCount > 0u &&
+                  spyOpaque.opaqueIndexCount > spyOpaque.opaqueVertexCount &&
+                  spyOpaque.translucentTriVertexCount == 0u,
+                  "Opaque scatter3 routes to shared-vertex indexed opaque buffer with zero translucent sorting");
+
+            SpyDragGpuCanvas spyAlpha;
+            runScatterCase(0.5f, spyAlpha);
+            Check(spyAlpha.drawScene3DCount == 1u && spyAlpha.translucentTriVertexCount > 0u,
+                  "Translucent scatter3 (faceAlpha=0.5) preserves back-to-front translucent sorting");
+        }
+
+        // Test B: Multi-subplot Orbit3D drag caches stationary sibling subplot in per-axes GPU layer
+        {
+            const keel::usize g = 16u;
+            keel::Array<keel::f64> gx, gy, gz;
+            gx.reserve(g); gy.reserve(g); gz.reserve(g * g);
+            for (keel::usize i = 0u; i < g; ++i) {
+                gx.push_back(keel::as<keel::f64>(i));
+                gy.push_back(keel::as<keel::f64>(i));
+            }
+            for (keel::usize r = 0u; r < g; ++r) {
+                for (keel::usize c = 0u; c < g; ++c) {
+                    gz.push_back(keel::sin(gx[c] * 0.4) * keel::cos(gy[r] * 0.4));
+                }
+            }
+            keel::Array<keel::f64> sx, sy, sz;
+            for (keel::usize i = 0u; i < 120u; ++i) {
+                const keel::f64 t = keel::as<keel::f64>(i) * 0.1;
+                sx.push_back(keel::cos(t));
+                sy.push_back(keel::sin(t));
+                sz.push_back(t * 0.1);
+            }
+
+            FigureDocument doc;
+            doc.generation = 7u;
+            auto& ax1 = doc.AddAxes("Surf3D");
+            ax1.is3D = true; ax1.has3DContent = true;
+            ax1.posLeft = 0.04; ax1.posBottom = 0.10; ax1.posWidth = 0.44; ax1.posHeight = 0.80;
+            ax1.posIsOuterSlot = true;
+            auto& surfSeries = ax1.AddSurface(gx.as_ref(), gy.as_ref(), gz.as_ref(), keel::as<keel::u32>(g), keel::as<keel::u32>(g));
+            surfSeries.faceMode = ColorMode::Interp;
+
+            auto& ax2 = doc.AddAxes("Scatter3D");
+            ax2.is3D = true; ax2.has3DContent = true;
+            ax2.posLeft = 0.52; ax2.posBottom = 0.10; ax2.posWidth = 0.44; ax2.posHeight = 0.80;
+            ax2.posIsOuterSlot = true;
+            auto& scSeries = ax2.AddScatter3("pts", sx.as_ref(), sy.as_ref(), sz.as_ref());
+            scSeries.faceAlpha = 1.0f;
+
+            keel::Arena viewArena(512u * 1024u);
+            const FigureSceneView rawScene = doc.BuildView(viewArena);
+            Context ui;
+            FigureCanvas fc;
+            SpyDragGpuCanvas spy;
+            FigureCanvasOptions opts;
+            opts.showToolbar = false;
+            const Vec2 winSz{960.0f, 540.0f};
+
+            // Frame 1 (idle): unified per-axes cache bakes both disjoint subplot layers once
+            ui.SetCurrentTime(0.0);
+            ui.BeginFrame(winSz, 1.0f);
+            keel::discard(fc.Render(ui, rawScene, opts));
+            ui.EndFrame(spy);
+            Check(fc.LayoutBoxes().size() == 2u, "Two-subplot 3D figure resolved both layout boxes");
+            Check(spy.bakeCount == 2u && spy.drawCachedCount == 2u && spy.drawScene3DCount == 2u,
+                  "Idle multi-subplot figure bakes per-axes GPU layers once");
+
+            // Frame 2 (idle): hits both warm per-axes GPU layers with 0 DrawScene3D calls
+            spy.ResetCounts();
+            ui.SetCurrentTime(0.01);
+            ui.BeginFrame(winSz, 1.0f);
+            keel::discard(fc.Render(ui, rawScene, opts));
+            ui.EndFrame(spy);
+            Check(spy.bakeCount == 2u && spy.drawCachedCount == 4u && spy.drawScene3DCount == 0u,
+                  "Idle multi-subplot figure hits both per-axes GPU layers with zero 3D rebuilds");
+
+            // MouseDown + Orbit3D drag frames 1..3 on subplot 2: subplot 1 stays warm -> 0 new bakes, 1 DrawScene3D/frame!
+            const Vec2 dragStart = fc.LayoutBoxes()[1u].plotRect.Center();
+            ui.SetCurrentTime(0.02);
+            ui.OnMouseMove(dragStart);
+            ui.OnMouseDown(MouseButton::Left);
+            bool allDragFramesWarm = true;
+            for (keel::i32 step = 0; step <= 3; ++step) {
+                spy.ResetCounts();
+                ui.SetCurrentTime(0.02 + 0.02 * keel::as<keel::f64>(step));
+                if (step > 0) {
+                    ui.OnMouseMove(Vec2{dragStart.x + 12.0f + keel::as<keel::f32>(step) * 8.0f, dragStart.y + 4.0f});
+                }
+                ui.BeginFrame(winSz, 1.0f);
+                keel::discard(fc.Render(ui, rawScene, opts));
+                ui.EndFrame(spy);
+                if (spy.drawScene3DCount != 1u || spy.bakeCount != 2u) {
+                    allDragFramesWarm = false;
+                }
+            }
+            Check(allDragFramesWarm,
+                  "Orbit3D drag keeps sibling subplot warm from idle (1 DrawScene3D/frame, 0 new bakes)");
+
+            // MouseUp + resting frame: subplot 1 still hits warm layer; only subplot 2 bakes its new resting pose
+            spy.ResetCounts();
+            ui.SetCurrentTime(0.10);
+            ui.OnMouseUp(MouseButton::Left);
+            ui.BeginFrame(winSz, 1.0f);
+            keel::discard(fc.Render(ui, rawScene, opts));
+            ui.EndFrame(spy);
+            Check(spy.bakeCount == 3u && spy.drawScene3DCount == 1u,
+                  "Mouse release re-bakes only the orbited subplot while sibling stays cached");
+
+            // Wheel zoom on subplot 2: sibling subplot 1 still hits warm layer (only 1 DrawScene3D)
+            spy.ResetCounts();
+            ui.SetCurrentTime(0.12);
+            ui.OnMouseMove(dragStart);
+            ui.OnMouseWheel(0.0f, 1.0f);
+            ui.BeginFrame(winSz, 1.0f);
+            keel::discard(fc.Render(ui, rawScene, opts));
+            ui.EndFrame(spy);
+            Check(spy.drawScene3DCount == 1u,
+                  "Wheel zoom on subplot 2 leaves stationary sibling subplot cached (1 DrawScene3D)");
+        }
+
+        // Test C: Pan-invariant GPU pcolor (with mesh edges + 2D curvilinear coords), contourf, and imagesc layers
+        //         with O(1) cached transformed bbox and deep-zoom viewport-culled fallback (0 DrawPath)
+        {
+            const keel::usize n = 24u;
+            keel::Array<keel::f64> gx, gy, gz, gx2d, gy2d;
+            keel::Array<keel::u8> img;
+            gx.reserve(n); gy.reserve(n); gz.reserve(n * n);
+            gx2d.reserve(n * n); gy2d.reserve(n * n);
+            img.reserve(n * n);
+            for (keel::usize i = 0u; i < n; ++i) {
+                gx.push_back(keel::as<keel::f64>(i));
+                gy.push_back(keel::as<keel::f64>(i));
+            }
+            for (keel::usize r = 0u; r < n; ++r) {
+                for (keel::usize c = 0u; c < n; ++c) {
+                    const keel::f64 xc = keel::as<keel::f64>(c) + 0.08 * keel::as<keel::f64>(r);
+                    const keel::f64 yc = keel::as<keel::f64>(r) + 0.05 * keel::as<keel::f64>(c);
+                    gx2d.push_back(xc);
+                    gy2d.push_back(yc);
+                    const keel::f64 v = keel::sin(keel::as<keel::f64>(c) * 0.25) * keel::cos(keel::as<keel::f64>(r) * 0.25);
+                    gz.push_back(v);
+                    img.push_back(keel::as<keel::u8>(keel::clamp(keel::round_i64((v + 1.0) * 127.0), keel::i64(0), keel::i64(254))));
+                }
+            }
+
+            SeriesSceneView sSurf{};
+            sSurf.nodeId = 7101;
+            sSurf.kind = ChartKind::Surface;
+            sSurf.visible = true;
+            sSurf.gridRows = keel::as<keel::u32>(n);
+            sSurf.gridCols = keel::as<keel::u32>(n);
+            sSurf.x = gx2d.as_ref(); sSurf.y = gy2d.as_ref(); sSurf.z = gz.as_ref();
+            sSurf.faceMode = ColorMode::Flat;
+            sSurf.edgeMode = ColorMode::Fixed;
+            sSurf.edgeColor = Color(30u, 30u, 30u, 255u);
+            sSurf.lineStyle = LineStyle::Solid;
+            sSurf.lineWidth = 0.75f;
+            sSurf.faceAlpha = 1.0f;
+
+            SeriesSceneView sImg{};
+            sImg.nodeId = 7102;
+            sImg.kind = ChartKind::ImageIndexed;
+            sImg.visible = true;
+            sImg.imageRows = keel::as<keel::u32>(n);
+            sImg.imageCols = keel::as<keel::u32>(n);
+            sImg.gridRows = keel::as<keel::u32>(n);
+            sImg.gridCols = keel::as<keel::u32>(n);
+            sImg.x = gx.as_ref(); sImg.y = gy.as_ref();
+            sImg.imagePixels = img.as_ref();
+            sImg.faceAlpha = 1.0f;
+
+            SeriesSceneView sContour{};
+            sContour.nodeId = 7103;
+            sContour.kind = ChartKind::Contour;
+            sContour.visible = true;
+            sContour.contourFilled = true;
+            sContour.gridRows = keel::as<keel::u32>(n);
+            sContour.gridCols = keel::as<keel::u32>(n);
+            sContour.x = gx.as_ref(); sContour.y = gy.as_ref(); sContour.z = gz.as_ref();
+            sContour.cMin = -1.0; sContour.cMax = 1.0;
+            sContour.lineStyle = LineStyle::Solid;
+            sContour.lineWidth = 0.8f;
+            sContour.faceAlpha = 1.0f;
+
+            SeriesSceneView trio[3] = {sSurf, sImg, sContour};
+            AxesSceneView ax{};
+            ax.nodeId = 7100;
+            ax.visible = true;
+            ax.cLo = -1.0; ax.cHi = 1.0;
+            ax.series = keel::ArrayRef<SeriesSceneView>(trio, 3u);
+
+            AxesInteractiveState st{};
+            st.axesNodeId = 7100;
+            st.xLo = 0.0; st.xHi = 25.0;
+            st.yLo = 0.0; st.yHi = 25.0;
+            ResolvedAxesBox box{};
+            box.axesNodeId = 7100;
+            box.plotRect = Rect(40.0f, 30.0f, 400.0f, 320.0f);
+
+            PlotSurfaceCache cache;
+            SpyDragGpuCanvas spy;
+            MatrixContourRenderer::DrawMatrixAndContourSeries(spy, ax, st, box, Color(255u, 255u, 255u, 255u), &cache, 3u);
+            Check(spy.bakeCount == 3u && spy.drawCachedCount == 3u && spy.drawPathCount == 0u,
+                  "GPU pcolor (with edges), imagesc, and contourf bake retained layers with zero DrawPath");
+
+            bool bboxCached = false;
+            for (const auto& e : cache.entries) {
+                if (e.seriesNodeId == sSurf.nodeId && e.bboxValid) bboxCached = true;
+            }
+            Check(bboxCached, "Curvilinear 2D pcolor caches transformed bbox in PlotSurfaceCacheEntry");
+
+            spy.ResetCounts();
+            for (keel::i32 p = 1; p <= 5; ++p) {
+                st.xLo += 0.137 * keel::as<keel::f64>(p);
+                st.xHi += 0.137 * keel::as<keel::f64>(p);
+                st.yLo += 0.089 * keel::as<keel::f64>(p);
+                st.yHi += 0.089 * keel::as<keel::f64>(p);
+                MatrixContourRenderer::DrawMatrixAndContourSeries(spy, ax, st, box, Color(255u, 255u, 255u, 255u), &cache, 3u);
+            }
+            Check(spy.bakeCount == 3u && spy.drawCachedCount == 18u &&
+                  spy.drawTrianglesCount == 0u && spy.drawLineCount == 0u && spy.drawPathCount == 0u,
+                  "Fractional 2D pan hits pcolor+edges, imagesc, and contourf GPU layers with zero rebuilds");
+
+            // Deep zoom (>4096 px span): pcolor+edges & contourf fall back to viewport-culled DrawTriangles/DrawLine (0 DrawPath)
+            st.xLo = 10.0; st.xHi = 11.0;
+            st.yLo = 10.0; st.yHi = 11.0;
+            spy.ResetCounts();
+            MatrixContourRenderer::DrawMatrixAndContourSeries(spy, ax, st, box, Color(255u, 255u, 255u, 255u), &cache, 3u);
+            Check(spy.bakeCount == 3u && spy.drawTrianglesCount >= 2u && spy.drawLineCount > 0u && spy.drawPathCount == 0u,
+                  "Deep-zoom pcolor+edges and contourf fall back cleanly to viewport-culled DrawTriangles/DrawLine");
+        }
+
+        // Test D: Smart NotifyViewportOverrides gating during sustained 2D Pan
+        {
+            struct PanLodSpyHost : public IFigureHost {
+                InMemoryFigureHost inner;
+                keel::u32 notifyCount = 0u;
+                keel::u32 commitCount = 0u;
+                [[nodiscard]] keel::usize FigureCount() const noexcept override { return inner.FigureCount(); }
+                [[nodiscard]] FigureSummary FigureSummaryAt(keel::usize index) const override { return inner.FigureSummaryAt(index); }
+                bool TryGetFigureScene(keel::i32 figId, keel::u64 expectedGen, keel::Arena& arena, FigureSceneView& outScene) override {
+                    return inner.TryGetFigureScene(figId, expectedGen, arena, outScene);
+                }
+                void CommitAxesLimits(keel::i32 figId, keel::i32 axesId, const AxesLimitsCommit& commit) override {
+                    ++commitCount;
+                    inner.CommitAxesLimits(figId, axesId, commit);
+                }
+                void ResetAxesView(keel::i32 figId, keel::i32 axesId) override {
+                    inner.ResetAxesView(figId, axesId);
+                }
+                void ApplyStylePatch(keel::i32 figId, keel::i32 targetAxesId, const FigureStylePatch& patch) override {
+                    inner.ApplyStylePatch(figId, targetAxesId, patch);
+                }
+                void NotifyViewportOverrides(keel::i32 /*figId*/, keel::u32 /*vw*/, keel::u32 /*vh*/, keel::ArrayRef<AxesViewportOverride> /*ov*/) override {
+                    ++notifyCount;
+                }
+            };
+
+            auto runPanSustained = [&](bool preDecLine) -> PanLodSpyHost {
+                PanLodSpyHost host;
+                auto& f = host.inner.AddFigure(preDecLine ? "PreDecLine" : "MatrixOnly");
+                auto& ax = f.AddAxes("A");
+                if (preDecLine) {
+                    keel::f64 x[2] = {0.0, 100.0};
+                    keel::f64 y[2] = {0.0, 10.0};
+                    ax.AddLine("sig", keel::ArrayRef<keel::f64>(x, 2u), keel::ArrayRef<keel::f64>(y, 2u));
+                } else {
+                    keel::Array<keel::f64> vals;
+                    vals.resize(16u, 1.0);
+                    ax.AddImageIndexed(vals.as_ref(), 4u, 4u);
+                }
+                keel::Arena arena(64u * 1024u);
+                FigureSceneView scene{};
+                keel::discard(host.TryGetFigureScene(f.figNodeId, f.generation, arena, scene));
+                // Mark the series pre-decimated on the scene view to simulate host-side LOD streaming
+                auto* mutSeries = arena.alloc_slice<SeriesSceneView>(1u).data();
+                mutSeries[0u] = scene.axes[0u].series[0u];
+                mutSeries[0u].isPreDecimated = true;
+                auto* mutAxes = arena.alloc_slice<AxesSceneView>(1u).data();
+                mutAxes[0u] = scene.axes[0u];
+                mutAxes[0u].series = keel::ArrayRef<SeriesSceneView>(mutSeries, 1u);
+                scene.axes = keel::ArrayRef<AxesSceneView>(mutAxes, 1u);
+
+                NullCanvas canvas;
+                Context ui;
+                FigureCanvas fc;
+                FigureCanvasOptions opts;
+                opts.showToolbar = false;
+                opts.host = &host;
+                const Vec2 sz{800.0f, 600.0f};
+                ui.SetCurrentTime(0.0);
+                ui.BeginFrame(sz, 1.0f);
+                keel::discard(fc.Render(ui, scene, opts));
+                ui.EndFrame(canvas);
+
+                const Vec2 p0 = fc.LayoutBoxes()[0u].plotRect.Center();
+                ui.SetCurrentTime(0.01);
+                ui.OnMouseMove(p0);
+                ui.OnMouseDown(MouseButton::Left);
+                ui.BeginFrame(sz, 1.0f);
+                keel::discard(fc.Render(ui, scene, opts));
+                ui.EndFrame(canvas);
+
+                host.notifyCount = 0u;
+                host.commitCount = 0u;
+                ui.SetCurrentTime(0.10);
+                ui.OnMouseMove(Vec2{p0.x + 28.0f, p0.y + 12.0f});
+                ui.BeginFrame(sz, 1.0f);
+                keel::discard(fc.Render(ui, scene, opts));
+                ui.EndFrame(canvas);
+
+                const keel::u32 liveDuringDrag = host.notifyCount;
+                ui.SetCurrentTime(0.12);
+                ui.OnMouseUp(MouseButton::Left);
+                ui.BeginFrame(sz, 1.0f);
+                keel::discard(fc.Render(ui, scene, opts));
+                ui.EndFrame(canvas);
+                host.notifyCount = liveDuringDrag;
+                return host;
+            };
+
+            const PanLodSpyHost matHost = runPanSustained(false);
+            Check(matHost.notifyCount == 0u && matHost.commitCount == 1u,
+                  "Sustained 2D pan on imagesc-only axes skips live NotifyViewportOverrides and commits on release");
+
+            const PanLodSpyHost lineHost = runPanSustained(true);
+            Check(lineHost.notifyCount >= 1u && lineHost.commitCount == 1u,
+                  "Sustained 2D pan on pre-decimated 2D Line axes emits live NotifyViewportOverrides");
+        }
+    }
+
     Check(keel::validate_heap(), "Keel heap validation passes with zero canary or quarantine corruption");
     Check(keel::memory_stats().violation_count == 0u, "Zero Keel memory diagnostics violations recorded during test_plot");
 
