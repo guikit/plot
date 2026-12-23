@@ -5133,6 +5133,191 @@ int main(int argc, char** argv) { // keel-lint: ignore
                       keel::format("Focused waterfall saved to {}", wfPath));
             }
         }
+
+        // 8. Log-space M4 decimation preserves single-sample low-frequency and high-frequency spikes
+        {
+            constexpr keel::usize kN = 200000u;
+            keel::Array<keel::f64> lx, ly;
+            lx.resize(kN);
+            ly.resize(kN);
+            for (keel::usize i = 0u; i < kN; ++i) {
+                lx[i] = keel::as<keel::f64>(i + 1u);
+                ly[i] = keel::sin(keel::as<keel::f64>(i) * 0.01);
+            }
+            ly[49u] = 42.0;      // x = 50.0 (low-frequency decade)
+            ly[175431u] = 37.0;  // x = 175432.0 (high-frequency decade)
+
+            keel::Arena arena(512u * 1024u);
+            keel::ArrayRef<keel::f64> outX{}, outY{};
+            const bool didDec = Decimator::Decimate1DMinMax(
+                lx.as_ref(), ly.as_ref(), 1.0, 200000.0, 4096u, arena, outX, outY, true);
+            bool sawLowSpike = false;
+            bool sawHighSpike = false;
+            for (keel::usize i = 0u; i < outY.size(); ++i) {
+                if (keel::abs(outY[i] - 42.0) < 1e-9 && keel::abs(outX[i] - 50.0) < 1e-9) sawLowSpike = true;
+                if (keel::abs(outY[i] - 37.0) < 1e-9 && keel::abs(outX[i] - 175432.0) < 1e-9) sawHighSpike = true;
+            }
+            Check(didDec && outY.size() <= 4112u && sawLowSpike && sawHighSpike,
+                  "Log-space M4 Decimate1DMinMax preserves 1-sample low- and high-frequency spikes");
+        }
+
+        // 9. SceneFinalizer decimates raw 100k Scatter, 150k polar Line, and 100k 3D Line
+        {
+            constexpr keel::usize kScN = 100000u;
+            keel::Array<keel::f64> sx, sy, sc;
+            sx.resize(kScN);
+            sy.resize(kScN);
+            sc.resize(kScN);
+            for (keel::usize i = 0u; i < kScN; ++i) {
+                const keel::f64 t = keel::as<keel::f64>(i) * 0.001;
+                sx[i] = keel::cos(t * 1.7) * (1.0 + keel::fmod(t, 4.0));
+                sy[i] = keel::sin(t * 1.7) * (1.0 + keel::fmod(t, 4.0));
+                sc[i] = t;
+            }
+            SeriesSceneView sView;
+            sView.kind = ChartKind::Scatter;
+            sView.x = sx.as_ref();
+            sView.y = sy.as_ref();
+            sView.cdata = sc.as_ref();
+            sView.cdataCols = 1u;
+
+            AxesSceneView axRaw;
+            axRaw.series = keel::ArrayRef<SeriesSceneView>(&sView, 1u);
+
+            keel::Arena arena(4u * 1024u * 1024u);
+            const AxesSceneView axFin = SceneFinalizer::FinalizeAxes(axRaw, arena, 800u, true, nullptr);
+            Check(axFin.series.size() == 1u &&
+                  axFin.series[0u].isPreDecimated &&
+                  axFin.series[0u].rawPointCount == keel::as<keel::u64>(kScN) &&
+                  axFin.series[0u].x.size() <= 38400u &&
+                  axFin.series[0u].x.size() == axFin.series[0u].y.size() &&
+                  axFin.series[0u].x.size() == axFin.series[0u].cdata.size(),
+                  "SceneFinalizer decimates raw 100k Scatter series cleanly while preserving rawPointCount");
+
+            // Polar 150k line
+            constexpr keel::usize kPolN = 150000u;
+            keel::Array<keel::f64> pt, pr;
+            pt.resize(kPolN);
+            pr.resize(kPolN);
+            for (keel::usize i = 0u; i < kPolN; ++i) {
+                pt[i] = keel::as<keel::f64>(i) * 0.0005;
+                pr[i] = 0.5 + 0.4 * keel::cos(3.0 * pt[i]);
+            }
+            SeriesSceneView pView;
+            pView.kind = ChartKind::Line;
+            pView.x = pt.as_ref();
+            pView.y = pr.as_ref();
+            AxesSceneView paxRaw;
+            paxRaw.polar = true;
+            paxRaw.series = keel::ArrayRef<SeriesSceneView>(&pView, 1u);
+            const AxesSceneView paxFin = SceneFinalizer::FinalizeAxes(paxRaw, arena, 600u, true, nullptr);
+            Check(paxFin.series.size() == 1u &&
+                  paxFin.series[0u].isPreDecimated &&
+                  paxFin.series[0u].x.size() <= 4096u,
+                  "SceneFinalizer M4-decimates raw 150k polar Line series");
+
+            // 3D 100k line
+            SeriesSceneView l3View;
+            l3View.kind = ChartKind::Line;
+            l3View.is3D = true;
+            l3View.x = sx.as_ref();
+            l3View.y = sy.as_ref();
+            l3View.z = sc.as_ref();
+            AxesSceneView ax3Raw;
+            ax3Raw.is3D = true;
+            ax3Raw.series = keel::ArrayRef<SeriesSceneView>(&l3View, 1u);
+            const AxesSceneView ax3Fin = SceneFinalizer::FinalizeAxes(ax3Raw, arena, 600u, true, nullptr);
+            Check(ax3Fin.series.size() == 1u &&
+                  ax3Fin.series[0u].isPreDecimated &&
+                  ax3Fin.series[0u].x.size() <= 16700u &&
+                  ax3Fin.series[0u].z.size() == ax3Fin.series[0u].x.size(),
+                  "SceneFinalizer stride-decimates raw 100k 3D Line series");
+        }
+
+        // 10. Decimate1DMinMax edge cases (xLog without explicit range + frequent NaN breaks) & 400x400 Surface HitTester
+        {
+            constexpr keel::usize kN = 200000u;
+            keel::Array<keel::f64> lx, ly;
+            lx.resize(kN);
+            ly.resize(kN);
+            for (keel::usize i = 0u; i < kN; ++i) {
+                lx[i] = keel::as<keel::f64>(i + 1u);
+                ly[i] = keel::sin(keel::as<keel::f64>(i) * 0.01);
+            }
+            ly[49u] = 42.0;
+            ly[175431u] = 37.0;
+
+            keel::Arena arena(1024u * 1024u);
+            keel::ArrayRef<keel::f64> outX{}, outY{};
+            const bool didNoRange = Decimator::Decimate1DMinMax(
+                lx.as_ref(), ly.as_ref(), 1.0, 0.0, 4096u, arena, outX, outY, true);
+            bool sawLow = false, sawHigh = false;
+            for (keel::usize i = 0u; i < outY.size(); ++i) {
+                if (keel::abs(outY[i] - 42.0) < 1e-9 && keel::abs(outX[i] - 50.0) < 1e-9) sawLow = true;
+                if (keel::abs(outY[i] - 37.0) < 1e-9 && keel::abs(outX[i] - 175432.0) < 1e-9) sawHigh = true;
+            }
+            Check(didNoRange && sawLow && sawHigh,
+                  "Log-space Decimate1DMinMax without explicit xLo/xHi preserves 50 and 175432 spikes");
+
+            // Frequent NaN breaks (every 40 samples on 100k series) must not truncate tail
+            constexpr keel::usize kNanN = 100000u;
+            keel::Array<keel::f64> nx, ny;
+            nx.resize(kNanN);
+            ny.resize(kNanN);
+            for (keel::usize i = 0u; i < kNanN; ++i) {
+                nx[i] = keel::as<keel::f64>(i);
+                ny[i] = (i % 40u == 19u) ? keel::kNaN : keel::sin(keel::as<keel::f64>(i) * 0.05);
+            }
+            keel::ArrayRef<keel::f64> nOutX{}, nOutY{};
+            const bool didNan = Decimator::Decimate1DMinMax(
+                nx.as_ref(), ny.as_ref(), 0.0, 99999.0, 4096u, arena, nOutX, nOutY, false);
+            keel::f64 lastFiniteX = -1.0;
+            for (keel::usize i = nOutX.size(); i > 0u; --i) {
+                if (keel::is_finite(nOutX[i - 1u])) { lastFiniteX = nOutX[i - 1u]; break; }
+            }
+            Check(didNan && lastFiniteX >= 99990.0,
+                  "M4 Decimate1DMinMax with frequent NaN gaps retains tail without cap truncation");
+
+            // Rectilinear 400x400 Surface hit-test via O(log R + log C) probe
+            constexpr keel::usize kDim = 400u;
+            keel::Array<keel::f64> gx, gy, gz;
+            gx.resize(kDim);
+            gy.resize(kDim);
+            gz.resize(kDim * kDim);
+            for (keel::usize i = 0u; i < kDim; ++i) {
+                gx[i] = -10.0 + 20.0 * keel::as<keel::f64>(i) / keel::as<keel::f64>(kDim - 1u);
+                gy[i] = -10.0 + 20.0 * keel::as<keel::f64>(i) / keel::as<keel::f64>(kDim - 1u);
+            }
+            for (keel::usize r = 0u; r < kDim; ++r) {
+                for (keel::usize c = 0u; c < kDim; ++c) {
+                    gz[r * kDim + c] = gx[c] * 2.0 + gy[r] * 3.0;
+                }
+            }
+            SeriesSceneView sf;
+            sf.kind = ChartKind::Surface;
+            sf.nodeId = 77;
+            sf.faceMode = ColorMode::Interp;
+            sf.gridRows = keel::as<keel::u32>(kDim);
+            sf.gridCols = keel::as<keel::u32>(kDim);
+            sf.x = gx.as_ref();
+            sf.y = gy.as_ref();
+            sf.z = gz.as_ref();
+
+            AxesSceneView sfAx;
+            sfAx.nodeId = 55;
+            sfAx.xLo = -10.0; sfAx.xHi = 10.0;
+            sfAx.yLo = -10.0; sfAx.yHi = 10.0;
+            sfAx.series = keel::ArrayRef<SeriesSceneView>(&sf, 1u);
+            AxesInteractiveState sfSt;
+            sfSt.SyncFromSceneIfIdle(sfAx);
+            const Rect pr(0.0f, 0.0f, 400.0f, 400.0f);
+            // Query (2.0, -4.0): screen x = (2 - -10)/20 * 400 = 240, screen y = (1 - (-4 - -10)/20) * 400 = 280
+            const HitTestResult hr = HitTester::FindNearestPoint(sfAx, sfSt, pr, Vec2(240.0f, 280.0f), 12.0f, true);
+            Check(hr.found && hr.hasC &&
+                  keel::abs(hr.exactC - (2.0 * hr.exactX + 3.0 * hr.exactY)) < 1e-9 &&
+                  keel::abs(hr.exactC - (-8.0)) < 1e-4,
+                  "HitTester finds exact cell and interpolated C on rectilinear 400x400 Surface");
+        }
     }
 
     keel::println("test_plot: {} passed, {} failed", g_pass, g_fail);

@@ -719,6 +719,7 @@ AxesSceneView SceneFinalizer::FinalizeAxes(
         bool yDecimated = false;
         bool zDecimated = false;
         bool cDecimated = false;
+        bool sDecimated = false;
         if (runDecimation && !s.isPreDecimated && s.visible) {
             const keel::u32 max1D = keel::clamp<keel::u32>(approxPlotWidthPx * 4u, 800u, 8192u);
             if ((s.kind == ChartKind::Line || s.kind == ChartKind::Stairs || s.kind == ChartKind::Area) &&
@@ -731,12 +732,65 @@ AxesSceneView SceneFinalizer::FinalizeAxes(
                     : ax.xHi;
                 keel::ArrayRef<keel::f64> dx{};
                 keel::ArrayRef<keel::f64> dy{};
-                if (Decimator::Decimate1DMinMax(s.x, s.y, decXLo, decXHi, max1D, arena, dx, dy)) {
+                if (Decimator::Decimate1DMinMax(s.x, s.y, decXLo, decXHi, max1D, arena, dx, dy, ax.xLog)) {
                     s.x = dx;
                     s.y = dy;
                     s.isPreDecimated = true;
                     xDecimated = true;
                     yDecimated = true;
+                }
+            } else if (s.kind == ChartKind::Line && ax.polar && !s.is3D) {
+                keel::ArrayRef<keel::f64> dx{};
+                keel::ArrayRef<keel::f64> dy{};
+                if (Decimator::Decimate1DMinMax(s.x, s.y, 1.0, 0.0, max1D, arena, dx, dy, false)) {
+                    s.x = dx;
+                    s.y = dy;
+                    s.isPreDecimated = true;
+                    xDecimated = true;
+                    yDecimated = true;
+                }
+            } else if (s.kind == ChartKind::Line && s.is3D) {
+                const keel::usize n3 = keel::min(s.x.size(), keel::min(s.y.size(), s.z.size()));
+                if (n3 > 16000u) {
+                    const keel::usize stride = keel::max<keel::usize>(1u, n3 / 16000u);
+                    const keel::usize outN = (n3 + stride - 1u) / stride;
+                    auto dx = arena.alloc_slice<keel::f64>(outN);
+                    auto dy = arena.alloc_slice<keel::f64>(outN);
+                    auto dz = arena.alloc_slice<keel::f64>(outN);
+                    keel::usize w = 0u;
+                    for (keel::usize k = 0u; k < n3; k += stride) {
+                        dx[w] = s.x[k];
+                        dy[w] = s.y[k];
+                        dz[w] = s.z[k];
+                        ++w;
+                    }
+                    s.x = keel::ArrayRef<keel::f64>(dx.data(), w);
+                    s.y = keel::ArrayRef<keel::f64>(dy.data(), w);
+                    s.z = keel::ArrayRef<keel::f64>(dz.data(), w);
+                    s.isPreDecimated = true;
+                    xDecimated = true;
+                    yDecimated = true;
+                    zDecimated = true;
+                }
+            } else if (s.kind == ChartKind::Scatter) {
+                const bool clip2D = !s.is3D && !ax.polar;
+                const bool hasLocal = (interactiveState != nullptr && interactiveState->hasLocalLimits);
+                const keel::f64 decXLo = hasLocal ? interactiveState->xLo : ax.xLo;
+                const keel::f64 decXHi = hasLocal ? interactiveState->xHi : ax.xHi;
+                const keel::f64 decYLo = s.rightYAxis
+                    ? (hasLocal ? interactiveState->y2Lo : ax.y2Lo)
+                    : (hasLocal ? interactiveState->yLo : ax.yLo);
+                const keel::f64 decYHi = s.rightYAxis
+                    ? (hasLocal ? interactiveState->y2Hi : ax.y2Hi)
+                    : (hasLocal ? interactiveState->yHi : ax.yHi);
+                SeriesSceneView dec{};
+                if (Decimator::Decimate2DScatter(s, clip2D, decXLo, decXHi, decYLo, decYHi, arena, dec)) {
+                    s = dec;
+                    xDecimated = true;
+                    yDecimated = true;
+                    zDecimated = s.is3D;
+                    sDecimated = true;
+                    cDecimated = true;
                 }
             } else if (s.kind == ChartKind::Surface || s.kind == ChartKind::Contour) {
                 const keel::u32 maxGridCells = (!s.is3D && !ax.is3D && s.kind == ChartKind::Surface) ? 131072u : 14400u;
@@ -770,7 +824,7 @@ AxesSceneView SceneFinalizer::FinalizeAxes(
         if (!s.aux2.empty() && (cloneAll || s.aux2.size() <= kMaxInlineSeriesElems)) {
             s.aux2 = CloneSlice(arena, s.aux2);
         }
-        if (!s.sizes.empty() && (cloneAll || s.sizes.size() <= kMaxInlineSeriesElems)) {
+        if (!sDecimated && !s.sizes.empty() && (cloneAll || s.sizes.size() <= kMaxInlineSeriesElems)) {
             s.sizes = CloneSlice(arena, s.sizes);
         }
         if (!cDecimated && !s.cdata.empty() && (cloneAll || s.cdata.size() <= kMaxInlineSeriesElems)) {
