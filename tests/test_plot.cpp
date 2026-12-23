@@ -4661,6 +4661,77 @@ int main(int argc, char** argv) { // keel-lint: ignore
     TestHardware3DBatchedContourAndRetainedGpuCache();
     TestStandaloneCppFull7FigureShowcaseAndExport(showcaseDir);
 
+    // Polar reverse ScreenToPolar, Polar HitTester (scatter cdata + histogram wedge), and Scatter auto-legend
+    {
+        using namespace guikit;
+        using namespace guikit::plot;
+        // 1. ScreenToPolar respects RDir='reverse' (ax.yReverse)
+        {
+            FigureDocument doc;
+            auto& ax = doc.AddAxes("RevPolar");
+            ax.polar = true;
+            ax.yReverse = true;
+            ax.SetRLim(0.0, 100.0);
+            keel::Arena arena(64u * 1024u);
+            const FigureSceneView view = doc.BuildView(arena);
+            AxesInteractiveState st;
+            st.SyncFromSceneIfIdle(view.axes[0u]);
+            ResolvedAxesBox box{};
+            box.plotRect = Rect(0.0f, 0.0f, 200.0f, 200.0f);
+            box.showTickLabels = true;
+            const Vec2 sp = PolarRenderer::PolarToScreen(view.axes[0u], st, box.plotRect, true, 0.0, 20.0);
+            keel::f64 degOut = 0.0, rOut = 0.0;
+            const bool ok = PolarRenderer::ScreenToPolar(sp, view.axes[0u], st, box, degOut, rOut);
+            Check(ok && keel::abs(rOut - 20.0) < 1.5, "Polar ScreenToPolar round-trips RDir='reverse'");
+        }
+
+        // 2. HitTester finds polarscatter point with hasC/exactC and polarhistogram wedge
+        {
+            FigureDocument doc;
+            auto& ax = doc.AddAxes("PolarHit");
+            ax.polar = true;
+            ax.colormapName = keel::String::from("parula");
+            ax.SetRLim(0.0, 100.0).SetCLim(0.0, 100.0);
+            ax.legendVisible = true;
+            const keel::f64 th[2] = {0.0, 1.5707963267948966};
+            const keel::f64 rh[2] = {60.0, 40.0};
+            const keel::f64 sz[2] = {36.0, 64.0};
+            const keel::f64 cd[2] = {90.0, 10.0};
+            auto& ps = ax.AddPolarScatter("Targets", keel::ArrayRef<keel::f64>(th, 2u),
+                                          keel::ArrayRef<keel::f64>(rh, 2u),
+                                          keel::ArrayRef<keel::f64>(sz, 2u),
+                                          keel::ArrayRef<keel::f64>(cd, 2u));
+            ps.markerFaceColor = Color(217u, 83u, 25u, 255u);
+            ps.markerFaceMode = ColorMode::Fixed;
+            const keel::f64 edges[3] = {2.5, 3.0, 3.5};
+            const keel::f64 cnts[2] = {80.0, 20.0};
+            ax.AddPolarHistogram("Rose", keel::ArrayRef<keel::f64>(edges, 3u), keel::ArrayRef<keel::f64>(cnts, 2u));
+
+            keel::Arena arena(256u * 1024u);
+            const FigureSceneView raw = doc.BuildView(arena);
+            const FigureSceneView fin = SceneFinalizer::FinalizeFigure(raw, arena, 400u, false);
+            AxesInteractiveState st;
+            st.SyncFromSceneIfIdle(fin.axes[0u]);
+            const Rect pr(0.0f, 0.0f, 240.0f, 240.0f);
+
+            const Vec2 pt0 = PolarRenderer::PolarToScreen(fin.axes[0u], st, pr, true, 0.0, 60.0);
+            const HitTestResult hs = HitTester::FindNearestPoint(fin.axes[0u], st, pr, pt0, 16.0f, true);
+            Check(hs.found && hs.hasC && keel::abs(hs.exactC - 90.0) < 1e-6 && hs.seriesColor.r > 200u,
+                  "Polar HitTester returns exactC and colormap seriesColor for polarscatter");
+
+            const Vec2 ptWedge = PolarRenderer::PolarToScreen(fin.axes[0u], st, pr, true, 2.75, 45.0);
+            const HitTestResult hw = HitTester::FindNearestPoint(fin.axes[0u], st, pr, ptWedge, 8.0f, true);
+            Check(hw.found && keel::abs(hw.exactY - 80.0) < 1e-6,
+                  "Polar HitTester hits polarhistogram wedge interior");
+
+            Check(fin.axes[0u].legendEntries.size() >= 1u &&
+                  fin.axes[0u].legendEntries[0u].lineStyle == LineStyle::None &&
+                  fin.axes[0u].legendEntries[0u].faceMode == ColorMode::Fixed &&
+                  fin.axes[0u].legendEntries[0u].faceColor.r == 217u,
+                  "Scatter auto-legend preserves LineStyle::None and fixed markerFaceColor");
+        }
+    }
+
     keel::println("test_plot: {} passed, {} failed", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;
 }

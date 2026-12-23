@@ -31,15 +31,95 @@ HitTestResult HitTester::FindNearestPoint(
                                  : 0.0;
         const keel::f64 dir = ax.thetaClockwise ? -1.0 : 1.0;
         const keel::f64 kDegToRad = 0.01745329251994329577;
+        const keel::f64 kTwoPi = 6.28318530717958647692;
+        const keel::f64 clo = ax.cLo;
+        const keel::f64 chi = (ax.cHi > ax.cLo) ? ax.cHi : (clo + 1.0);
+
+        auto wrapRad2Pi = [&](keel::f64 a) noexcept -> keel::f64 {
+            while (a < 0.0) a += kTwoPi;
+            while (a >= kTwoPi) a -= kTwoPi;
+            return a;
+        };
+
+        ResolvedAxesBox pbox{};
+        pbox.plotRect = plotRect;
+        pbox.showTickLabels = showTickLabels;
+        keel::f64 cursorDeg = 0.0;
+        keel::f64 cursorR = 0.0;
+        const bool cursorInDisc = PolarRenderer::ScreenToPolar(cursorPx, ax, state, pbox, cursorDeg, cursorR);
+        const keel::f64 cursorRad = cursorDeg * kDegToRad;
+
+        HitTestResult histFallback;
 
         for (keel::usize si = 0u; si < ax.series.size(); ++si) {
             const SeriesSceneView& sd = ax.series[si];
             if (!sd.visible) continue;
+
+            if (sd.kind == ChartKind::Histogram) {
+                const keel::ArrayRef<keel::f64> edges = !sd.aux1.empty() ? sd.aux1 : sd.x;
+                const keel::usize nbins = sd.y.size();
+                if (nbins == 0u || edges.size() < nbins + 1u) continue;
+                const Color binCol = (sd.faceMode == ColorMode::None) ? sd.color : sd.faceColor;
+                for (keel::usize b = 0u; b < nbins; ++b) {
+                    const keel::f64 rv = sd.y[b];
+                    const keel::f64 e0 = edges[b];
+                    const keel::f64 e1 = edges[b + 1u];
+                    if (!keel::is_finite(rv) || !keel::is_finite(e0) || !keel::is_finite(e1) || rv < state.rLo) continue;
+                    const keel::f64 midRad = 0.5 * (e0 + e1);
+                    keel::f64 midDeg = wrapRad2Pi(midRad) / kDegToRad;
+                    if (keel::abs(midDeg) < 1e-9) midDeg = 0.0;
+
+                    keel::f64 rn = keel::clamp((rv - state.rLo) / rSpan, 0.0, 1.35);
+                    if (ax.yReverse) rn = keel::clamp(1.0 - (rv - state.rLo) / rSpan, 0.0, 1.35);
+                    const keel::f64 ang = zeroDeg * kDegToRad + dir * midRad;
+                    const keel::f32 sx = center.x + keel::as<keel::f32>(keel::cos(ang) * rn) * radiusPx;
+                    const keel::f32 sy = center.y - keel::as<keel::f32>(keel::sin(ang) * rn) * radiusPx;
+                    const keel::f64 dx = keel::as<keel::f64>(sx - cursorPx.x);
+                    const keel::f64 dy = keel::as<keel::f64>(sy - cursorPx.y);
+                    const keel::f64 d2 = dx * dx + dy * dy;
+                    if (d2 < bestDistSq) {
+                        bestDistSq = d2;
+                        best.found = true;
+                        best.axesNodeId = ax.nodeId;
+                        best.seriesNodeId = sd.nodeId;
+                        best.pointIndex = keel::as<keel::u64>(b);
+                        best.exactX = midDeg;
+                        best.exactY = rv;
+                        best.hasZ = false;
+                        best.hasC = false;
+                        best.rightYAxis = false;
+                        best.seriesColor = binCol;
+                        best.seriesLabel = keel::String::from(sd.label.empty() ? keel::StringRef("Bin") : sd.label);
+                    }
+
+                    if (cursorInDisc && rv > 0.0 && cursorR <= rv) {
+                        const keel::f64 wLo = wrapRad2Pi(keel::min(e0, e1));
+                        const keel::f64 wSpan = keel::abs(e1 - e0);
+                        const keel::f64 dAng = wrapRad2Pi(cursorRad - wLo);
+                        if (dAng <= wSpan || wSpan >= kTwoPi - 1e-9) {
+                            histFallback.found = true;
+                            histFallback.axesNodeId = ax.nodeId;
+                            histFallback.seriesNodeId = sd.nodeId;
+                            histFallback.pointIndex = keel::as<keel::u64>(b);
+                            histFallback.exactX = midDeg;
+                            histFallback.exactY = rv;
+                            histFallback.hasZ = false;
+                            histFallback.hasC = false;
+                            histFallback.rightYAxis = false;
+                            histFallback.seriesColor = binCol;
+                            histFallback.seriesLabel = keel::String::from(sd.label.empty() ? keel::StringRef("Bin") : sd.label);
+                        }
+                    }
+                }
+                continue;
+            }
+
             const keel::usize n = keel::min(sd.x.size(), sd.y.size());
             for (keel::usize i = 0u; i < n; ++i) {
                 const keel::f64 theta = sd.x[i];
                 const keel::f64 rho = sd.y[i];
                 if (!keel::is_finite(theta) || !keel::is_finite(rho)) continue;
+                if (rho < state.rLo || rho > state.rHi * 1.02) continue;
                 keel::f64 rn = keel::clamp((rho - state.rLo) / rSpan, 0.0, 1.35);
                 if (ax.yReverse) {
                     rn = keel::clamp(1.0 - (rho - state.rLo) / rSpan, 0.0, 1.35);
@@ -59,14 +139,27 @@ HitTestResult HitTester::FindNearestPoint(
                     best.exactX = theta / kDegToRad;
                     best.exactY = rho;
                     best.hasZ = false;
-                    best.hasC = false;
+                    best.hasC = (sd.cdataCols == 1u && i < sd.cdata.size() && keel::is_finite(sd.cdata[i]));
+                    best.exactC = best.hasC ? sd.cdata[i] : 0.0;
                     best.rightYAxis = false;
-                    best.seriesColor = sd.color;
+                    if (sd.cdataCols == 1u && i < sd.cdata.size() && !ax.colormapLut.empty() && keel::is_finite(sd.cdata[i])) {
+                        best.seriesColor = SampleColormapLut(ax.colormapLut, sd.cdata[i], clo, chi, 255u);
+                    } else if (sd.cdataCols == 3u && (i * 3u + 2u) < sd.cdata.size()) {
+                        const keel::u8 r8 = keel::as<keel::u8>(keel::clamp(keel::round_i64(sd.cdata[i * 3u + 0u] * 255.0), keel::i64(0), keel::i64(255)));
+                        const keel::u8 g8 = keel::as<keel::u8>(keel::clamp(keel::round_i64(sd.cdata[i * 3u + 1u] * 255.0), keel::i64(0), keel::i64(255)));
+                        const keel::u8 b8 = keel::as<keel::u8>(keel::clamp(keel::round_i64(sd.cdata[i * 3u + 2u] * 255.0), keel::i64(0), keel::i64(255)));
+                        best.seriesColor = Color(r8, g8, b8, 255u);
+                    } else if (sd.kind == ChartKind::Scatter && sd.markerFaceMode == ColorMode::Fixed) {
+                        best.seriesColor = sd.markerFaceColor;
+                    } else {
+                        best.seriesColor = sd.color;
+                    }
                     best.seriesLabel = keel::String::from(sd.label);
                 }
             }
         }
-        return best;
+        if (best.found) return best;
+        return histFallback;
     }
 
     HitTestResult imageFallback;

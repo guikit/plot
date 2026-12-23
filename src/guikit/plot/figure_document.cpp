@@ -205,6 +205,7 @@ SeriesDocument& AxesDocument::AddScatter(keel::StringRef label, keel::ArrayRef<k
     s.x = CopyF64(x);
     s.y = CopyF64(y);
     s.marker = keel::String::from("o");
+    s.lineStyle = LineStyle::None;
     s.markerSize = markerSize;
     s.markerFaceMode = ColorMode::Flat;
     s.faceMode = ColorMode::Auto;
@@ -686,6 +687,7 @@ SeriesDocument& AxesDocument::AddScatter3(
     s.cdata = CopyF64(cdata);
     s.cdataCols = (!cdata.empty() && cdata.size() == x.size() * 3u && x.size() > 3u) ? 3u : 1u;
     s.marker = keel::String::from("o");
+    s.lineStyle = LineStyle::None;
     s.markerSize = markerSize;
     s.markerFaceMode = ColorMode::Flat;
     s.markerEdgeMode = cdata.empty() ? ColorMode::Auto : ColorMode::None;

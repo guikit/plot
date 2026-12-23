@@ -1316,6 +1316,9 @@ void MatrixContourRenderer::DrawScatterAndQuiverSeries(
                     pt_col = WithPlotAlpha(s.markerEdgeColor, alpha);
                 }
 
+                const Color edge_col = (s.markerEdgeMode == ColorMode::Fixed)
+                    ? WithPlotAlpha(s.markerEdgeColor, alpha)
+                    : pt_col;
                 const Color face_col = (s.markerFaceMode == ColorMode::Fixed)
                     ? WithPlotAlpha(s.markerFaceColor, alpha)
                     : Color(pt_col.r, pt_col.g, pt_col.b, keel::as<keel::u8>((keel::as<keel::u32>(alpha) * 190u) / 255u));
@@ -1325,7 +1328,7 @@ void MatrixContourRenderer::DrawScatterAndQuiverSeries(
                     {sx, sy},
                     mk,
                     0.5f * diam,
-                    pt_col,
+                    edge_col,
                     s.markerEdgeMode != ColorMode::None,
                     face_col,
                     fill_marker,

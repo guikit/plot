@@ -659,6 +659,43 @@ AxesSceneView SceneFinalizer::FinalizeAxes(
             le.lineWidth = s.lineWidth;
             le.marker = CloneStr(arena, s.marker);
             le.label = CloneStr(arena, s.label);
+            if (!le.isPatch) {
+                if (s.kind == ChartKind::Scatter) {
+                    le.lineStyle = LineStyle::None;
+                }
+                if (!s.marker.empty()) {
+                    auto sampleScatterCol = [&]() -> Color {
+                        if (s.kind == ChartKind::Scatter && s.cdataCols == 3u && s.cdata.size() >= 3u) {
+                            const keel::u8 r8 = keel::as<keel::u8>(keel::clamp(keel::round_i64(s.cdata[0u] * 255.0), keel::i64(0), keel::i64(255)));
+                            const keel::u8 g8 = keel::as<keel::u8>(keel::clamp(keel::round_i64(s.cdata[1u] * 255.0), keel::i64(0), keel::i64(255)));
+                            const keel::u8 b8 = keel::as<keel::u8>(keel::clamp(keel::round_i64(s.cdata[2u] * 255.0), keel::i64(0), keel::i64(255)));
+                            return Color(r8, g8, b8, 255u);
+                        }
+                        if (s.kind == ChartKind::Scatter && s.cdataCols == 1u && !s.cdata.empty() && !ax.colormapLut.empty()) {
+                            const keel::f64 clo = ax.cLo;
+                            const keel::f64 chi = (ax.cHi > ax.cLo) ? ax.cHi : (clo + 1.0);
+                            return SampleColormapLut(ax.colormapLut, s.cdata[0u], clo, chi, 255u);
+                        }
+                        return s.color;
+                    };
+                    if (s.markerFaceMode == ColorMode::None) {
+                        le.faceMode = ColorMode::None;
+                    } else {
+                        le.faceMode = ColorMode::Fixed;
+                        le.faceColor = (s.markerFaceMode == ColorMode::Fixed) ? s.markerFaceColor : sampleScatterCol();
+                    }
+                    if (s.kind == ChartKind::Scatter) {
+                        if (s.markerEdgeMode == ColorMode::Fixed) {
+                            le.color = s.markerEdgeColor;
+                        } else if (s.markerEdgeMode == ColorMode::None) {
+                            le.color = le.faceColor;
+                            le.lineWidth = 0.0f;
+                        } else {
+                            le.color = sampleScatterCol();
+                        }
+                    }
+                }
+            }
             entries[w++] = le;
         }
         ax.legendEntries = keel::ArrayRef<LegendEntryView>(entries.data(), w);

@@ -281,6 +281,7 @@ void AxesScope::Scatter(keel::StringRef label, keel::ArrayRef<keel::f64> x, keel
     s.marker = opts.marker.empty() ? keel::StringRef("o") : opts.marker;
     s.markerFaceMode = ColorMode::Flat;
     ApplySeriesOptions(s, opts);
+    s.lineStyle = LineStyle::None;
     PushSeries(s);
 }
 

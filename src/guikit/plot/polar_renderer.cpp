@@ -88,6 +88,20 @@ keel::f32 PolarRenderer::ComputeRadiusPx(Rect plotRect, bool showTickLabels) noe
     return 0.5f * minSide - pad;
 }
 
+Vec2 PolarRenderer::PolarToScreen(
+    const AxesSceneView& ax,
+    const AxesInteractiveState& state,
+    Rect plotRect,
+    bool showTickLabels,
+    keel::f64 thetaRad,
+    keel::f64 rVal
+) noexcept {
+    const Vec2 center{plotRect.x + plotRect.w * 0.5f, plotRect.y + plotRect.h * 0.5f};
+    const keel::f32 rad_px = ComputeRadiusPx(plotRect, showTickLabels);
+    if (rad_px <= 0.0f) return center;
+    return polarToScreen(ax, thetaRad, rVal, state.rLo, state.rHi, center, rad_px);
+}
+
 bool PolarRenderer::ScreenToPolar(
     Vec2 pt,
     const AxesSceneView& ax,
@@ -115,7 +129,9 @@ bool PolarRenderer::ScreenToPolar(
     while (theta_rad < 0.0) theta_rad += 2.0 * keel::kPi;
     while (theta_rad >= 2.0 * keel::kPi) theta_rad -= 2.0 * keel::kPi;
     out_theta_deg = keel::rad_to_deg(theta_rad);
-    out_r = state.rLo + (dist / keel::as<keel::f64>(rad_px)) * keel::max(1e-12, state.rHi - state.rLo);
+    const keel::f64 norm_r = dist / keel::as<keel::f64>(rad_px);
+    const keel::f64 eff_norm = ax.yReverse ? (1.0 - norm_r) : norm_r;
+    out_r = state.rLo + eff_norm * keel::max(1e-12, state.rHi - state.rLo);
     return true;
 }
 
@@ -259,17 +275,28 @@ void PolarRenderer::DrawPolarAxes(
                     diam = keel::clamp(keel::as<keel::f32>(keel::sqrt(s.sizes[i])) * 1.15f, 2.0f, 52.0f);
                 }
                 Color pc = WithPlotAlpha(s.color, alpha);
-                if (s.cdataCols == 1u && i < s.cdata.size()) {
+                if (s.cdataCols == 3u && (i * 3u + 2u) < s.cdata.size()) {
+                    const keel::u8 r8 = keel::as<keel::u8>(keel::clamp(keel::round_i64(s.cdata[i * 3u + 0u] * 255.0), keel::i64(0), keel::i64(255)));
+                    const keel::u8 g8 = keel::as<keel::u8>(keel::clamp(keel::round_i64(s.cdata[i * 3u + 1u] * 255.0), keel::i64(0), keel::i64(255)));
+                    const keel::u8 b8 = keel::as<keel::u8>(keel::clamp(keel::round_i64(s.cdata[i * 3u + 2u] * 255.0), keel::i64(0), keel::i64(255)));
+                    pc = Color(r8, g8, b8, alpha);
+                } else if (s.cdataCols == 1u && i < s.cdata.size()) {
                     pc = SampleColormapLut(ax.colormapLut, s.cdata[i], clo, chi, alpha);
                 }
+                const Color edge_col = (s.markerEdgeMode == ColorMode::Fixed)
+                    ? WithPlotAlpha(s.markerEdgeColor, alpha)
+                    : pc;
+                const Color face_col = (s.markerFaceMode == ColorMode::Fixed)
+                    ? WithPlotAlpha(s.markerFaceColor, alpha)
+                    : Color(pc.r, pc.g, pc.b, keel::as<keel::u8>((keel::as<keel::u32>(alpha) * 185u) / 255u));
                 MarkerPainter::DrawMarker(
                     canvas,
                     mp,
                     mk,
                     0.5f * diam,
-                    pc,
+                    edge_col,
                     s.markerEdgeMode != ColorMode::None,
-                    Color(pc.r, pc.g, pc.b, keel::as<keel::u8>((keel::as<keel::u32>(alpha) * 185u) / 255u)),
+                    face_col,
                     s.markerFaceMode != ColorMode::None,
                     keel::max(1.0f, s.lineWidth)
                 );

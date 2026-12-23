@@ -65,15 +65,21 @@ void DrawBasicLegend(
                 );
             }
             if (!le.marker.empty()) {
+                const bool fillMk = (le.faceMode != ColorMode::None);
+                const bool drawEdge = !(le.lineStyle == LineStyle::None && le.lineWidth <= 0.0f && fillMk);
+                const Color mkFill = fillMk
+                    ? le.faceColor.WithAlpha(alpha)
+                    : ((le.lineStyle != LineStyle::None) ? bg : Color(0u, 0u, 0u, 0u));
+                const bool paintFill = fillMk || (le.lineStyle != LineStyle::None);
                 MarkerPainter::DrawMarker(
                     canvas,
                     Vec2(lr.x + 18.0f, cy),
                     le.marker,
                     3.8f,
                     sc,
-                    true,
-                    bg,
-                    false,
+                    drawEdge,
+                    mkFill,
+                    paintFill,
                     1.2f
                 );
             }

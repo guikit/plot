@@ -34,28 +34,43 @@ void DrawDataTipCallout(
     Rect canvasBounds,
     bool isPinned
 ) {
-    if (ax.polar || ax.is3D) return;
-    const keel::f64 yLo = tip.rightY ? st.y2Lo : st.yLo;
-    const keel::f64 yHi = tip.rightY ? st.y2Hi : st.yHi;
-    const bool yLog = tip.rightY ? ax.y2Log : ax.yLog;
-    const bool yRev = tip.rightY ? false : ax.yReverse;
-
-    const Vec2 pt(
-        TickEngine::DataToScreenX(tip.x, st.xLo, st.xHi, ax.xLog, ax.xReverse, box.plotRect),
-        TickEngine::DataToScreenY(tip.y, yLo, yHi, yLog, yRev, box.plotRect)
-    );
+    if (ax.is3D) return;
+    Vec2 pt{};
+    keel::f64 dispDeg = tip.x;
+    if (ax.polar) {
+        pt = PolarRenderer::PolarToScreen(ax, st, box.plotRect, box.showTickLabels, keel::deg_to_rad(tip.x), tip.y);
+        while (dispDeg < 0.0) dispDeg += 360.0;
+        while (dispDeg >= 360.0) dispDeg -= 360.0;
+    } else {
+        const keel::f64 yLo = tip.rightY ? st.y2Lo : st.yLo;
+        const keel::f64 yHi = tip.rightY ? st.y2Hi : st.yHi;
+        const bool yLog = tip.rightY ? ax.y2Log : ax.yLog;
+        const bool yRev = tip.rightY ? false : ax.yReverse;
+        pt = Vec2(
+            TickEngine::DataToScreenX(tip.x, st.xLo, st.xHi, ax.xLog, ax.xReverse, box.plotRect),
+            TickEngine::DataToScreenY(tip.y, yLo, yHi, yLog, yRev, box.plotRect)
+        );
+    }
     if (!box.plotRect.Contains(pt)) return;
 
     const Color accent = tip.color;
     const Color dotRing = Color::BestTextColor(accent).WithAlpha(245u);
     canvas.DrawRoundRect(Rect(pt.x - 4.5f, pt.y - 4.5f, 9.0f, 9.0f), 4.5f, accent, dotRing, 1.5f);
 
-    const keel::String line1 = tip.label.empty()
-        ? keel::format("X: {}", TickEngine::FormatValueCompact(tip.x))
-        : keel::format("{}  [#{}]", tip.label, tip.pointIndex + 1u);
-    const keel::String line2 = tip.label.empty()
-        ? keel::format("Y: {}", TickEngine::FormatValueCompact(tip.y))
-        : keel::format("X: {}   Y: {}", TickEngine::FormatValueCompact(tip.x), TickEngine::FormatValueCompact(tip.y));
+    const keel::String line1 = ax.polar
+        ? (tip.label.empty()
+            ? keel::format("Theta: {}\xC2\xB0", TickEngine::FormatValueCompact(dispDeg))
+            : keel::format("{}  [#{}]", tip.label, tip.pointIndex + 1u))
+        : (tip.label.empty()
+            ? keel::format("X: {}", TickEngine::FormatValueCompact(tip.x))
+            : keel::format("{}  [#{}]", tip.label, tip.pointIndex + 1u));
+    const keel::String line2 = ax.polar
+        ? (tip.label.empty()
+            ? keel::format("R: {}", TickEngine::FormatValueCompact(tip.y))
+            : keel::format("Theta: {}\xC2\xB0   R: {}", TickEngine::FormatValueCompact(dispDeg), TickEngine::FormatValueCompact(tip.y)))
+        : (tip.label.empty()
+            ? keel::format("Y: {}", TickEngine::FormatValueCompact(tip.y))
+            : keel::format("X: {}   Y: {}", TickEngine::FormatValueCompact(tip.x), TickEngine::FormatValueCompact(tip.y)));
     const keel::String line3 = tip.hasC
         ? keel::format("Val: {}", TickEngine::FormatValueCompact(tip.c))
         : (tip.hasZ ? keel::format("Z: {}", TickEngine::FormatValueCompact(tip.z)) : keel::String{});
@@ -1351,6 +1366,26 @@ FigureCanvasResponse FigureCanvas::Render(
                 m_hoverAxesId = ax.nodeId;
                 out.hoverIsPolar = true;
             }
+            if (m_tool == PlotTool::DataCursor) {
+                const HitTestResult localHit = HitTester::FindNearestPoint(ax, *st, box.plotRect, mouse, 24.0f, box.showTickLabels);
+                if (localHit.found) {
+                    m_hasHoverTip = true;
+                    m_hoverTip.axesNodeId = ax.nodeId;
+                    m_hoverTip.seriesNodeId = localHit.seriesNodeId;
+                    m_hoverTip.pointIndex = localHit.pointIndex;
+                    m_hoverTip.x = localHit.exactX;
+                    m_hoverTip.y = localHit.exactY;
+                    m_hoverTip.z = localHit.exactZ;
+                    m_hoverTip.c = localHit.exactC;
+                    m_hoverTip.hasZ = localHit.hasZ;
+                    m_hoverTip.hasC = localHit.hasC;
+                    m_hoverTip.rightY = localHit.rightYAxis;
+                    m_hoverTip.color = localHit.seriesColor;
+                    m_hoverTip.label = localHit.seriesLabel.clone();
+                } else {
+                    m_hasHoverTip = false;
+                }
+            }
         } else if (box.plotRect.Contains(mouse) && !ax.polar && !ax.is3D) {
             m_hasHoverReadout = true;
             m_hoverAxesId = ax.nodeId;
@@ -1462,7 +1497,7 @@ FigureCanvasResponse FigureCanvas::Render(
                         m_pinnedTips.push_back(m_hoverTip.clone());
                         pinnedLocally = true;
                         ui.RequestRepaint(2);
-                    } else if (!ax.polar && !ax.is3D) {
+                    } else if (!ax.is3D) {
                         const HitTestResult clickHit = HitTester::FindNearestPoint(ax, *st, box.plotRect, mouse, 28.0f, box.showTickLabels);
                         if (clickHit.found) {
                             if (!shift) m_pinnedTips.clear();
