@@ -1165,8 +1165,8 @@ struct BakedAxisSubWindow {
     if (!IsDarkFigureSurface(surfaceBg)) {
         return c;
     }
-    const keel::u8 mx = (c.r > c.g) ? ((c.r > c.b) ? c.r : c.b) : ((c.g > c.b) ? c.g : c.b);
-    const keel::u8 mn = (c.r < c.g) ? ((c.r < c.b) ? c.r : c.b) : ((c.g < c.b) ? c.g : c.b);
+    const keel::u32 mx = keel::as<keel::u32>((c.r > c.g) ? ((c.r > c.b) ? c.r : c.b) : ((c.g > c.b) ? c.g : c.b));
+    const keel::u32 mn = keel::as<keel::u32>((c.r < c.g) ? ((c.r < c.b) ? c.r : c.b) : ((c.g < c.b) ? c.g : c.b));
     if ((mx - mn) <= 12u && mx <= 55u) {
         return Color(226u, 232u, 240u, c.a);
     }
