@@ -32,6 +32,36 @@ struct TriBool {
     return opts.isMultiSubplotOverview && opts.scene != nullptr && opts.scene->axes.size() > 1u;
 }
 
+[[nodiscard]] bool AxesHasColormapData(const AxesSceneView& ax) noexcept {
+    if (ax.isHeatmap || ax.colorbarVisible) return true;
+    for (keel::usize i = 0u; i < ax.series.size(); ++i) {
+        const SeriesSceneView& s = ax.series[i];
+        if (s.kind == ChartKind::Surface ||
+            s.kind == ChartKind::Contour ||
+            s.kind == ChartKind::Heatmap ||
+            s.kind == ChartKind::ImageIndexed ||
+            s.kind == ChartKind::Histogram2 ||
+            (!s.cdata.empty() && s.cdataCols != 3u)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+[[nodiscard]] const AxesSceneView* ResolveColormapReferenceAxes(const FigureToolbarOptions& opts) noexcept {
+    if (opts.activeAxes != nullptr && (!UseMultiSubplotScope(opts) || AxesHasColormapData(*opts.activeAxes))) {
+        return opts.activeAxes;
+    }
+    if (opts.scene != nullptr) {
+        for (keel::usize i = 0u; i < opts.scene->axes.size(); ++i) {
+            if (AxesHasColormapData(opts.scene->axes[i])) {
+                return &opts.scene->axes[i];
+            }
+        }
+    }
+    return opts.activeAxes;
+}
+
 template <typename FilterFn, typename ValueFn>
 [[nodiscard]] TriBool AggregateAxesBool(
     const FigureToolbarOptions& opts,
@@ -808,21 +838,31 @@ void RenderDecorationMenu(
 
         menu.Section("ANNOTATIONS");
         if (!isHeatmap) {
-            bool leg = ax->legendVisible;
+            const TriBool legTb = AggregateAxesBool(
+                opts,
+                [](const AxesSceneView& a) noexcept { return !a.isHeatmap; },
+                [](const AxesSceneView& a) noexcept { return a.legendVisible; }
+            );
+            bool leg = legTb.value;
             if (menu.Checkbox("Legend", leg, {.keepOpen = true}).changed) {
                 FigureStylePatch p;
                 p.op = FigurePatchOp::SetLegendVisible;
-                p.boolParam = leg;
+                p.boolParam = legTb.mixed ? true : leg;
                 EmitPatch(cb, p);
             }
-            bool legBox = ax->legendBoxOn;
-            if (menu.Checkbox("Legend Box", legBox, {.disabled = !ax->legendVisible, .keepOpen = true}).changed) {
+            const TriBool legBoxTb = AggregateAxesBool(
+                opts,
+                [](const AxesSceneView& a) noexcept { return !a.isHeatmap; },
+                [](const AxesSceneView& a) noexcept { return a.legendBoxOn; }
+            );
+            bool legBox = legBoxTb.value;
+            if (menu.Checkbox("Legend Box", legBox, {.disabled = !(legTb.value || legTb.mixed), .keepOpen = true}).changed) {
                 FigureStylePatch p;
                 p.op = FigurePatchOp::SetLegendBox;
-                p.boolParam = legBox;
+                p.boolParam = legBoxTb.mixed ? true : legBox;
                 EmitPatch(cb, p);
             }
-            if (auto legLoc = menu.SubMenu("Legend Location", {.disabled = !ax->legendVisible})) {
+            if (auto legLoc = menu.SubMenu("Legend Location", {.disabled = !(legTb.value || legTb.mixed)})) {
                 static constexpr keel::StringRef kLegIds[] = {
                     "best", "northeast", "northwest", "southeast", "southwest",
                     "north", "south", "east", "west", "eastoutside", "southoutside"
@@ -843,14 +883,28 @@ void RenderDecorationMenu(
             }
         }
 
-        bool cbVis = ax->colorbarVisible;
+        bool anyCmapAxes = false;
+        if (UseMultiSubplotScope(opts)) {
+            for (keel::usize i = 0u; i < opts.scene->axes.size(); ++i) {
+                if (AxesHasColormapData(opts.scene->axes[i])) {
+                    anyCmapAxes = true;
+                    break;
+                }
+            }
+        }
+        const TriBool cbTb = anyCmapAxes
+            ? AggregateAxesBool(opts, AxesHasColormapData, [](const AxesSceneView& a) noexcept { return a.colorbarVisible; })
+            : AggregateAxesBool(opts, [](const AxesSceneView&) noexcept { return true; }, [](const AxesSceneView& a) noexcept { return a.colorbarVisible; });
+        bool cbVis = cbTb.value;
         if (menu.Checkbox("Colorbar", cbVis, {.keepOpen = true}).changed) {
             FigureStylePatch p;
             p.op = FigurePatchOp::SetColorbarVisible;
-            p.boolParam = cbVis;
+            p.boolParam = cbTb.mixed ? true : cbVis;
             EmitPatch(cb, p);
         }
-        if (auto cbLoc = menu.SubMenu("Colorbar Location", {.disabled = !ax->colorbarVisible})) {
+        const AxesSceneView* cbRefAx = ResolveColormapReferenceAxes(opts);
+        const bool cbLocEnabled = UseMultiSubplotScope(opts) ? (cbTb.value || cbTb.mixed) : (cbRefAx != nullptr && cbRefAx->colorbarVisible);
+        if (auto cbLoc = menu.SubMenu("Colorbar Location", {.disabled = !cbLocEnabled})) {
             static constexpr keel::StringRef kCbIds[] = {
                 "eastoutside", "westoutside", "northoutside", "southoutside"
             };
@@ -858,7 +912,7 @@ void RenderDecorationMenu(
                 "East Outside", "West Outside", "North Outside", "South Outside"
             };
             for (keel::usize i = 0u; i < 4u; ++i) {
-                const bool cur = ax->colorbarLocation.equals_ignore_ascii_case(kCbIds[i]);
+                const bool cur = (cbRefAx != nullptr) && cbRefAx->colorbarLocation.equals_ignore_ascii_case(kCbIds[i]);
                 if (cbLoc.Item(kCbLabels[i], {.checked = cur, .hasCheck = true, .isRadio = true})) {
                     FigureStylePatch p;
                     p.op = FigurePatchOp::SetColorbarLocation;
@@ -1005,7 +1059,7 @@ void RenderColormapPopover(
     const FigureToolbarOptions& opts,
     const FigureToolbarCallbacks& cb
 ) {
-    const AxesSceneView* ax = opts.activeAxes;
+    const AxesSceneView* ax = ResolveColormapReferenceAxes(opts);
     const bool hasAxes = (ax != nullptr);
     const keel::StringRef curName = (hasAxes && !ax->colormapName.empty()) ? ax->colormapName : keel::StringRef("parula");
     const bool curRev = hasAxes && ax->colormapReversed;

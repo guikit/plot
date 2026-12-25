@@ -207,6 +207,67 @@ AxesSceneView SceneFinalizer::FinalizeAxes(
     }
     ax.gridMinor = ax.xMinorGrid || ax.yMinorGrid || ax.zMinorGrid;
     if (interactiveState != nullptr) {
+        if (interactiveState->hasVisibleOverride) {
+            ax.visible = interactiveState->overrideAxesVisible;
+        }
+        if (interactiveState->hasBoxOverride) {
+            ax.boxOn = interactiveState->overrideBoxOn;
+        }
+        if (interactiveState->overrideReverseMask != 0u) {
+            const keel::u8 rm = interactiveState->overrideReverseMask;
+            const keel::u8 rv = interactiveState->overrideReverseValueMask;
+            if ((rm & kAxisMaskX) != 0u) ax.xReverse = (rv & kAxisMaskX) != 0u;
+            if ((rm & kAxisMaskY) != 0u) ax.yReverse = (rv & kAxisMaskY) != 0u;
+            if ((rm & kAxisMaskZ) != 0u) ax.zReverse = (rv & kAxisMaskZ) != 0u;
+        }
+        if (!ax.polar && !ax.isHeatmap && interactiveState->overrideLogMask != 0u) {
+            const keel::u8 lm = interactiveState->overrideLogMask;
+            const keel::u8 lv = interactiveState->overrideLogValueMask;
+            if ((lm & kAxisMaskX) != 0u) { ax.xLog = (lv & kAxisMaskX) != 0u; ax.hasExplicitXLim = false; }
+            if ((lm & kAxisMaskY) != 0u) { ax.yLog = (lv & kAxisMaskY) != 0u; ax.hasExplicitYLim = false; }
+            if ((lm & kAxisMaskY2) != 0u) { ax.y2Log = (lv & kAxisMaskY2) != 0u; ax.hasExplicitY2Lim = false; }
+            if ((lm & kAxisMaskZ) != 0u) { ax.zLog = (lv & kAxisMaskZ) != 0u; ax.hasExplicitZLim = false; }
+        }
+        if (interactiveState->hasAspectOverride) {
+            const AxesAspectPreset p = interactiveState->overrideAspectPreset;
+            ax.aspectPreset = p;
+            ax.hasDataAspect = false;
+            ax.hasPba = false;
+            ax.tightLimits = false;
+            if (p == AxesAspectPreset::Equal) {
+                ax.hasDataAspect = true;
+                ax.darX = ax.darY = ax.darZ = 1.0;
+            } else if (p == AxesAspectPreset::Square) {
+                ax.hasPba = true;
+                ax.pbaX = ax.pbaY = ax.pbaZ = 1.0;
+            } else if (p == AxesAspectPreset::Tight) {
+                ax.tightLimits = true;
+            } else if (p == AxesAspectPreset::Image) {
+                ax.hasDataAspect = true;
+                ax.darX = ax.darY = ax.darZ = 1.0;
+                ax.tightLimits = true;
+            }
+        }
+        keel::u8 fitTightMask = 0u;
+        if (interactiveState->hasFitTightOverride) {
+            fitTightMask = interactiveState->fitTightAxisMask;
+            if ((fitTightMask & kAxisMaskX) != 0u) ax.hasExplicitXLim = false;
+            if ((fitTightMask & kAxisMaskY) != 0u) ax.hasExplicitYLim = false;
+            if ((fitTightMask & kAxisMaskY2) != 0u) ax.hasExplicitY2Lim = false;
+            if ((fitTightMask & kAxisMaskZ) != 0u) ax.hasExplicitZLim = false;
+            if ((fitTightMask & kAxisMaskR) != 0u) ax.hasExplicitRLim = false;
+            if ((fitTightMask & kAxisMaskAll) == kAxisMaskAll) {
+                ax.tightLimits = true;
+            }
+        }
+        if (ax.polar) {
+            if (interactiveState->hasPolarClockwiseOverride) {
+                ax.thetaClockwise = interactiveState->overridePolarClockwise;
+            }
+            if (!interactiveState->polarZeroLocOverride.empty()) {
+                ax.thetaZeroLoc = interactiveState->polarZeroLocOverride.as_ref();
+            }
+        }
         if (interactiveState->hasGridOverride) {
             ax.xGrid = interactiveState->overrideMajorGrid;
             ax.yGrid = interactiveState->overrideMajorGrid;
@@ -216,15 +277,73 @@ AxesSceneView SceneFinalizer::FinalizeAxes(
             ax.yMinorGrid = interactiveState->overrideMinorGrid;
             ax.zMinorGrid = interactiveState->overrideMinorGrid;
         }
+        if (interactiveState->gridMajorOverrideMask != 0u) {
+            const keel::u8 gm = interactiveState->gridMajorOverrideMask;
+            const keel::u8 gv = interactiveState->gridMajorOverrideValues;
+            if ((gm & kAxisMaskX) != 0u) ax.xGrid = (gv & kAxisMaskX) != 0u;
+            if ((gm & kAxisMaskY) != 0u) ax.yGrid = (gv & kAxisMaskY) != 0u;
+            if ((gm & kAxisMaskZ) != 0u) ax.zGrid = (gv & kAxisMaskZ) != 0u;
+        }
+        if (interactiveState->gridMinorOverrideMask != 0u) {
+            const keel::u8 nm = interactiveState->gridMinorOverrideMask;
+            const keel::u8 nv = interactiveState->gridMinorOverrideValues;
+            if ((nm & kAxisMaskX) != 0u) ax.xMinorGrid = (nv & kAxisMaskX) != 0u;
+            if ((nm & kAxisMaskY) != 0u) ax.yMinorGrid = (nv & kAxisMaskY) != 0u;
+            if ((nm & kAxisMaskZ) != 0u) ax.zMinorGrid = (nv & kAxisMaskZ) != 0u;
+        }
+        ax.gridMinor = ax.xMinorGrid || ax.yMinorGrid || ax.zMinorGrid;
+        if (interactiveState->hasGridStyleOverride) {
+            ax.gridLineStyle = interactiveState->overrideGridStyle;
+        }
+        if (interactiveState->hasGridAlphaOverride) {
+            ax.gridAlpha = interactiveState->overrideGridAlpha;
+        }
+        if (interactiveState->labelVisOverrideMask != 0u) {
+            const keel::u8 lvm = interactiveState->labelVisOverrideMask;
+            const keel::u8 lvv = interactiveState->labelVisOverrideValues;
+            const keel::u8 bTitle = keel::as<keel::u8>(1u << keel::to_underlying(PlotLabelSlot::Title));
+            const keel::u8 bX = keel::as<keel::u8>(1u << keel::to_underlying(PlotLabelSlot::XLabel));
+            const keel::u8 bY = keel::as<keel::u8>(1u << keel::to_underlying(PlotLabelSlot::YLabel));
+            const keel::u8 bY2 = keel::as<keel::u8>(1u << keel::to_underlying(PlotLabelSlot::Y2Label));
+            const keel::u8 bZ = keel::as<keel::u8>(1u << keel::to_underlying(PlotLabelSlot::ZLabel));
+            if ((lvm & bTitle) != 0u) ax.titleVisible = (lvv & bTitle) != 0u;
+            if ((lvm & bX) != 0u) ax.xLabelVisible = (lvv & bX) != 0u;
+            if ((lvm & bY) != 0u) ax.yLabelVisible = (lvv & bY) != 0u;
+            if ((lvm & bY2) != 0u) ax.y2LabelVisible = (lvv & bY2) != 0u;
+            if ((lvm & bZ) != 0u) ax.zLabelVisible = (lvv & bZ) != 0u;
+        }
+        if (interactiveState->hasCellLabelsOverride) {
+            ax.cellLabelVisible = interactiveState->overrideCellLabelsVisible;
+        }
         if (interactiveState->hasLegendOverride) {
             ax.legendVisible = interactiveState->overrideLegendVisible;
+        }
+        if (interactiveState->hasLegendBoxOverride) {
+            ax.legendBoxOn = interactiveState->overrideLegendBoxOn;
+        }
+        if (!interactiveState->legendLocationOverride.empty()) {
+            ax.legendLocation = interactiveState->legendLocationOverride.as_ref();
         }
         if (interactiveState->hasColorbarOverride) {
             ax.colorbarVisible = interactiveState->overrideColorbarVisible;
         }
+        if (!interactiveState->colorbarLocationOverride.empty()) {
+            ax.colorbarLocation = interactiveState->colorbarLocationOverride.as_ref();
+        }
         if (!interactiveState->colormapOverride.empty()) {
             ax.colormapName = interactiveState->colormapOverride.as_ref();
             ax.colormapLut = {};
+        }
+        if (interactiveState->hasColormapReversedOverride) {
+            ax.colormapReversed = interactiveState->overrideColormapReversed;
+            ax.colormapLut = {};
+        }
+        if (interactiveState->climOverrideMode == 1u) {
+            ax.hasExplicitCLim = false;
+            ax.climAuto = true;
+        } else if (interactiveState->climOverrideMode == 2u) {
+            ax.hasExplicitCLim = false;
+            ax.climAuto = false;
         }
     }
 
@@ -573,50 +692,80 @@ AxesSceneView SceneFinalizer::FinalizeAxes(
     }
 
     // 2. Apply auto-limits when explicit limits are not supplied.
+    const keel::u8 fitTightMask = (interactiveState != nullptr && interactiveState->hasFitTightOverride)
+        ? interactiveState->fitTightAxisMask
+        : 0u;
     const bool imageOnlyTight = (hasImage && !hasNonImage);
-    const bool usePad = !ax.tightLimits && !imageOnlyTight && !ax.isHeatmap;
+    const bool usePadX = !ax.tightLimits && ((fitTightMask & kAxisMaskX) == 0u) && !imageOnlyTight && !ax.isHeatmap;
+    const bool usePadY = !ax.tightLimits && ((fitTightMask & kAxisMaskY) == 0u) && !imageOnlyTight && !ax.isHeatmap;
+    const bool usePadY2 = !ax.tightLimits && ((fitTightMask & kAxisMaskY2) == 0u);
+    const bool usePadZ = !ax.tightLimits && ((fitTightMask & kAxisMaskZ) == 0u);
+    const bool usePadR = !ax.tightLimits && ((fitTightMask & kAxisMaskR) == 0u);
     if (!ax.hasExplicitXLim) {
-        FinalizeRange(rx, ax.xLog, !hasBarLike && usePad, ax.autoXLo, ax.autoXHi);
+        FinalizeRange(rx, ax.xLog, !hasBarLike && usePadX, ax.autoXLo, ax.autoXHi);
         ax.xLo = ax.autoXLo;
         ax.xHi = ax.autoXHi;
     } else if (!hasCallerAutoX) {
-        FinalizeRange(rx, ax.xLog, !hasBarLike && usePad, ax.autoXLo, ax.autoXHi);
+        FinalizeRange(rx, ax.xLog, !hasBarLike && usePadX, ax.autoXLo, ax.autoXHi);
     }
     if (!ax.hasExplicitYLim) {
-        FinalizeRange(ry, ax.yLog, usePad, ax.autoYLo, ax.autoYHi);
+        FinalizeRange(ry, ax.yLog, usePadY, ax.autoYLo, ax.autoYHi);
         ax.yLo = ax.autoYLo;
         ax.yHi = ax.autoYHi;
     } else if (!hasCallerAutoY) {
-        FinalizeRange(ry, ax.yLog, usePad, ax.autoYLo, ax.autoYHi);
+        FinalizeRange(ry, ax.yLog, usePadY, ax.autoYLo, ax.autoYHi);
     }
     if (!ax.hasExplicitY2Lim && ax.yyEnabled) {
-        FinalizeRange(ry2, ax.y2Log, !ax.tightLimits, ax.autoY2Lo, ax.autoY2Hi);
+        FinalizeRange(ry2, ax.y2Log, usePadY2, ax.autoY2Lo, ax.autoY2Hi);
         ax.y2Lo = ax.autoY2Lo;
         ax.y2Hi = ax.autoY2Hi;
     } else if (ax.yyEnabled && !hasCallerAutoY2) {
-        FinalizeRange(ry2, ax.y2Log, !ax.tightLimits, ax.autoY2Lo, ax.autoY2Hi);
+        FinalizeRange(ry2, ax.y2Log, usePadY2, ax.autoY2Lo, ax.autoY2Hi);
     }
     if (!ax.hasExplicitZLim && (ax.is3D || rz.valid)) {
-        FinalizeRange(rz, ax.zLog, !ax.tightLimits, ax.autoZLo, ax.autoZHi);
+        FinalizeRange(rz, ax.zLog, usePadZ, ax.autoZLo, ax.autoZHi);
         ax.zLo = ax.autoZLo;
         ax.zHi = ax.autoZHi;
     } else if (ax.is3D && !hasCallerAutoZ) {
-        FinalizeRange(rz, ax.zLog, !ax.tightLimits, ax.autoZLo, ax.autoZHi);
+        FinalizeRange(rz, ax.zLog, usePadZ, ax.autoZLo, ax.autoZHi);
     }
     if (!ax.hasExplicitRLim && ax.polar) {
         RangeAccum rrPos = rr;
         rrPos.Include(0.0, false);
-        FinalizeRange(rrPos, false, !ax.tightLimits, ax.autoRLo, ax.autoRHi);
+        FinalizeRange(rrPos, false, usePadR, ax.autoRLo, ax.autoRHi);
         ax.autoRLo = 0.0;
         ax.rLo = 0.0;
         ax.rHi = ax.autoRHi;
     } else if (ax.polar && !hasCallerAutoR) {
         RangeAccum rrPos = rr;
         rrPos.Include(0.0, false);
-        FinalizeRange(rrPos, false, !ax.tightLimits, ax.autoRLo, ax.autoRHi);
+        FinalizeRange(rrPos, false, usePadR, ax.autoRLo, ax.autoRHi);
         ax.autoRLo = 0.0;
     }
-    if (!ax.hasExplicitCLim && rc.valid) {
+    if (interactiveState != nullptr && interactiveState->climOverrideMode == 2u) {
+        if (!rc.valid) {
+            for (keel::usize i = 0u; i < nSeries; ++i) {
+                const SeriesSceneView& s = outSeries[i];
+                if (!s.visible) continue;
+                const bool hasColorDataKind =
+                    (s.kind == ChartKind::Surface || s.kind == ChartKind::Contour ||
+                     s.kind == ChartKind::ImageIndexed || s.kind == ChartKind::Heatmap);
+                if (hasColorDataKind && keel::is_finite(s.cMin) && keel::is_finite(s.cMax) && s.cMax > s.cMin) {
+                    rc.Include(s.cMin);
+                    rc.Include(s.cMax);
+                }
+            }
+        }
+        if (rc.valid) {
+            ax.cLo = rc.lo;
+            ax.cHi = (rc.hi > rc.lo) ? rc.hi : (rc.lo + 1.0);
+        } else {
+            ax.cLo = 0.0;
+            ax.cHi = 1.0;
+        }
+        ax.hasExplicitCLim = true;
+        ax.climAuto = false;
+    } else if (!ax.hasExplicitCLim && rc.valid) {
         ax.cLo = rc.lo;
         ax.cHi = (rc.hi > rc.lo) ? rc.hi : (rc.lo + 1.0);
     }

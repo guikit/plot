@@ -13,6 +13,7 @@ namespace {
 struct PooledCanvasState {
     keel::u64 key = 0u;
     keel::UniquePtr<FigureCanvas> canvas{};
+    keel::i32 focusedAxesId = -1;
     keel::u64 lastTouchEpoch = 0u;
 };
 
@@ -21,19 +22,27 @@ struct ScopeCanvasRegistry {
     keel::u64 epoch = 0u;
     keel::u64 lastSweepEpoch = 0u;
 
-    FigureCanvas& Acquire(keel::u64 key) {
+    [[nodiscard]] PooledCanvasState* Find(keel::u64 key) noexcept {
+        for (keel::usize i = 0u; i < entries.size(); ++i) {
+            if (entries[i].key == key) {
+                return &entries[i];
+            }
+        }
+        return nullptr;
+    }
+
+    PooledCanvasState& Acquire(keel::u64 key) {
         ++epoch;
         for (keel::usize i = 0u; i < entries.size(); ++i) {
             if (entries[i].key == key) {
                 entries[i].lastTouchEpoch = epoch;
-                return *entries[i].canvas;
+                return entries[i];
             }
         }
         PooledCanvasState st;
         st.key = key;
         st.canvas = keel::make_unique<FigureCanvas>();
         st.lastTouchEpoch = epoch;
-        FigureCanvas* ptr = st.canvas.get();
         entries.push_back(keel::move(st));
 
         // Periodically sweep closed immediate-mode plots so destroyed tabs never leak memory.
@@ -48,7 +57,12 @@ struct ScopeCanvasRegistry {
                 }
             }
         }
-        return *ptr;
+        for (keel::usize i = 0u; i < entries.size(); ++i) {
+            if (entries[i].key == key) {
+                return entries[i];
+            }
+        }
+        return entries.back();
     }
 };
 
@@ -1013,12 +1027,43 @@ void FigureScope::FinalizeAndRender() {
     fig.axes = axesViews.as_ref();
     fig.annotations = m_annotations.as_ref();
 
-    FigureCanvas& canvas = GetRegistry().Acquire(m_stateKey);
+    PooledCanvasState& entry = GetRegistry().Acquire(m_stateKey);
+    FigureCanvas& canvas = *entry.canvas;
+    if (fig.axes.size() <= 1u) {
+        entry.focusedAxesId = -1;
+    } else if (entry.focusedAxesId >= 0) {
+        bool foundFocused = false;
+        for (keel::usize i = 0u; i < fig.axes.size(); ++i) {
+            if (fig.axes[i].nodeId == entry.focusedAxesId) {
+                foundFocused = true;
+                break;
+            }
+        }
+        if (!foundFocused) entry.focusedAxesId = -1;
+    }
+
     FigureCanvasOptions copts;
     copts.showToolbar = m_opts.showToolbar;
+    copts.focusedAxesId = entry.focusedAxesId;
     copts.width = m_opts.width;
     copts.height = m_opts.height;
     copts.border = m_opts.border;
+    if (fig.axes.size() > 1u) {
+        const keel::u64 stateKey = m_stateKey;
+        copts.onFocusSubplot = [stateKey](keel::i32 aid) {
+            if (PooledCanvasState* st = GetRegistry().Find(stateKey)) {
+                st->focusedAxesId = aid;
+                st->canvas->SetActiveAxesId(aid);
+                st->canvas->InvalidateCache();
+            }
+        };
+        copts.onShowAllSubplots = [stateKey]() {
+            if (PooledCanvasState* st = GetRegistry().Find(stateKey)) {
+                st->focusedAxesId = -1;
+                st->canvas->InvalidateCache();
+            }
+        };
+    }
     keel::discard(canvas.Render(ui, fig, copts));
 }
 

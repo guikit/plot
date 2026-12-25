@@ -32,6 +32,22 @@ keel::Atomic<keel::u64> g_nextCanvasLayerInstanceId{1u};
     return g_nextCanvasLayerInstanceId.fetch_add(1u, keel::MemoryOrder::Relaxed);
 }
 
+[[nodiscard]] bool AxesUsesColormap(const AxesSceneView& ax) noexcept {
+    if (ax.isHeatmap || ax.colorbarVisible) return true;
+    for (keel::usize i = 0u; i < ax.series.size(); ++i) {
+        const SeriesSceneView& s = ax.series[i];
+        if (s.kind == ChartKind::Surface ||
+            s.kind == ChartKind::Contour ||
+            s.kind == ChartKind::Heatmap ||
+            s.kind == ChartKind::ImageIndexed ||
+            s.kind == ChartKind::Histogram2 ||
+            (!s.cdata.empty() && s.cdataCols != 3u)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void DrawDataTipCallout(
     ICanvas& canvas,
     const UiTheme& theme,
@@ -722,9 +738,61 @@ void HashSingleAxesForCache(keel::Fnv1aHasher& h, const AxesSceneView& ax) noexc
     }
 }
 
+void HashAxesLocalStyleOverrides(keel::Fnv1aHasher& h, const AxesInteractiveState& s) noexcept {
+    h.add_int(s.hasGridOverride ? 1 : 0);
+    h.add_int(s.overrideMajorGrid ? 1 : 0);
+    h.add_int(s.overrideMinorGrid ? 1 : 0);
+    h.add_int(s.gridMajorOverrideMask);
+    h.add_int(s.gridMajorOverrideValues);
+    h.add_int(s.gridMinorOverrideMask);
+    h.add_int(s.gridMinorOverrideValues);
+    h.add_int(s.hasGridStyleOverride ? 1 : 0);
+    h.add_int(keel::to_underlying(s.overrideGridStyle));
+    h.add_int(s.hasGridAlphaOverride ? 1 : 0);
+    h.add_int(keel::round_i64(keel::as<keel::f64>(s.overrideGridAlpha) * 1000.0));
+    h.add_int(s.hasVisibleOverride ? 1 : 0);
+    h.add_int(s.overrideAxesVisible ? 1 : 0);
+    h.add_int(s.hasBoxOverride ? 1 : 0);
+    h.add_int(s.overrideBoxOn ? 1 : 0);
+    h.add_int(s.overrideReverseMask);
+    h.add_int(s.overrideReverseValueMask);
+    h.add_int(s.overrideLogMask);
+    h.add_int(s.overrideLogValueMask);
+    h.add_int(s.hasAspectOverride ? 1 : 0);
+    h.add_int(keel::to_underlying(s.overrideAspectPreset));
+    h.add_int(s.hasFitTightOverride ? 1 : 0);
+    h.add_int(s.fitTightAxisMask);
+    h.add_int(s.hasPolarClockwiseOverride ? 1 : 0);
+    h.add_int(s.overridePolarClockwise ? 1 : 0);
+    h.add_int(s.polarZeroLocOverride.size());
+    h.add_bytes(s.polarZeroLocOverride.data(), s.polarZeroLocOverride.size());
+    h.add_int(s.labelVisOverrideMask);
+    h.add_int(s.labelVisOverrideValues);
+    h.add_int(s.hasCellLabelsOverride ? 1 : 0);
+    h.add_int(s.overrideCellLabelsVisible ? 1 : 0);
+    h.add_int(s.hasLegendOverride ? 1 : 0);
+    h.add_int(s.overrideLegendVisible ? 1 : 0);
+    h.add_int(s.hasLegendBoxOverride ? 1 : 0);
+    h.add_int(s.overrideLegendBoxOn ? 1 : 0);
+    h.add_int(s.legendLocationOverride.size());
+    h.add_bytes(s.legendLocationOverride.data(), s.legendLocationOverride.size());
+    h.add_int(s.hasColorbarOverride ? 1 : 0);
+    h.add_int(s.overrideColorbarVisible ? 1 : 0);
+    h.add_int(s.colorbarLocationOverride.size());
+    h.add_bytes(s.colorbarLocationOverride.data(), s.colorbarLocationOverride.size());
+    h.add_int(s.colormapOverride.size());
+    h.add_bytes(s.colormapOverride.data(), s.colormapOverride.size());
+    h.add_int(s.hasColormapReversedOverride ? 1 : 0);
+    h.add_int(s.overrideColormapReversed ? 1 : 0);
+    h.add_int(s.climOverrideMode);
+    h.add_int(s.hiddenSeriesIds.size());
+    for (keel::usize i = 0u; i < s.hiddenSeriesIds.size(); ++i) {
+        h.add_int(s.hiddenSeriesIds[i]);
+    }
+}
+
 void HashAxesStateForCache(keel::Fnv1aHasher& h, const AxesInteractiveState& s) noexcept {
     h.add_int(s.axesNodeId);
-    h.add_int(s.hiddenSeriesIds.size());
     h.add_bytes(&s.xLo, sizeof(keel::f64));
     h.add_bytes(&s.xHi, sizeof(keel::f64));
     h.add_bytes(&s.yLo, sizeof(keel::f64));
@@ -740,15 +808,8 @@ void HashAxesStateForCache(keel::Fnv1aHasher& h, const AxesInteractiveState& s) 
     h.add_bytes(&s.zoom3D, sizeof(keel::f64));
     h.add_bytes(&s.pan3DX, sizeof(keel::f64));
     h.add_bytes(&s.pan3DY, sizeof(keel::f64));
-    h.add_int(s.hasGridOverride ? 1 : 0);
-    h.add_int(s.overrideMajorGrid ? 1 : 0);
-    h.add_int(s.overrideMinorGrid ? 1 : 0);
-    h.add_int(s.hasLegendOverride ? 1 : 0);
-    h.add_int(s.overrideLegendVisible ? 1 : 0);
-    h.add_int(s.hasColorbarOverride ? 1 : 0);
-    h.add_int(s.overrideColorbarVisible ? 1 : 0);
     h.add_int(s.autoFitMask);
-    h.add_bytes(s.colormapOverride.data(), s.colormapOverride.size());
+    HashAxesLocalStyleOverrides(h, s);
 }
 
 [[nodiscard]] bool AxesHasWidthDependentClientLod(const AxesSceneView& ax) noexcept {
@@ -794,8 +855,12 @@ void HashAxesStateForCache(keel::Fnv1aHasher& h, const AxesInteractiveState& s) 
         h.add_int(allStates[i].axesNodeId);
         h.add_int(allStates[i].hasColorbarOverride ? 1 : 0);
         h.add_int(allStates[i].overrideColorbarVisible ? 1 : 0);
+        h.add_int(allStates[i].colorbarLocationOverride.size());
+        h.add_bytes(allStates[i].colorbarLocationOverride.data(), allStates[i].colorbarLocationOverride.size());
         h.add_int(allStates[i].hasLegendOverride ? 1 : 0);
         h.add_int(allStates[i].overrideLegendVisible ? 1 : 0);
+        h.add_int(allStates[i].legendLocationOverride.size());
+        h.add_bytes(allStates[i].legendLocationOverride.data(), allStates[i].legendLocationOverride.size());
     }
     return h.state;
 }
@@ -1111,7 +1176,24 @@ void FigureCanvas::Reset() noexcept {
     m_lastEmittedHostLodHash = 0u;
     m_baseCache.Invalidate();
     m_surfaceCache.Clear();
+    m_figStyle.Reset();
     ++m_layerEpoch;
+}
+
+FigureSceneView FigureCanvas::ApplyLocalFigureOverrides(const FigureSceneView& rawScene, bool ideIsDark) const noexcept {
+    FigureSceneView eff = rawScene;
+    if (m_figStyle.hasCanvasThemeOverride) {
+        eff.canvasTheme = m_figStyle.canvasThemeOverride;
+    }
+    if (m_figStyle.hasSeriesPaletteOverride) {
+        eff.seriesPalette = m_figStyle.seriesPaletteOverride;
+        eff.hasCustomSeriesPalette = m_figStyle.customSeriesPaletteOverride;
+    }
+    if (m_figStyle.hasSuperTitleVisibleOverride) {
+        eff.superTitleVisible = m_figStyle.superTitleVisibleOverride;
+    }
+    eff.bgColor = ResolveEffectiveFigureBg(eff, ideIsDark);
+    return eff;
 }
 
 AxesInteractiveState* FigureCanvas::FindOrCreateAxesState(const AxesSceneView& ax) {
@@ -1159,6 +1241,7 @@ void FigureCanvas::SyncStatesFromScene(const FigureSceneView& scene) {
         m_dragMoved = false;
         CancelPendingWheelCommit();
         m_activeAxesId = scene.currentAxesId;
+        m_figStyle.Reset();
         m_baseCache.Invalidate();
         m_surfaceCache.Clear();
     } else if (scene.sceneGeneration != m_lastSceneGen) {
@@ -1390,6 +1473,7 @@ void FigureCanvas::RestoreAxesAutoView(const FigureSceneView& scene, keel::i32 a
         CancelPendingWheelCommit();
     }
     AxesInteractiveState* st = FindOrCreateAxesState(*ax);
+    const bool wasFitTight = st->hasFitTightOverride;
     st->xLo = ax->autoXLo; st->xHi = ax->autoXHi;
     st->yLo = ax->autoYLo; st->yHi = ax->autoYHi;
     st->y2Lo = ax->autoY2Lo; st->y2Hi = ax->autoY2Hi;
@@ -1412,7 +1496,7 @@ void FigureCanvas::RestoreAxesAutoView(const FigureSceneView& scene, keel::i32 a
         st->history.clear();
         st->historyPos = 0u;
         PropagateLinkedAxes(scene, *ax, *st);
-        m_baseCache.Invalidate();
+        InvalidateCache();
         host->ResetAxesView(scene.figNodeId, axesId);
         if (ax->linkGroupId >= 0 && (ax->linkX || ax->linkY)) {
             for (keel::usize i = 0u; i < scene.axes.size(); ++i) {
@@ -1445,9 +1529,16 @@ void FigureCanvas::RestoreAxesAutoView(const FigureSceneView& scene, keel::i32 a
             EmitViewportOverrides(scene, host);
         }
     } else {
-        st->PushHistorySnapshot();
+        st->hasFitTightOverride = false;
+        st->fitTightAxisMask = 0u;
+        if (wasFitTight) {
+            st->history.clear();
+            st->historyPos = 0u;
+        } else {
+            st->PushHistorySnapshot();
+        }
         PropagateLinkedAxes(scene, *ax, *st);
-        m_baseCache.Invalidate();
+        InvalidateCache();
     }
 }
 
@@ -1462,6 +1553,11 @@ void FigureCanvas::RestoreSingleAxisAutoView(const FigureSceneView& scene, keel:
     }
     AxesInteractiveState* st = FindOrCreateAxesState(*ax);
     if (st == nullptr) return;
+    const bool clearedFitTight = (host == nullptr) && ((st->fitTightAxisMask & axisMask) != 0u);
+    if (clearedFitTight) {
+        st->fitTightAxisMask = keel::as<keel::u8>(st->fitTightAxisMask & ~axisMask);
+        st->hasFitTightOverride = (st->fitTightAxisMask != 0u);
+    }
     if ((axisMask & kAxisMaskX) != 0u) { st->xLo = ax->autoXLo; st->xHi = ax->autoXHi; }
     if ((axisMask & kAxisMaskY) != 0u) { st->yLo = ax->autoYLo; st->yHi = ax->autoYHi; }
     if ((axisMask & kAxisMaskY2) != 0u) { st->y2Lo = ax->autoY2Lo; st->y2Hi = ax->autoY2Hi; }
@@ -1472,9 +1568,14 @@ void FigureCanvas::RestoreSingleAxisAutoView(const FigureSceneView& scene, keel:
     if (st->autoFitMask != 0u) {
         keel::discard(ApplyAutoFitToState(*ax, *st));
     }
-    st->PushHistorySnapshot();
+    if (clearedFitTight) {
+        st->history.clear();
+        st->historyPos = 0u;
+    } else {
+        st->PushHistorySnapshot();
+    }
     PropagateLinkedAxes(scene, *ax, *st);
-    m_baseCache.Invalidate();
+    InvalidateCache();
     if (host != nullptr) {
         if (st->localLimitMask == 0u && st->autoFitMask == 0u && !ax->is3D) {
             host->ResetAxesView(scene.figNodeId, axesId);
@@ -1698,15 +1799,18 @@ bool FigureCanvas::ExportToFile(
         host->ExportFigureToFile(rawScene.figNodeId, fmt, filePath, widthPx, heightPx, m_exportBgMode)) {
         return true;
     }
+    const FigureSceneView effExportScene = (host == nullptr)
+        ? ApplyLocalFigureOverrides(rawScene, m_lastIdeDark)
+        : rawScene;
     if (fmt == ExportFormat::Svg) {
-        const bool ok = FigureExporter::SaveSvgToFile(rawScene, filePath, widthPx, heightPx, m_axesStates.as_ref(), exportFocusId, m_exportBgMode);
+        const bool ok = FigureExporter::SaveSvgToFile(effExportScene, filePath, widthPx, heightPx, m_axesStates.as_ref(), exportFocusId, m_exportBgMode);
         m_statusBanner = ok
             ? keel::format("Exported SVG '{}'", filePath)
             : keel::format("SVG export failed: '{}'", filePath);
         return ok;
     }
     if (fmt == ExportFormat::Png) {
-        if (FigureExporter::SavePngToFile(rawScene, filePath, widthPx, heightPx, m_axesStates.as_ref(), exportFocusId, m_exportBgMode)) {
+        if (FigureExporter::SavePngToFile(effExportScene, filePath, widthPx, heightPx, m_axesStates.as_ref(), exportFocusId, m_exportBgMode)) {
             m_statusBanner = keel::format("Exported PNG '{}' ({}x{})", filePath, widthPx, heightPx);
             return true;
         }
@@ -1888,6 +1992,7 @@ FigureCanvasResponse FigureCanvas::Render(
         CancelPendingWheelCommit();
         m_activeAxesId = rawScene.currentAxesId;
         m_hasLastIdeDark = false;
+        m_figStyle.Reset();
         m_baseCache.Invalidate();
         m_surfaceCache.Clear();
     } else {
@@ -1939,6 +2044,9 @@ FigureCanvasResponse FigureCanvas::Render(
                     break;
                 }
             }
+        }
+        if (opts.host == nullptr) {
+            m_figStyle.ReconcileRawFigureChanges(rawScene);
         }
     }
 
@@ -2000,7 +2108,11 @@ FigureCanvasResponse FigureCanvas::Render(
     m_hasLastIdeDark = true;
     m_lastIdeDark = curIdeDark;
     FigureSceneView effRaw = rawScene;
-    effRaw.bgColor = ResolveEffectiveFigureBg(rawScene, curIdeDark);
+    if (opts.host == nullptr) {
+        effRaw = ApplyLocalFigureOverrides(rawScene, curIdeDark);
+    } else {
+        effRaw.bgColor = ResolveEffectiveFigureBg(rawScene, curIdeDark);
+    }
 
     auto hashF64Bits = [](keel::Fnv1aHasher& hasher, keel::f64 v) noexcept {
         keel::u64 bits = 0u;
@@ -2172,18 +2284,7 @@ FigureCanvasResponse FigureCanvas::Render(
                     }
                 }
             }
-            fk.add_int(st->hasGridOverride ? 1 : 0);
-            fk.add_int(st->overrideMajorGrid ? 1 : 0);
-            fk.add_int(st->overrideMinorGrid ? 1 : 0);
-            fk.add_int(st->hasLegendOverride ? 1 : 0);
-            fk.add_int(st->overrideLegendVisible ? 1 : 0);
-            fk.add_int(st->hasColorbarOverride ? 1 : 0);
-            fk.add_int(st->overrideColorbarVisible ? 1 : 0);
-            hashStr(fk, st->colormapOverride.as_ref());
-            fk.add_int(st->hiddenSeriesIds.size());
-            for (keel::usize h = 0u; h < st->hiddenSeriesIds.size(); ++h) {
-                fk.add_int(st->hiddenSeriesIds[h]);
-            }
+            HashAxesLocalStyleOverrides(fk, *st);
         }
     }
     const bool canReuseFinalized = (effRaw.sceneGeneration > 0u) && m_hasFinalizedScene && (m_finalizedSceneKey == fk.state);
@@ -2449,83 +2550,256 @@ FigureCanvasResponse FigureCanvas::Render(
                 }
                 opts.host->ApplyStylePatch(scene.figNodeId, patchTargetAxesId, patch);
             } else {
-                for (keel::usize i = 0u; i < scene.axes.size(); ++i) {
-                    const AxesSceneView& targetAx = scene.axes[i];
-                    if (patchTargetAxesId >= 0 && targetAx.nodeId != patchTargetAxesId) continue;
-                    AxesInteractiveState* st = FindOrCreateAxesState(targetAx);
-                    if (st == nullptr) continue;
-                    if (patch.op == FigurePatchOp::SetGridMajor) {
-                        st->hasGridOverride = true;
-                        st->overrideMajorGrid = patch.boolParam;
-                    } else if (patch.op == FigurePatchOp::SetGridMinor) {
-                        st->hasGridOverride = true;
-                        st->overrideMinorGrid = patch.boolParam;
-                    } else if (patch.op == FigurePatchOp::SetLegendVisible) {
-                        st->hasLegendOverride = true;
-                        st->overrideLegendVisible = patch.boolParam;
-                    } else if (patch.op == FigurePatchOp::SetColorbarVisible) {
-                        st->hasColorbarOverride = true;
-                        st->overrideColorbarVisible = patch.boolParam;
-                    } else if (patch.op == FigurePatchOp::SetColormap) {
-                        st->colormapOverride = patch.strParam.clone();
-                    } else if (patch.op == FigurePatchOp::SetView3D) {
-                        if (!targetAx.polar && !targetAx.isHeatmap) {
-                            st->viewAz = patch.f64A;
-                            st->viewEl = keel::clamp(patch.f64B, -90.0, 90.0);
-                            st->zoom3D = 1.0;
-                            st->pan3DX = 0.0;
-                            st->pan3DY = 0.0;
-                            st->hasLocalView = true;
-                            st->PushHistorySnapshot();
-                        }
-                    } else if (patch.op == FigurePatchOp::FitAxes) {
-                        if (patch.axisMask != kAxisMaskAll) {
-                            st->ClearLocalLimitAxes(patch.axisMask);
-                            st->autoFitMask = keel::as<keel::u8>(st->autoFitMask & ~patch.axisMask);
-                        } else {
-                            st->ClearAllLocalLimits();
-                            st->autoFitMask = 0u;
-                        }
-                        st->zoom3D = 1.0;
-                        st->pan3DX = 0.0;
-                        st->pan3DY = 0.0;
-                        st->history.clear();
-                        st->historyPos = 0u;
-                    } else if (patch.op == FigurePatchOp::ResetCategory) {
+                // Ensure raw baseline tracking is initialized before applying local overrides.
+                if (opts.host == nullptr) {
+                    m_figStyle.ReconcileRawFigureChanges(rawScene);
+                }
+                if (patch.op == FigurePatchOp::SetCanvasTheme) {
+                    m_figStyle.hasCanvasThemeOverride = true;
+                    m_figStyle.canvasThemeOverride = keel::from_underlying<FigureCanvasTheme>(patch.u8Param);
+                } else if (patch.op == FigurePatchOp::SetSeriesPalette) {
+                    m_figStyle.hasSeriesPaletteOverride = true;
+                    m_figStyle.seriesPaletteOverride = keel::from_underlying<SeriesPalette>(patch.u8Param);
+                    m_figStyle.customSeriesPaletteOverride = true;
+                } else if (patch.op == FigurePatchOp::SetLabelVisible &&
+                           keel::from_underlying<PlotLabelSlot>(patch.u8Param) == PlotLabelSlot::SuperTitle) {
+                    m_figStyle.hasSuperTitleVisibleOverride = true;
+                    m_figStyle.superTitleVisibleOverride = patch.boolParam;
+                } else {
+                    if (patch.op == FigurePatchOp::ResetCategory) {
                         const StyleResetCategory cat = keel::from_underlying<StyleResetCategory>(patch.u8Param);
-                        if (cat == StyleResetCategory::All || cat == StyleResetCategory::Grid) {
-                            st->hasGridOverride = false;
+                        if (cat == StyleResetCategory::All || cat == StyleResetCategory::Theme) {
+                            m_figStyle.hasCanvasThemeOverride = false;
+                            m_figStyle.hasSeriesPaletteOverride = false;
                         }
                         if (cat == StyleResetCategory::All || cat == StyleResetCategory::Decoration) {
-                            st->hasLegendOverride = false;
-                            st->hasColorbarOverride = false;
+                            m_figStyle.hasSuperTitleVisibleOverride = false;
                         }
-                        if (cat == StyleResetCategory::All || cat == StyleResetCategory::Colormap) {
-                            st->colormapOverride.clear();
+                    }
+                    auto expandLegacyGridOverride = [](AxesInteractiveState& s) noexcept {
+                        if (!s.hasGridOverride) return;
+                        const keel::u8 allAxes = kAxisMaskX | kAxisMaskY | kAxisMaskZ;
+                        s.gridMajorOverrideMask = keel::as<keel::u8>(s.gridMajorOverrideMask | allAxes);
+                        if (s.overrideMajorGrid) s.gridMajorOverrideValues = keel::as<keel::u8>(s.gridMajorOverrideValues | allAxes);
+                        else s.gridMajorOverrideValues = keel::as<keel::u8>(s.gridMajorOverrideValues & ~allAxes);
+                        s.gridMinorOverrideMask = keel::as<keel::u8>(s.gridMinorOverrideMask | allAxes);
+                        if (s.overrideMinorGrid) s.gridMinorOverrideValues = keel::as<keel::u8>(s.gridMinorOverrideValues | allAxes);
+                        else s.gridMinorOverrideValues = keel::as<keel::u8>(s.gridMinorOverrideValues & ~allAxes);
+                        s.hasGridOverride = false;
+                    };
+                    bool anyCmapAxes = false;
+                    if (patch.op == FigurePatchOp::SetColorbarVisible && patch.boolParam && patchTargetAxesId < 0) {
+                        for (keel::usize i = 0u; i < scene.axes.size(); ++i) {
+                            if (AxesUsesColormap(scene.axes[i])) {
+                                anyCmapAxes = true;
+                                break;
+                            }
                         }
-                        if (cat == StyleResetCategory::All || cat == StyleResetCategory::Fit) {
+                    }
+                    for (keel::usize i = 0u; i < scene.axes.size(); ++i) {
+                        const AxesSceneView& targetAx = scene.axes[i];
+                        if (patchTargetAxesId >= 0 && targetAx.nodeId != patchTargetAxesId) continue;
+                        if (patch.op == FigurePatchOp::SetColorbarVisible && patch.boolParam &&
+                            patchTargetAxesId < 0 && anyCmapAxes && !AxesUsesColormap(targetAx)) {
+                            continue;
+                        }
+                        AxesInteractiveState* st = FindOrCreateAxesState(targetAx);
+                        if (st == nullptr) continue;
+                        if (patch.op == FigurePatchOp::SetAxesVisible) {
+                            st->hasVisibleOverride = true;
+                            st->overrideAxesVisible = patch.boolParam;
+                        } else if (patch.op == FigurePatchOp::SetBoxOn) {
+                            st->hasBoxOverride = true;
+                            st->overrideBoxOn = patch.boolParam;
+                        } else if (patch.op == FigurePatchOp::SetAxisReverse) {
+                            keel::u8 revBits = 0u;
+                            if ((patch.axisMask & kAxisMaskX) != 0u) revBits |= kAxisMaskX;
+                            if ((patch.axisMask & (kAxisMaskY | kAxisMaskR)) != 0u) revBits |= kAxisMaskY;
+                            if ((patch.axisMask & kAxisMaskZ) != 0u) revBits |= kAxisMaskZ;
+                            st->overrideReverseMask = keel::as<keel::u8>(st->overrideReverseMask | revBits);
+                            if (patch.boolParam) st->overrideReverseValueMask = keel::as<keel::u8>(st->overrideReverseValueMask | revBits);
+                            else st->overrideReverseValueMask = keel::as<keel::u8>(st->overrideReverseValueMask & ~revBits);
+                        } else if (patch.op == FigurePatchOp::SetAxisLog) {
+                            if (!targetAx.polar && !targetAx.isHeatmap) {
+                                const keel::u8 logBits = keel::as<keel::u8>(patch.axisMask & (kAxisMaskX | kAxisMaskY | kAxisMaskY2 | kAxisMaskZ));
+                                st->overrideLogMask = keel::as<keel::u8>(st->overrideLogMask | logBits);
+                                if (patch.boolParam) st->overrideLogValueMask = keel::as<keel::u8>(st->overrideLogValueMask | logBits);
+                                else st->overrideLogValueMask = keel::as<keel::u8>(st->overrideLogValueMask & ~logBits);
+                                st->ClearLocalLimitAxes(logBits);
+                                st->autoFitMask = keel::as<keel::u8>(st->autoFitMask & ~logBits);
+                                st->history.clear();
+                                st->historyPos = 0u;
+                            }
+                        } else if (patch.op == FigurePatchOp::SetAspectPreset) {
+                            st->hasAspectOverride = true;
+                            st->overrideAspectPreset = keel::from_underlying<AxesAspectPreset>(patch.u8Param);
+                            st->hasFitTightOverride = false;
+                            st->fitTightAxisMask = 0u;
                             st->ClearAllLocalLimits();
                             st->autoFitMask = 0u;
-                            st->zoom3D = 1.0;
-                            st->pan3DX = 0.0;
-                            st->pan3DY = 0.0;
-                        }
-                        if (cat == StyleResetCategory::All || cat == StyleResetCategory::View) {
-                            st->hasLocalView = false;
-                            st->viewAz = targetAx.viewAz;
-                            st->viewEl = targetAx.viewEl;
-                            st->zoom3D = 1.0;
-                            st->pan3DX = 0.0;
-                            st->pan3DY = 0.0;
-                        }
-                        if (clearsLimits || clearsView || clearsZoom3D) {
                             st->history.clear();
                             st->historyPos = 0u;
+                        } else if (patch.op == FigurePatchOp::SetPolarClockwise) {
+                            if (targetAx.polar) {
+                                st->hasPolarClockwiseOverride = true;
+                                st->overridePolarClockwise = patch.boolParam;
+                            }
+                        } else if (patch.op == FigurePatchOp::SetPolarZeroLoc) {
+                            if (targetAx.polar && !patch.strParam.empty()) {
+                                st->polarZeroLocOverride = patch.strParam.clone();
+                            }
+                        } else if (patch.op == FigurePatchOp::SetGridMajor) {
+                            expandLegacyGridOverride(*st);
+                            keel::u8 gridBits = 0u;
+                            if ((patch.axisMask & (kAxisMaskX | kAxisMaskTheta)) != 0u) gridBits |= kAxisMaskX;
+                            if ((patch.axisMask & (kAxisMaskY | kAxisMaskR)) != 0u) gridBits |= kAxisMaskY;
+                            if ((patch.axisMask & kAxisMaskZ) != 0u) gridBits |= kAxisMaskZ;
+                            st->gridMajorOverrideMask = keel::as<keel::u8>(st->gridMajorOverrideMask | gridBits);
+                            if (patch.boolParam) st->gridMajorOverrideValues = keel::as<keel::u8>(st->gridMajorOverrideValues | gridBits);
+                            else st->gridMajorOverrideValues = keel::as<keel::u8>(st->gridMajorOverrideValues & ~gridBits);
+                        } else if (patch.op == FigurePatchOp::SetGridMinor) {
+                            expandLegacyGridOverride(*st);
+                            keel::u8 gridBits = 0u;
+                            if ((patch.axisMask & (kAxisMaskX | kAxisMaskTheta)) != 0u) gridBits |= kAxisMaskX;
+                            if ((patch.axisMask & (kAxisMaskY | kAxisMaskR)) != 0u) gridBits |= kAxisMaskY;
+                            if ((patch.axisMask & kAxisMaskZ) != 0u) gridBits |= kAxisMaskZ;
+                            st->gridMinorOverrideMask = keel::as<keel::u8>(st->gridMinorOverrideMask | gridBits);
+                            if (patch.boolParam) st->gridMinorOverrideValues = keel::as<keel::u8>(st->gridMinorOverrideValues | gridBits);
+                            else st->gridMinorOverrideValues = keel::as<keel::u8>(st->gridMinorOverrideValues & ~gridBits);
+                        } else if (patch.op == FigurePatchOp::SetGridStyle) {
+                            st->hasGridStyleOverride = true;
+                            st->overrideGridStyle = keel::from_underlying<LineStyle>(patch.u8Param);
+                        } else if (patch.op == FigurePatchOp::SetGridAlpha) {
+                            const keel::f32 a = keel::as<keel::f32>(patch.f64A);
+                            st->hasGridAlphaOverride = true;
+                            st->overrideGridAlpha = (a < 0.04f) ? 0.04f : ((a > 0.65f) ? 0.65f : a);
+                        } else if (patch.op == FigurePatchOp::SetLabelVisible) {
+                            const keel::u8 slotIdx = patch.u8Param;
+                            if (slotIdx >= 1u && slotIdx <= 5u) {
+                                const keel::u8 bit = keel::as<keel::u8>(1u << slotIdx);
+                                st->labelVisOverrideMask = keel::as<keel::u8>(st->labelVisOverrideMask | bit);
+                                if (patch.boolParam) st->labelVisOverrideValues = keel::as<keel::u8>(st->labelVisOverrideValues | bit);
+                                else st->labelVisOverrideValues = keel::as<keel::u8>(st->labelVisOverrideValues & ~bit);
+                            }
+                        } else if (patch.op == FigurePatchOp::SetCellLabelsVisible) {
+                            st->hasCellLabelsOverride = true;
+                            st->overrideCellLabelsVisible = patch.boolParam;
+                        } else if (patch.op == FigurePatchOp::SetLegendVisible) {
+                            st->hasLegendOverride = true;
+                            st->overrideLegendVisible = patch.boolParam;
+                        } else if (patch.op == FigurePatchOp::SetLegendBox) {
+                            st->hasLegendBoxOverride = true;
+                            st->overrideLegendBoxOn = patch.boolParam;
+                        } else if (patch.op == FigurePatchOp::SetLegendLocation) {
+                            if (!patch.strParam.empty()) {
+                                st->legendLocationOverride = patch.strParam.clone();
+                            }
+                        } else if (patch.op == FigurePatchOp::SetColorbarVisible) {
+                            st->hasColorbarOverride = true;
+                            st->overrideColorbarVisible = patch.boolParam;
+                        } else if (patch.op == FigurePatchOp::SetColorbarLocation) {
+                            if (!patch.strParam.empty()) {
+                                st->colorbarLocationOverride = patch.strParam.clone();
+                            }
+                        } else if (patch.op == FigurePatchOp::SetColormap) {
+                            st->colormapOverride = patch.strParam.clone();
+                        } else if (patch.op == FigurePatchOp::SetColormapReversed) {
+                            st->hasColormapReversedOverride = true;
+                            st->overrideColormapReversed = patch.boolParam;
+                        } else if (patch.op == FigurePatchOp::SetCLimAuto) {
+                            st->climOverrideMode = 1u;
+                        } else if (patch.op == FigurePatchOp::FitCLim) {
+                            st->climOverrideMode = 2u;
+                        } else if (patch.op == FigurePatchOp::SetView3D) {
+                            if (!targetAx.polar && !targetAx.isHeatmap) {
+                                st->viewAz = patch.f64A;
+                                st->viewEl = keel::clamp(patch.f64B, -90.0, 90.0);
+                                st->zoom3D = 1.0;
+                                st->pan3DX = 0.0;
+                                st->pan3DY = 0.0;
+                                st->hasLocalView = true;
+                                st->PushHistorySnapshot();
+                            }
+                        } else if (patch.op == FigurePatchOp::FitAxes) {
+                            if (patch.axisMask != kAxisMaskAll) {
+                                st->ClearLocalLimitAxes(patch.axisMask);
+                                st->autoFitMask = keel::as<keel::u8>(st->autoFitMask & ~patch.axisMask);
+                            } else {
+                                st->ClearAllLocalLimits();
+                                st->autoFitMask = 0u;
+                            }
+                            st->hasFitTightOverride = true;
+                            st->fitTightAxisMask = keel::as<keel::u8>(st->fitTightAxisMask | patch.axisMask);
+                            st->zoom3D = 1.0;
+                            st->pan3DX = 0.0;
+                            st->pan3DY = 0.0;
+                            st->history.clear();
+                            st->historyPos = 0u;
+                        } else if (patch.op == FigurePatchOp::ResetCategory) {
+                            const StyleResetCategory cat = keel::from_underlying<StyleResetCategory>(patch.u8Param);
+                            if (cat == StyleResetCategory::All || cat == StyleResetCategory::Axes) {
+                                st->hasVisibleOverride = false;
+                                st->hasBoxOverride = false;
+                                st->overrideReverseMask = 0u;
+                                st->overrideReverseValueMask = 0u;
+                                st->overrideLogMask = 0u;
+                                st->overrideLogValueMask = 0u;
+                                st->hasAspectOverride = false;
+                                st->hasFitTightOverride = false;
+                                st->fitTightAxisMask = 0u;
+                                st->hasPolarClockwiseOverride = false;
+                                st->polarZeroLocOverride.clear();
+                            }
+                            if (cat == StyleResetCategory::All || cat == StyleResetCategory::Grid) {
+                                st->hasGridOverride = false;
+                                st->gridMajorOverrideMask = 0u;
+                                st->gridMajorOverrideValues = 0u;
+                                st->gridMinorOverrideMask = 0u;
+                                st->gridMinorOverrideValues = 0u;
+                                st->hasGridStyleOverride = false;
+                                st->hasGridAlphaOverride = false;
+                            }
+                            if (cat == StyleResetCategory::All || cat == StyleResetCategory::Decoration) {
+                                st->labelVisOverrideMask = 0u;
+                                st->labelVisOverrideValues = 0u;
+                                st->hasCellLabelsOverride = false;
+                                st->hasLegendOverride = false;
+                                st->hasLegendBoxOverride = false;
+                                st->legendLocationOverride.clear();
+                                st->hasColorbarOverride = false;
+                                st->colorbarLocationOverride.clear();
+                            }
+                            if (cat == StyleResetCategory::All || cat == StyleResetCategory::Colormap) {
+                                st->colormapOverride.clear();
+                                st->hasColormapReversedOverride = false;
+                                st->climOverrideMode = 0u;
+                            }
+                            if (cat == StyleResetCategory::All || cat == StyleResetCategory::Fit) {
+                                st->hasFitTightOverride = false;
+                                st->fitTightAxisMask = 0u;
+                                st->ClearAllLocalLimits();
+                                st->autoFitMask = 0u;
+                                st->zoom3D = 1.0;
+                                st->pan3DX = 0.0;
+                                st->pan3DY = 0.0;
+                            }
+                            if (cat == StyleResetCategory::All || cat == StyleResetCategory::View) {
+                                st->hasLocalView = false;
+                                st->viewAz = targetAx.viewAz;
+                                st->viewEl = targetAx.viewEl;
+                                st->zoom3D = 1.0;
+                                st->pan3DX = 0.0;
+                                st->pan3DY = 0.0;
+                            }
+                            if (clearsLimits || clearsView || clearsZoom3D) {
+                                st->history.clear();
+                                st->historyPos = 0u;
+                            }
                         }
                     }
                 }
             }
-            m_baseCache.Invalidate();
+            InvalidateCache();
             ui.RequestRepaint(2);
         };
         tCb.onSetGrid = [&](bool maj, bool minOn) {
@@ -2536,9 +2810,11 @@ FigureCanvasResponse FigureCanvas::Render(
                     st->hasGridOverride = true;
                     st->overrideMajorGrid = maj;
                     st->overrideMinorGrid = minOn;
+                    st->gridMajorOverrideMask = 0u;
+                    st->gridMinorOverrideMask = 0u;
                 }
             }
-            m_baseCache.Invalidate();
+            InvalidateCache();
             ui.RequestRepaint(2);
         };
         tCb.onToggleLegend = [&]() {
@@ -2550,7 +2826,7 @@ FigureCanvasResponse FigureCanvas::Render(
                     st->overrideLegendVisible = !activeAx->legendVisible;
                 }
             }
-            m_baseCache.Invalidate();
+            InvalidateCache();
             ui.RequestRepaint(2);
         };
         tCb.onToggleColorbar = [&]() {
@@ -2562,7 +2838,7 @@ FigureCanvasResponse FigureCanvas::Render(
                     st->overrideColorbarVisible = !activeAx->colorbarVisible;
                 }
             }
-            m_baseCache.Invalidate();
+            InvalidateCache();
             ui.RequestRepaint(2);
         };
         tCb.onSelectColormap = [&](keel::StringRef cname) {
@@ -2579,7 +2855,7 @@ FigureCanvasResponse FigureCanvas::Render(
                     }
                 }
             }
-            m_baseCache.Invalidate();
+            InvalidateCache();
             ui.RequestRepaint(2);
         };
         tCb.onExport = [&](ExportFormat fmt) {
@@ -3936,8 +4212,10 @@ FigureCanvasResponse FigureCanvas::Render(
                     st->hasGridOverride = true;
                     st->overrideMajorGrid = !gon;
                     st->overrideMinorGrid = false;
+                    st->gridMajorOverrideMask = 0u;
+                    st->gridMinorOverrideMask = 0u;
                 }
-                m_baseCache.Invalidate();
+                InvalidateCache();
                 ui.RequestRepaint(2);
             }
             if (cmenu.Item("Toggle Legend")) {
@@ -3947,7 +4225,7 @@ FigureCanvasResponse FigureCanvas::Render(
                     st->hasLegendOverride = true;
                     st->overrideLegendVisible = !activeAx->legendVisible;
                 }
-                m_baseCache.Invalidate();
+                InvalidateCache();
                 ui.RequestRepaint(2);
             }
         }

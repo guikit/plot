@@ -1222,7 +1222,51 @@ void FigureDocument::ApplyStylePatch(keel::i32 targetAxesId, const FigureStylePa
     }
 
     if (targetAxesId < 0) {
+        bool filterColorbarAxes = false;
+        if (patch.op == FigurePatchOp::SetColorbarVisible && patch.boolParam) {
+            for (keel::usize i = 0u; i < axes.size(); ++i) {
+                const AxesDocument& ax = axes[i];
+                bool usesCmap = ax.isHeatmap || ax.colorbarVisible;
+                if (!usesCmap) {
+                    for (keel::usize si = 0u; si < ax.series.size(); ++si) {
+                        const SeriesDocument& s = ax.series[si];
+                        if (s.kind == ChartKind::Surface ||
+                            s.kind == ChartKind::Contour ||
+                            s.kind == ChartKind::Heatmap ||
+                            s.kind == ChartKind::ImageIndexed ||
+                            s.kind == ChartKind::Histogram2 ||
+                            (!s.cdata.empty() && s.cdataCols != 3u)) {
+                            usesCmap = true;
+                            break;
+                        }
+                    }
+                }
+                if (usesCmap) {
+                    filterColorbarAxes = true;
+                    break;
+                }
+            }
+        }
         for (keel::usize i = 0u; i < axes.size(); ++i) {
+            if (filterColorbarAxes) {
+                const AxesDocument& ax = axes[i];
+                bool usesCmap = ax.isHeatmap || ax.colorbarVisible;
+                if (!usesCmap) {
+                    for (keel::usize si = 0u; si < ax.series.size(); ++si) {
+                        const SeriesDocument& s = ax.series[si];
+                        if (s.kind == ChartKind::Surface ||
+                            s.kind == ChartKind::Contour ||
+                            s.kind == ChartKind::Heatmap ||
+                            s.kind == ChartKind::ImageIndexed ||
+                            s.kind == ChartKind::Histogram2 ||
+                            (!s.cdata.empty() && s.cdataCols != 3u)) {
+                            usesCmap = true;
+                            break;
+                        }
+                    }
+                }
+                if (!usesCmap) continue;
+            }
             ApplyPatchToAxes(axes[i], patch);
         }
     } else if (AxesDocument* ax = FindAxes(targetAxesId)) {

@@ -4828,6 +4828,293 @@ void TestStandaloneCppFull7FigureShowcaseAndExport(keel::StringRef exportDir) {
     }
 }
 
+void TestImmediateModeFigureToolbarPopovers() {
+    using namespace guikit;
+    using namespace guikit::plot;
+
+    struct StyleSpyCanvas final : public NullCanvas {
+        bool sawBgWhite = false;
+        bool sawBgDark = false;
+        bool sawOkabeFirst = false;
+        bool sawLineColor = false;
+        Color targetOkabe{};
+        keel::u32 dashedLineCalls = 0u;
+        keel::u32 shortGridDashSegments = 0u;
+        keel::u32 leftHalfDashSegments = 0u;
+        keel::u32 drawPathCalls = 0u;
+
+        void Reset(Color okabeCol) noexcept {
+            sawBgWhite = false;
+            sawBgDark = false;
+            sawOkabeFirst = false;
+            sawLineColor = false;
+            targetOkabe = okabeCol;
+            dashedLineCalls = 0u;
+            shortGridDashSegments = 0u;
+            leftHalfDashSegments = 0u;
+            drawPathCalls = 0u;
+        }
+
+        void InspectFill(Color c) noexcept {
+            if (c.a >= 250u && c.r == 255u && c.g == 255u && c.b == 255u) sawBgWhite = true;
+            if (c.a >= 250u && c.r == 20u && c.g == 24u && c.b == 32u) sawBgDark = true;
+        }
+
+        void InspectStroke(Color c) noexcept {
+            if (c.a > 0u) sawLineColor = true;
+            if (c.a >= 200u && c.r == targetOkabe.r && c.g == targetOkabe.g && c.b == targetOkabe.b) {
+                sawOkabeFirst = true;
+            }
+        }
+
+        void DrawRect(Rect r, Color fill) override {
+            if (r.w >= 200.0f && r.h >= 120.0f) InspectFill(fill);
+        }
+
+        void DrawRoundRect(Rect r, keel::f32, Color fill, Color stroke, keel::f32 strokeW) override {
+            if (r.w >= 200.0f && r.h >= 120.0f) InspectFill(fill);
+            if (strokeW > 0.0f) InspectStroke(stroke);
+        }
+
+        void DrawLine(Vec2 p1, Vec2 p2, Color color, keel::f32) override {
+            InspectStroke(color);
+            const keel::f32 dx = keel::abs(p2.x - p1.x);
+            const keel::f32 dy = keel::abs(p2.y - p1.y);
+            const bool isAxisAlignedDash =
+                ((dx < 0.5f && dy >= 2.0f && dy <= 16.0f) || (dy < 0.5f && dx >= 2.0f && dx <= 16.0f)) &&
+                color.a < 220u;
+            if (isAxisAlignedDash) {
+                ++shortGridDashSegments;
+                if (p1.x < 512.0f && p2.x < 512.0f) ++leftHalfDashSegments;
+            }
+        }
+
+        void DrawPath(const VectorPath&, const PathPaint& paint) override {
+            ++drawPathCalls;
+            if (paint.renderStroke) {
+                InspectStroke(paint.strokeColor);
+                if (paint.dashed) ++dashedLineCalls;
+            }
+        }
+    };
+
+    const keel::f64 xs[5] = {0.0, 1.0, 2.0, 3.0, 4.0};
+    const keel::f64 ys[5] = {1.0, 3.0, 2.0, 4.0, 3.5};
+    const keel::f64 hmZ[4] = {10.0, 20.0, 30.0, 40.0};
+
+    auto buildUi = [&](Context& ui) {
+        if (auto fig = guikit::plot::Figure(ui, "imm_toolbar_popovers_test", {
+            .superTitle = "Immediate Demo",
+            .showToolbar = true,
+            .bgColor = Color(255u, 255u, 255u, 255u),
+            .width = SizeMode::Stretch,
+            .height = SizeMode::Stretch,
+        })) {
+            {
+                auto ax = fig.Subplot(1, 2, 1, {
+                    .title = "Signal",
+                    .xLabel = "Time",
+                    .yLabel = "Amp",
+                    .grid = false,
+                    .legend = false,
+                });
+                ax.Line("Ch1", keel::ArrayRef<keel::f64>(xs, 5u), keel::ArrayRef<keel::f64>(ys, 5u));
+            }
+            {
+                auto ax = fig.Subplot(1, 2, 2, {
+                    .title = "Map",
+                    .colorbar = true,
+                    .colormapName = "parula",
+                });
+                ax.Heatmap(keel::ArrayRef<keel::f64>(hmZ, 4u), 2u, 2u);
+            }
+        }
+    };
+
+    TestDriver drv({1024.0f, 640.0f});
+    drv.Mount(buildUi);
+    drv.Settle(3u);
+
+    StyleSpyCanvas spy;
+    const Color okabeDark = SeriesPaletteColors(SeriesPalette::OkabeIto, true)[0u];
+    const Color okabeLight = SeriesPaletteColors(SeriesPalette::OkabeIto, false)[0u];
+    auto capture = [&](Color okabeRef) {
+        spy.Reset(okabeRef);
+        drv.Ui().InvalidateAll();
+        drv.Ui().BeginFrame({1024.0f, 640.0f}, 1.0f, 1.0f);
+        buildUi(drv.Ui());
+        drv.Ui().EndFrame(spy);
+    };
+
+    capture(okabeLight);
+    Check(spy.sawBgWhite && !spy.sawBgDark, "Immediate-mode Figure starts with white canvas background");
+    Check(drv.Exists("Immediate Demo"), "Immediate-mode Figure renders superTitle initially");
+
+    // 1. Open Theme popover -> click Dark Canvas -> verify dark bg + active button checkmark / persistence
+    Check(drv.Click("Theme"), "Clicks Theme button to open Theme popover");
+    drv.Settle(2u);
+    Check(drv.Exists("CANVAS") && drv.Exists("Paper Light") && drv.Exists("Dark Canvas") &&
+              drv.Exists("Follow IDE") && drv.Exists("LINE PALETTE") && drv.Exists("Okabe-Ito"),
+          "Theme popover renders canvas and line palette sections");
+    Check(drv.Click("Dark Canvas"), "Clicks Dark Canvas inside Theme popover");
+    drv.Settle(3u);
+    capture(okabeDark);
+    Check(spy.sawBgDark && !spy.sawBgWhite, "Dark Canvas switches immediate-mode Figure background to dark");
+
+    // 2. Click Okabe-Ito inside Theme popover -> verify line palette recolors series
+    Check(drv.Click("Okabe-Ito"), "Clicks Okabe-Ito inside Theme popover");
+    drv.Settle(3u);
+    capture(okabeDark);
+    Check(spy.sawBgDark && spy.sawOkabeFirst, "Okabe-Ito recolors immediate-mode Figure series on Dark Canvas");
+
+    // 3. Click Default inside Theme popover -> verify white background restored & Okabe-Ito cleared
+    Check(drv.Click("Default"), "Clicks Default inside Theme popover");
+    drv.Settle(3u);
+    capture(okabeLight);
+    Check(spy.sawBgWhite && !spy.sawBgDark && !spy.sawOkabeFirst,
+          "Theme Default restores immediate-mode Figure background and series palette");
+
+    // 4. Close Theme popover via Escape, then test Grid popover (Dashed + All X/Y major)
+    drv.PressKey(Key::Escape);
+    drv.Settle(2u);
+    Check(drv.Click("Grid"), "Opens Grid popover on immediate-mode Figure");
+    drv.Settle(2u);
+    Check(drv.Exists("GRID") && drv.Exists("MAJ") && drv.Exists("All") && drv.Exists("Dashed"),
+          "Grid popover renders expected controls");
+    const Rect majHdr = drv.GetBounds("MAJ");
+    const Rect allLbl = drv.GetBounds("All");
+    drv.Click({majHdr.Center().x, allLbl.Center().y});
+    drv.Settle(2u);
+    Check(drv.Click("Dashed"), "Clicks Dashed grid style in Grid popover");
+    drv.Settle(3u);
+    capture(okabeLight);
+    Check(spy.dashedLineCalls > 0u || spy.shortGridDashSegments > 4u,
+          "Grid Dashed emits dashed strokes on immediate-mode Figure");
+    Check(drv.Click("Default"), "Clicks Default inside Grid popover");
+    drv.Settle(3u);
+    capture(okabeLight);
+    Check(spy.dashedLineCalls == 0u && spy.shortGridDashSegments == 0u,
+          "Grid Default restores baseline no-grid state on immediate-mode Figure");
+
+    // 5. Close Grid popover, then test Axes popover (Box toggle + Square aspect + Default)
+    drv.PressKey(Key::Escape);
+    drv.Settle(2u);
+    Check(drv.Click("Axes"), "Opens Axes popover on immediate-mode Figure");
+    drv.Settle(2u);
+    Check(drv.Exists("Square") && drv.Exists("Box"), "Axes popover renders Square and Box controls");
+    Check(drv.Click("Square"), "Clicks Square aspect preset in Axes popover");
+    drv.Settle(3u);
+    Check(drv.Click("Default"), "Clicks Default inside Axes popover");
+    drv.Settle(2u);
+
+    // 6. Close Axes popover, then test Colormap popover in 2-subplot overview
+    //    (Subplot 1 is 1D Line with [0..1]; Subplot 2 is Heatmap with [10..40])
+    drv.PressKey(Key::Escape);
+    drv.Settle(2u);
+    Check(drv.Click("Colormap"), "Opens Colormap popover on immediate-mode Figure");
+    drv.Settle(2u);
+    Check(drv.Exists("Invert") && drv.Exists("Magma"), "Colormap popover renders Invert and Magma");
+    Check(drv.Exists("[10 .. 40]"), "Overview Colormap popover displays Subplot 2 range [10 .. 40]");
+    Check(drv.Click("Invert"), "Clicks Invert checkbox in Colormap popover");
+    drv.Settle(2u);
+    Check(drv.Click("Magma"), "Clicks Magma colormap in Colormap popover");
+    drv.Settle(3u);
+    Check(drv.Click("Default"), "Clicks Default inside Colormap popover");
+    drv.Settle(2u);
+
+    // 7. Close Colormap popover, then verify Decoration Super Title toggle hides/restores superTitle
+    drv.PressKey(Key::Escape);
+    drv.Settle(2u);
+    Check(drv.Click("Decoration"), "Opens Decoration menu on immediate-mode Figure");
+    drv.Settle(2u);
+    Check(drv.Exists("Super Title"), "Decoration menu lists Super Title");
+    Check(drv.Click("Super Title"), "Clicks Super Title toggle in Decoration menu");
+    drv.Settle(3u);
+    Check(!drv.Exists("Immediate Demo"), "Decoration Super Title toggle hides immediate-mode superTitle");
+    Check(drv.Click("Default"), "Clicks Default inside Decoration menu");
+    drv.Settle(3u);
+    Check(drv.Exists("Immediate Demo"), "Decoration Default restores immediate-mode superTitle");
+
+    // 8. Right-click "Toggle Grid" works after per-axis checkboxes in Grid popover
+    drv.PressKey(Key::Escape);
+    drv.Settle(2u);
+    Check(drv.Click("Grid"), "Re-opens Grid popover before right-click Toggle Grid test");
+    drv.Settle(2u);
+    const Rect majHdr2 = drv.GetBounds("MAJ");
+    const Rect xLbl2 = drv.GetBounds("X");
+    drv.Click({majHdr2.Center().x, xLbl2.Center().y});
+    drv.Settle(2u);
+    Check(drv.Click("Dashed"), "Sets Dashed style with per-axis X major grid enabled");
+    drv.Settle(2u);
+    drv.PressKey(Key::Escape);
+    drv.Settle(2u);
+    capture(okabeLight);
+    Check(spy.leftHalfDashSegments > 0u,
+          "Per-axis X major grid renders dashed strokes on Subplot 1 before right-click Toggle Grid");
+    drv.RightClick({256.0f, 340.0f});
+    drv.Settle(2u);
+    Check(drv.Exists("Toggle Grid"), "Context menu exposes Toggle Grid on immediate-mode Figure");
+    Check(drv.Click("Toggle Grid"), "Clicks Toggle Grid after Grid popover per-axis override");
+    drv.Settle(3u);
+    capture(okabeLight);
+    Check(spy.leftHalfDashSegments == 0u,
+          "Right-click Toggle Grid clears per-axis grid overrides cleanly on Subplot 1");
+
+    // 9. Per-axis Fit -> X leaves Y padded, and RestoreAxesAutoView clears fitTightAxisMask
+    {
+        FigureDocument doc;
+        auto& ax = doc.AddAxes("PerAxisFit");
+        const keel::f64 fx[2] = {0.0, 10.0};
+        const keel::f64 fy[2] = {0.0, 100.0};
+        ax.AddLine("L", keel::ArrayRef<keel::f64>(fx, 2u), keel::ArrayRef<keel::f64>(fy, 2u));
+        keel::Arena arena(64u * 1024u);
+        const FigureSceneView raw = doc.BuildView(arena);
+
+        AxesInteractiveState st;
+        st.axesNodeId = ax.nodeId;
+        st.hasFitTightOverride = true;
+        st.fitTightAxisMask = kAxisMaskX;
+        const AxesSceneView finX = SceneFinalizer::FinalizeAxes(raw.axes[0u], arena, 400u, false, &st, false);
+        Check(keel::abs(finX.xLo - 0.0) < 1e-6 && keel::abs(finX.xHi - 10.0) < 1e-6,
+              "Per-axis Fit -> X tight-fits X limits to [0, 10]");
+        Check(finX.yLo < 0.0 && finX.yHi > 100.0,
+              "Per-axis Fit -> X preserves 4% padding on untouched Y axis");
+
+        FigureCanvas fc;
+        FigureCanvasOptions fopts;
+        fopts.showToolbar = true;
+        TestDriver fdrv({640.0f, 400.0f});
+        fdrv.Mount([&](Context& ui) {
+            keel::discard(fc.Render(ui, raw, fopts));
+        });
+        fdrv.Settle(2u);
+        Check(fdrv.Click("Fit"), "Opens Fit menu");
+        fdrv.Settle(2u);
+        Check(fdrv.Click("X"), "Clicks Fit -> X");
+        fdrv.Settle(2u);
+        Check(fc.InteractiveStates()[0u].hasFitTightOverride &&
+                  fc.InteractiveStates()[0u].fitTightAxisMask == kAxisMaskX,
+              "Fit -> X sets fitTightAxisMask to kAxisMaskX");
+        fc.RestoreAxesAutoView(raw, ax.nodeId, nullptr);
+        Check(!fc.InteractiveStates()[0u].hasFitTightOverride &&
+                  fc.InteractiveStates()[0u].fitTightAxisMask == 0u,
+              "RestoreAxesAutoView clears fitTightAxisMask for immediate-mode Figure");
+    }
+
+    // 10. Double-click subplot drill-down + right-click "Show All Subplots" in immediate-mode plot::Figure
+    drv.DoubleClick({768.0f, 340.0f});
+    drv.Settle(3u);
+    Check(drv.Exists("Map") && !drv.Exists("Signal"),
+          "Immediate-mode drill-down displays only focused Subplot 2");
+    drv.RightClick({512.0f, 340.0f});
+    drv.Settle(2u);
+    Check(drv.Exists("Show All Subplots"), "Context menu exposes Show All Subplots while subplot is focused");
+    Check(drv.Click("Show All Subplots"), "Clicks Show All Subplots to exit drill-down");
+    drv.Settle(3u);
+    Check(drv.Exists("Signal") && drv.Exists("Map"),
+          "Clicking Show All Subplots restores both subplots in immediate-mode Figure");
+}
+
 } // namespace
 
 int main(int argc, char** argv) { // keel-lint: ignore
@@ -8704,6 +8991,8 @@ int main(int argc, char** argv) { // keel-lint: ignore
         Check(gallery.CollapseAllButtonRect().w == 0.0f && gallery.ExpandAllButtonRect().w == 0.0f,
               "Collapse All and Expand All buttons are hidden in 2x multi-column mode");
     }
+
+    TestImmediateModeFigureToolbarPopovers();
 
     Check(keel::validate_heap(), "Keel heap validation passes with zero canary or quarantine corruption");
     Check(keel::memory_stats().violation_count == 0u, "Zero Keel memory diagnostics violations recorded during test_plot");

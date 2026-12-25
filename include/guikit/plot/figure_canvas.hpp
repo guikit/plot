@@ -128,6 +128,7 @@ private:
         YRight = 3u,
     };
 
+    [[nodiscard]] FigureSceneView ApplyLocalFigureOverrides(const FigureSceneView& rawScene, bool ideIsDark) const noexcept;
     [[nodiscard]] AxesInteractiveState* FindOrCreateAxesState(const AxesSceneView& ax);
     [[nodiscard]] const AxesInteractiveState* FindAxesState(keel::i32 axesId) const noexcept;
     [[nodiscard]] const AxesSceneView* FindAxes(const FigureSceneView& scene, keel::i32 axesId) const noexcept;
@@ -141,6 +142,52 @@ private:
     void CommitView3D(const FigureSceneView& scene, AxesInteractiveState& st, IFigureHost* host);
     void CancelPendingWheelCommit(keel::i32 axesId = -1) noexcept;
 
+    struct FigureLocalStyleState {
+        bool hasCanvasThemeOverride = false;
+        FigureCanvasTheme canvasThemeOverride = FigureCanvasTheme::Default;
+        bool hasSeriesPaletteOverride = false;
+        SeriesPalette seriesPaletteOverride = SeriesPalette::Classic;
+        bool customSeriesPaletteOverride = false;
+        bool hasSuperTitleVisibleOverride = false;
+        bool superTitleVisibleOverride = true;
+
+        bool rawInit = false;
+        FigureCanvasTheme lastRawCanvasTheme = FigureCanvasTheme::Default;
+        SeriesPalette lastRawSeriesPalette = SeriesPalette::Classic;
+        bool lastRawCustomSeriesPalette = false;
+        bool lastRawSuperTitleVisible = true;
+
+        void Reset() noexcept {
+            *this = FigureLocalStyleState{};
+        }
+
+        void ReconcileRawFigureChanges(const FigureSceneView& rawScene) noexcept {
+            if (!rawInit) {
+                lastRawCanvasTheme = rawScene.canvasTheme;
+                lastRawSeriesPalette = rawScene.seriesPalette;
+                lastRawCustomSeriesPalette = rawScene.hasCustomSeriesPalette;
+                lastRawSuperTitleVisible = rawScene.superTitleVisible;
+                rawInit = true;
+                return;
+            }
+            if (rawScene.canvasTheme != lastRawCanvasTheme) {
+                lastRawCanvasTheme = rawScene.canvasTheme;
+                hasCanvasThemeOverride = false;
+            }
+            if (rawScene.seriesPalette != lastRawSeriesPalette ||
+                rawScene.hasCustomSeriesPalette != lastRawCustomSeriesPalette) {
+                lastRawSeriesPalette = rawScene.seriesPalette;
+                lastRawCustomSeriesPalette = rawScene.hasCustomSeriesPalette;
+                hasSeriesPaletteOverride = false;
+            }
+            if (rawScene.superTitleVisible != lastRawSuperTitleVisible) {
+                lastRawSuperTitleVisible = rawScene.superTitleVisible;
+                hasSuperTitleVisibleOverride = false;
+            }
+        }
+    };
+
+    FigureLocalStyleState m_figStyle{};
     keel::u64 m_layerInstanceId = 0u;
     keel::u64 m_layerEpoch = 1u;
     keel::i32 m_lastFigNodeId = -1;

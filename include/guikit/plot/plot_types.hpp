@@ -718,20 +718,72 @@ struct AxesInteractiveState {
     bool hasGridOverride = false;
     bool overrideMajorGrid = false;
     bool overrideMinorGrid = false;
+    keel::u8 gridMajorOverrideMask = 0u;
+    keel::u8 gridMajorOverrideValues = 0u;
+    keel::u8 gridMinorOverrideMask = 0u;
+    keel::u8 gridMinorOverrideValues = 0u;
+    bool hasGridStyleOverride = false;
+    LineStyle overrideGridStyle = LineStyle::Solid;
+    bool hasGridAlphaOverride = false;
+    keel::f32 overrideGridAlpha = 0.15f;
+
+    bool hasVisibleOverride = false;
+    bool overrideAxesVisible = true;
+    bool hasBoxOverride = false;
+    bool overrideBoxOn = true;
+    keel::u8 overrideReverseMask = 0u;
+    keel::u8 overrideReverseValueMask = 0u;
+    keel::u8 overrideLogMask = 0u;
+    keel::u8 overrideLogValueMask = 0u;
+    bool hasAspectOverride = false;
+    AxesAspectPreset overrideAspectPreset = AxesAspectPreset::Auto;
+    bool hasFitTightOverride = false;
+    keel::u8 fitTightAxisMask = 0u;
+    bool hasPolarClockwiseOverride = false;
+    bool overridePolarClockwise = false;
+    keel::String polarZeroLocOverride{};
+
+    keel::u8 labelVisOverrideMask = 0u;
+    keel::u8 labelVisOverrideValues = 0u;
+    bool hasCellLabelsOverride = false;
+    bool overrideCellLabelsVisible = true;
     bool hasLegendOverride = false;
     bool overrideLegendVisible = false;
+    bool hasLegendBoxOverride = false;
+    bool overrideLegendBoxOn = true;
+    keel::String legendLocationOverride{};
     bool hasColorbarOverride = false;
     bool overrideColorbarVisible = false;
+    keel::String colorbarLocationOverride{};
+
     keel::String colormapOverride{};
+    bool hasColormapReversedOverride = false;
+    bool overrideColormapReversed = false;
+    keel::u8 climOverrideMode = 0u; // 0 = none, 1 = SetCLimAuto, 2 = FitCLim
     keel::Array<keel::i32> hiddenSeriesIds{};
 
     // Track caller raw defaults so external UI toggles (e.g. showroom checkboxes) supersede stale local overrides.
     bool rawInit = false;
     bool lastRawMajorGrid = false;
     bool lastRawMinorGrid = false;
+    LineStyle lastRawGridStyle = LineStyle::Solid;
+    keel::f32 lastRawGridAlpha = 0.15f;
+    bool lastRawVisible = true;
+    bool lastRawBoxOn = true;
+    keel::u8 lastRawReverseBits = 0u;
+    keel::u8 lastRawLogBits = 0u;
+    AxesAspectPreset lastRawAspectPreset = AxesAspectPreset::Auto;
+    bool lastRawPolarClockwise = false;
+    keel::String lastRawPolarZeroLoc{};
+    keel::u8 lastRawLabelVisBits = 0u;
+    bool lastRawCellLabels = true;
     bool lastRawLegend = false;
+    bool lastRawLegendBox = true;
+    keel::String lastRawLegendLocation{};
     bool lastRawColorbar = false;
+    keel::String lastRawColorbarLocation{};
     keel::String lastRawColormap{};
+    bool lastRawColormapReversed = false;
 
     [[nodiscard]] bool IsSeriesHidden(keel::i32 seriesNodeId) const noexcept {
         for (keel::usize i = 0u; i < hiddenSeriesIds.size(); ++i) {
@@ -753,12 +805,45 @@ struct AxesInteractiveState {
 
     void ReconcileRawStyleChanges(const AxesSceneView& rawAx) {
         const bool rawMaj = rawAx.xGrid || rawAx.yGrid || rawAx.zGrid;
+        const keel::u8 rawRevBits = keel::as<keel::u8>(
+            (rawAx.xReverse ? kAxisMaskX : 0u) |
+            (rawAx.yReverse ? kAxisMaskY : 0u) |
+            (rawAx.zReverse ? kAxisMaskZ : 0u)
+        );
+        const keel::u8 rawLogBits = keel::as<keel::u8>(
+            (rawAx.xLog ? kAxisMaskX : 0u) |
+            (rawAx.yLog ? kAxisMaskY : 0u) |
+            (rawAx.y2Log ? kAxisMaskY2 : 0u) |
+            (rawAx.zLog ? kAxisMaskZ : 0u)
+        );
+        const keel::u8 rawLabelBits = keel::as<keel::u8>(
+            (rawAx.titleVisible ? (1u << keel::to_underlying(PlotLabelSlot::Title)) : 0u) |
+            (rawAx.xLabelVisible ? (1u << keel::to_underlying(PlotLabelSlot::XLabel)) : 0u) |
+            (rawAx.yLabelVisible ? (1u << keel::to_underlying(PlotLabelSlot::YLabel)) : 0u) |
+            (rawAx.y2LabelVisible ? (1u << keel::to_underlying(PlotLabelSlot::Y2Label)) : 0u) |
+            (rawAx.zLabelVisible ? (1u << keel::to_underlying(PlotLabelSlot::ZLabel)) : 0u)
+        );
         if (!rawInit) {
             lastRawMajorGrid = rawMaj;
             lastRawMinorGrid = rawAx.gridMinor;
+            lastRawGridStyle = rawAx.gridLineStyle;
+            lastRawGridAlpha = rawAx.gridAlpha;
+            lastRawVisible = rawAx.visible;
+            lastRawBoxOn = rawAx.boxOn;
+            lastRawReverseBits = rawRevBits;
+            lastRawLogBits = rawLogBits;
+            lastRawAspectPreset = rawAx.aspectPreset;
+            lastRawPolarClockwise = rawAx.thetaClockwise;
+            lastRawPolarZeroLoc = keel::String::from(rawAx.thetaZeroLoc);
+            lastRawLabelVisBits = rawLabelBits;
+            lastRawCellLabels = rawAx.cellLabelVisible;
             lastRawLegend = rawAx.legendVisible;
+            lastRawLegendBox = rawAx.legendBoxOn;
+            lastRawLegendLocation = keel::String::from(rawAx.legendLocation);
             lastRawColorbar = rawAx.colorbarVisible;
+            lastRawColorbarLocation = keel::String::from(rawAx.colorbarLocation);
             lastRawColormap = keel::String::from(rawAx.colormapName);
+            lastRawColormapReversed = rawAx.colormapReversed;
             rawInit = true;
             return;
         }
@@ -766,18 +851,83 @@ struct AxesInteractiveState {
             lastRawMajorGrid = rawMaj;
             lastRawMinorGrid = rawAx.gridMinor;
             hasGridOverride = false;
+            gridMajorOverrideMask = 0u;
+            gridMinorOverrideMask = 0u;
+        }
+        if (rawAx.gridLineStyle != lastRawGridStyle) {
+            lastRawGridStyle = rawAx.gridLineStyle;
+            hasGridStyleOverride = false;
+        }
+        if (keel::abs(rawAx.gridAlpha - lastRawGridAlpha) > 1e-4f) {
+            lastRawGridAlpha = rawAx.gridAlpha;
+            hasGridAlphaOverride = false;
+        }
+        if (rawAx.visible != lastRawVisible) {
+            lastRawVisible = rawAx.visible;
+            hasVisibleOverride = false;
+        }
+        if (rawAx.boxOn != lastRawBoxOn) {
+            lastRawBoxOn = rawAx.boxOn;
+            hasBoxOverride = false;
+        }
+        if (rawRevBits != lastRawReverseBits) {
+            const keel::u8 changed = keel::as<keel::u8>(rawRevBits ^ lastRawReverseBits);
+            lastRawReverseBits = rawRevBits;
+            overrideReverseMask = keel::as<keel::u8>(overrideReverseMask & ~changed);
+        }
+        if (rawLogBits != lastRawLogBits) {
+            const keel::u8 changed = keel::as<keel::u8>(rawLogBits ^ lastRawLogBits);
+            lastRawLogBits = rawLogBits;
+            overrideLogMask = keel::as<keel::u8>(overrideLogMask & ~changed);
+        }
+        if (rawAx.aspectPreset != lastRawAspectPreset) {
+            lastRawAspectPreset = rawAx.aspectPreset;
+            hasAspectOverride = false;
+        }
+        if (rawAx.thetaClockwise != lastRawPolarClockwise) {
+            lastRawPolarClockwise = rawAx.thetaClockwise;
+            hasPolarClockwiseOverride = false;
+        }
+        if (rawAx.thetaZeroLoc != lastRawPolarZeroLoc.as_ref()) {
+            lastRawPolarZeroLoc = keel::String::from(rawAx.thetaZeroLoc);
+            polarZeroLocOverride.clear();
+        }
+        if (rawLabelBits != lastRawLabelVisBits) {
+            const keel::u8 changed = keel::as<keel::u8>(rawLabelBits ^ lastRawLabelVisBits);
+            lastRawLabelVisBits = rawLabelBits;
+            labelVisOverrideMask = keel::as<keel::u8>(labelVisOverrideMask & ~changed);
+        }
+        if (rawAx.cellLabelVisible != lastRawCellLabels) {
+            lastRawCellLabels = rawAx.cellLabelVisible;
+            hasCellLabelsOverride = false;
         }
         if (rawAx.legendVisible != lastRawLegend) {
             lastRawLegend = rawAx.legendVisible;
             hasLegendOverride = false;
         }
+        if (rawAx.legendBoxOn != lastRawLegendBox) {
+            lastRawLegendBox = rawAx.legendBoxOn;
+            hasLegendBoxOverride = false;
+        }
+        if (rawAx.legendLocation != lastRawLegendLocation.as_ref()) {
+            lastRawLegendLocation = keel::String::from(rawAx.legendLocation);
+            legendLocationOverride.clear();
+        }
         if (rawAx.colorbarVisible != lastRawColorbar) {
             lastRawColorbar = rawAx.colorbarVisible;
             hasColorbarOverride = false;
         }
+        if (rawAx.colorbarLocation != lastRawColorbarLocation.as_ref()) {
+            lastRawColorbarLocation = keel::String::from(rawAx.colorbarLocation);
+            colorbarLocationOverride.clear();
+        }
         if (rawAx.colormapName != lastRawColormap.as_ref()) {
             lastRawColormap = keel::String::from(rawAx.colormapName);
             colormapOverride.clear();
+        }
+        if (rawAx.colormapReversed != lastRawColormapReversed) {
+            lastRawColormapReversed = rawAx.colormapReversed;
+            hasColormapReversedOverride = false;
         }
     }
 
