@@ -1205,8 +1205,8 @@ struct PlotSurfaceCache {
 
 /// Fast 4-way unrolled, alignment-safe exact 64-bit word hash over `byteLen` bytes (zero sampling blind spots).
 [[nodiscard]] inline keel::u64 HashBytesExact64(const void* data, keel::usize byteLen) noexcept {
-    constexpr keel::u64 kOffset = 14695981039346656037ULL;
-    constexpr keel::u64 kPrime  = 1099511628211ULL;
+    constexpr keel::u64 kOffset = keel::kFnv1aOffsetBasis;
+    constexpr keel::u64 kPrime  = keel::kFnv1aPrime;
     constexpr keel::u64 kMix    = 0xbf58476d1ce4e5b9ULL;
     keel::u64 h0 = kOffset ^ keel::as<keel::u64>(byteLen);
     keel::u64 h1 = kOffset ^ 0x9e3779b97f4a7c15ULL;
