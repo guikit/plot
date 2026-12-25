@@ -930,7 +930,7 @@ void ComputeGridLayout(
     keel::Array<AxisChromeMetrics> chosenMetrics;
     keel::Array<keel::f32> colLeftPad, colRightOverflow, colGutter;
     keel::Array<keel::f32> rowTopPad, rowBotPad, rowGutter;
-    keel::f32 outerLeft = 0.0f, outerRight = 0.0f, outerTop = 0.0f, outerBot = 0.0f;
+    keel::f32 outerLeft = 0.0f, outerTop = 0.0f;
     keel::f32 colInterGap = 6.0f, rowInterGap = 6.0f;
     keel::f32 colSlotW = rawCellW, rowSlotH = rawCellH;
 
@@ -1103,9 +1103,7 @@ void ComputeGridLayout(
         chosenFontScale = fontScale;
         chosenMetrics = keel::move(metrics);
         outerLeft = oLeft;
-        outerRight = oRight;
         outerTop = oTop;
-        outerBot = oBot;
         colInterGap = cGap;
         rowInterGap = rGap;
         colSlotW = keel::max(16.0f, cW);

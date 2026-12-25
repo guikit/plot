@@ -107,20 +107,6 @@ template <typename T>
     return keel::ArrayRef<keel::u8>(dst.data(), src.size());
 }
 
-[[nodiscard]] inline keel::ArrayRef<keel::i32> CloneSlice(keel::Arena& arena, keel::ArrayRef<keel::i32> src) {
-    if (src.empty()) return {};
-    auto dst = arena.alloc_slice<keel::i32>(src.size());
-    keel::mem_copy(dst.data(), src.data(), src.size() * sizeof(keel::i32));
-    return keel::ArrayRef<keel::i32>(dst.data(), src.size());
-}
-
-[[nodiscard]] inline keel::ArrayRef<keel::u32> CloneSlice(keel::Arena& arena, keel::ArrayRef<keel::u32> src) {
-    if (src.empty()) return {};
-    auto dst = arena.alloc_slice<keel::u32>(src.size());
-    keel::mem_copy(dst.data(), src.data(), src.size() * sizeof(keel::u32));
-    return keel::ArrayRef<keel::u32>(dst.data(), src.size());
-}
-
 [[nodiscard]] inline keel::ArrayRef<Color> CloneSlice(keel::Arena& arena, keel::ArrayRef<Color> src) {
     if (src.empty()) return {};
     auto dst = arena.alloc_slice<Color>(src.size());
