@@ -47,24 +47,6 @@ void resolveMarkerColors(
     return bits;
 }
 
-template <typename T>
-void hashArrayFast(keel::Fnv1aHasher& h, keel::ArrayRef<T> arr, keel::u64 sceneGeneration) noexcept {
-    const keel::usize n = arr.size();
-    h.add_int(n);
-    const void* ptr = arr.data();
-    h.add_bytes(&ptr, sizeof(ptr));
-    if (n == 0u) return;
-    if (n <= 4096u) {
-        h.add_bytes(arr.data(), n * sizeof(T));
-        return;
-    }
-    const keel::usize sampleCount = (sceneGeneration > 0u) ? 9u : 64u;
-    for (keel::usize k = 0u; k < sampleCount; ++k) {
-        const keel::usize idx = (k + 1u == sampleCount) ? (n - 1u) : ((k * (n - 1u)) / (sampleCount - 1u));
-        h.add_bytes(&arr[idx], sizeof(T));
-    }
-}
-
 [[nodiscard]] bool isMonotonicNonDecreasingExact(keel::ArrayRef<keel::f64> x, keel::usize n) noexcept {
     if (n < 2u || x.size() < n) return false;
     keel::f64 prev = x[0u];
@@ -127,19 +109,44 @@ void computeMonotonicXSlice(
     keel::f64& outUMax,
     keel::f64& outVMin,
     keel::f64& outVMax,
-    bool& outXMonotonic
+    bool& outXMonotonic,
+    keel::u64& outXDigest,
+    keel::u64& outYDigest
 ) noexcept {
+    keel::unused(sceneGeneration);
+    auto computeDigest = [&](keel::ArrayRef<keel::f64> arr, keel::usize memoSlot) noexcept -> keel::u64 {
+        const keel::usize len = arr.size();
+        if (len == 0u) return 0u;
+        if (entry != nullptr && entry->activeMemoEpoch != 0u && memoSlot < 4u) {
+            if (entry->memoEpochs[memoSlot] == entry->activeMemoEpoch &&
+                entry->memoPtrs[memoSlot] == arr.data() &&
+                entry->memoLens[memoSlot] == len) {
+                return entry->memoHashes[memoSlot];
+            }
+            const keel::u64 digest = HashBytesExact64(arr.data(), len * sizeof(keel::f64));
+            entry->memoEpochs[memoSlot] = entry->activeMemoEpoch;
+            entry->memoPtrs[memoSlot] = arr.data();
+            entry->memoLens[memoSlot] = len;
+            entry->memoHashes[memoSlot] = digest;
+            return digest;
+        }
+        return HashBytesExact64(arr.data(), len * sizeof(keel::f64));
+    };
+    outXDigest = computeDigest(s.x, 0u);
+    outYDigest = computeDigest(s.y, 1u);
+
     keel::Fnv1aHasher bh;
     bh.add_int(0x53494742424F5831ULL);
-    bh.add_int(sceneGeneration);
     bh.add_int(axesId);
     bh.add_int(seriesId);
     bh.add_int(keel::to_underlying(s.kind));
     bh.add_int(xLog ? 1 : 0);
     bh.add_int(yLog ? 1 : 0);
     bh.add_int(hashDoubleBits(effBaseVal));
-    hashArrayFast(bh, s.x, sceneGeneration);
-    hashArrayFast(bh, s.y, sceneGeneration);
+    bh.add_int(s.x.size());
+    if (!s.x.empty()) bh.add_int(outXDigest);
+    bh.add_int(s.y.size());
+    if (!s.y.empty()) bh.add_int(outYDigest);
     const keel::u64 bboxHash = bh.state;
 
     if (entry != nullptr && entry->bboxHash == bboxHash && entry->xMonotonicKnown) {
@@ -506,9 +513,10 @@ void Cartesian2DRenderer::DrawSignalSeries(
                     if (ce != nullptr) ce->lastUsedTick = ++surfaceCache->tick;
 
                     keel::f64 uMin = 0.0, uMax = 0.0, vMin = 0.0, vMax = 0.0;
+                    keel::u64 xDigest = 0u, yDigest = 0u;
                     const bool bboxOk = resolveSignalTransformedBBox(
-                        s, n, ax.xLog, yLog, effBaseVal, uAxisSpan, vAxisSpan, ce, ax.nodeId, cacheSeriesId, sceneGeneration,
-                        uMin, uMax, vMin, vMax, xMono
+                        s, n, ax.xLog, yLog, effBaseVal, uAxisSpan, vAxisSpan, ce, ax.nodeId, cacheSeriesId,
+                        sceneGeneration, uMin, uMax, vMin, vMax, xMono, xDigest, yDigest
                     );
                     xMonoResolved = true;
                     if (bboxOk) {
@@ -572,7 +580,6 @@ void Cartesian2DRenderer::DrawSignalSeries(
 
                                 keel::Fnv1aHasher lh;
                                 lh.add_int(0x53494732445F4C59ULL);
-                                lh.add_int(sceneGeneration);
                                 lh.add_int(ax.nodeId);
                                 lh.add_int(s.nodeId);
                                 lh.add_int(keel::to_underlying(s.kind));
@@ -597,8 +604,10 @@ void Cartesian2DRenderer::DrawSignalSeries(
                                 lh.add_int(ax.xReverse ? 1 : 0);
                                 lh.add_int(y_rev ? 1 : 0);
                                 lh.add_int(s.isPreDecimated ? 1 : 0);
-                                hashArrayFast(lh, s.x, sceneGeneration);
-                                hashArrayFast(lh, s.y, sceneGeneration);
+                                lh.add_int(s.x.size());
+                                if (!s.x.empty()) lh.add_int(xDigest);
+                                lh.add_int(s.y.size());
+                                if (!s.y.empty()) lh.add_int(yDigest);
                                 const keel::u64 baseLayerHash = lh.state;
                                 if (winX.subWindowed || winY.subWindowed) {
                                     lh.add_int(1);
@@ -643,7 +652,7 @@ void Cartesian2DRenderer::DrawSignalSeries(
                                             bInnerW + 2.0f * sPadW,
                                             bInnerH + 2.0f * sPadH
                                         );
-                                        if (gpuLayer->DrawCachedLayerScaled(layerKey, ce->bakedLayerHash, scaledDest, 1.75f)) {
+                                        if (gpuLayer->DrawCachedLayerScaled(layerKey, ce->bakedLayerHash, scaledDest, 2.25f)) {
                                             drewGpu = true;
                                         }
                                     }

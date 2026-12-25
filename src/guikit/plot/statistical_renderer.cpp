@@ -50,24 +50,6 @@ namespace {
     return bits;
 }
 
-template <typename T>
-void hashArrayFast(keel::Fnv1aHasher& h, keel::ArrayRef<T> arr, keel::u64 sceneGeneration) noexcept {
-    const keel::usize n = arr.size();
-    h.add_int(n);
-    const void* ptr = arr.data();
-    h.add_bytes(&ptr, sizeof(ptr));
-    if (n == 0u) return;
-    if (n <= 4096u) {
-        h.add_bytes(arr.data(), n * sizeof(T));
-        return;
-    }
-    const keel::usize sampleCount = (sceneGeneration > 0u) ? 9u : 64u;
-    for (keel::usize k = 0u; k < sampleCount; ++k) {
-        const keel::usize idx = (k + 1u == sampleCount) ? (n - 1u) : ((k * (n - 1u)) / (sampleCount - 1u));
-        h.add_bytes(&arr[idx], sizeof(T));
-    }
-}
-
 void hashColormapLutDigest(keel::Fnv1aHasher& h, keel::ArrayRef<Color> lut) noexcept {
     h.add_int(lut.size());
     if (lut.empty()) return;
@@ -422,9 +404,12 @@ void StatisticalRenderer::DrawStatisticalSeries(
                             }
                         }
                     }
+                    const keel::i32 cacheSeriesId = (s.nodeId >= 0)
+                        ? s.nodeId
+                        : -(keel::as<keel::i32>(ax.nodeId >= 0 ? ax.nodeId : 0) * 1024 + keel::as<keel::i32>(si) + 2);
+                    PlotSurfaceCacheEntry* ce = surfaceCache->FindOrAllocEntry(ax.nodeId, cacheSeriesId, si);
                     keel::Fnv1aHasher bh;
                     bh.add_int(0x4241525632445F4CULL);
-                    bh.add_int(sceneGeneration);
                     bh.add_int(ax.nodeId);
                     bh.add_int(s.nodeId);
                     bh.add_int(peer_cnt);
@@ -437,9 +422,9 @@ void StatisticalRenderer::DrawStatisticalSeries(
                     bh.add_int(keel::round_i64(keel::as<keel::f64>(sw) * 100.0));
                     bh.add_int(ax.xLog ? 1 : 0); bh.add_int(yLog ? 1 : 0);
                     bh.add_int(ax.xReverse ? 1 : 0); bh.add_int(ax.yReverse ? 1 : 0);
-                    hashArrayFast(bh, s.x, sceneGeneration);
-                    hashArrayFast(bh, s.y, sceneGeneration);
-                    hashArrayFast(bh, s.aux2, sceneGeneration);
+                    HashArrayExactMemoized(bh, s.x, sceneGeneration, ce, 0u);
+                    HashArrayExactMemoized(bh, s.y, sceneGeneration, ce, 1u);
+                    HashArrayExactMemoized(bh, s.aux2, sceneGeneration, ce, 2u);
                     if (uHas && vHas) {
                         tryRenderStatLayerOrDirect(
                             canvas, ax, s, si, pr, state.xLo, state.xHi, yLo, yHi, yLog,
@@ -560,9 +545,12 @@ void StatisticalRenderer::DrawStatisticalSeries(
                             }
                         }
                     }
+                    const keel::i32 cacheSeriesId = (s.nodeId >= 0)
+                        ? s.nodeId
+                        : -(keel::as<keel::i32>(ax.nodeId >= 0 ? ax.nodeId : 0) * 1024 + keel::as<keel::i32>(si) + 2);
+                    PlotSurfaceCacheEntry* ce = surfaceCache->FindOrAllocEntry(ax.nodeId, cacheSeriesId, si);
                     keel::Fnv1aHasher bh;
                     bh.add_int(0x4241524832445F4CULL);
-                    bh.add_int(sceneGeneration);
                     bh.add_int(ax.nodeId);
                     bh.add_int(s.nodeId);
                     bh.add_int(peer_cnt);
@@ -575,8 +563,8 @@ void StatisticalRenderer::DrawStatisticalSeries(
                     bh.add_int(keel::round_i64(keel::as<keel::f64>(sw) * 100.0));
                     bh.add_int(ax.xLog ? 1 : 0); bh.add_int(yLog ? 1 : 0);
                     bh.add_int(ax.xReverse ? 1 : 0); bh.add_int(ax.yReverse ? 1 : 0);
-                    hashArrayFast(bh, s.x, sceneGeneration);
-                    hashArrayFast(bh, s.y, sceneGeneration);
+                    HashArrayExactMemoized(bh, s.x, sceneGeneration, ce, 0u);
+                    HashArrayExactMemoized(bh, s.y, sceneGeneration, ce, 1u);
                     if (uHas && vHas) {
                         tryRenderStatLayerOrDirect(
                             canvas, ax, s, si, pr, state.xLo, state.xHi, yLo, yHi, yLog,
@@ -665,9 +653,12 @@ void StatisticalRenderer::DrawStatisticalSeries(
                         else { vMin = keel::min(vMin, v); vMax = keel::max(vMax, v); }
                     }
                 }
+                const keel::i32 cacheSeriesId = (s.nodeId >= 0)
+                    ? s.nodeId
+                    : -(keel::as<keel::i32>(ax.nodeId >= 0 ? ax.nodeId : 0) * 1024 + keel::as<keel::i32>(si) + 2);
+                PlotSurfaceCacheEntry* ce = surfaceCache->FindOrAllocEntry(ax.nodeId, cacheSeriesId, si);
                 keel::Fnv1aHasher bh;
                 bh.add_int(0x4849535431445F4CULL);
-                bh.add_int(sceneGeneration);
                 bh.add_int(ax.nodeId);
                 bh.add_int(s.nodeId);
                 bh.add_int(fill_col.r); bh.add_int(fill_col.g); bh.add_int(fill_col.b); bh.add_int(fill_col.a);
@@ -676,8 +667,8 @@ void StatisticalRenderer::DrawStatisticalSeries(
                 bh.add_int(hashDoubleBits(base_y));
                 bh.add_int(ax.xLog ? 1 : 0); bh.add_int(yLog ? 1 : 0);
                 bh.add_int(ax.xReverse ? 1 : 0); bh.add_int(ax.yReverse ? 1 : 0);
-                hashArrayFast(bh, edges, sceneGeneration);
-                hashArrayFast(bh, s.y, sceneGeneration);
+                HashArrayExactMemoized(bh, edges, sceneGeneration, ce, 0u);
+                HashArrayExactMemoized(bh, s.y, sceneGeneration, ce, 1u);
                 if (uHas && vHas) {
                     tryRenderStatLayerOrDirect(
                         canvas, ax, s, si, pr, state.xLo, state.xHi, yLo, yHi, yLog,
@@ -762,9 +753,12 @@ void StatisticalRenderer::DrawStatisticalSeries(
                         else { vMin = keel::min(vMin, v); vMax = keel::max(vMax, v); }
                     }
                 }
+                const keel::i32 cacheSeriesId = (s.nodeId >= 0)
+                    ? s.nodeId
+                    : -(keel::as<keel::i32>(ax.nodeId >= 0 ? ax.nodeId : 0) * 1024 + keel::as<keel::i32>(si) + 2);
+                PlotSurfaceCacheEntry* ce = surfaceCache->FindOrAllocEntry(ax.nodeId, cacheSeriesId, si);
                 keel::Fnv1aHasher bh;
                 bh.add_int(0x4849535432445F4CULL);
-                bh.add_int(sceneGeneration);
                 bh.add_int(ax.nodeId);
                 bh.add_int(s.nodeId);
                 bh.add_int(nbx);
@@ -775,9 +769,9 @@ void StatisticalRenderer::DrawStatisticalSeries(
                 bh.add_int(stroke_col.r); bh.add_int(stroke_col.g); bh.add_int(stroke_col.b); bh.add_int(stroke_col.a);
                 bh.add_int(ax.xLog ? 1 : 0); bh.add_int(yLog ? 1 : 0);
                 bh.add_int(ax.xReverse ? 1 : 0); bh.add_int(ax.yReverse ? 1 : 0);
-                hashArrayFast(bh, s.aux1, sceneGeneration);
-                hashArrayFast(bh, s.aux2, sceneGeneration);
-                hashArrayFast(bh, s.z, sceneGeneration);
+                HashArrayExactMemoized(bh, s.aux1, sceneGeneration, ce, 0u);
+                HashArrayExactMemoized(bh, s.aux2, sceneGeneration, ce, 1u);
+                HashArrayExactMemoized(bh, s.z, sceneGeneration, ce, 2u);
                 hashColormapLutDigest(bh, ax.colormapLut);
                 if (uHas && vHas) {
                     tryRenderStatLayerOrDirect(

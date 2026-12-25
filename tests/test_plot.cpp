@@ -7586,13 +7586,303 @@ int main(int argc, char** argv) { // keel-lint: ignore
                   spy.drawTrianglesCount == 0u && spy.drawLineCount == 0u && spy.drawPathCount == 0u,
                   "Fractional 2D pan hits pcolor+edges, imagesc, and contourf GPU layers with zero rebuilds");
 
-            // Deep zoom (>4096 px span): pcolor+edges & contourf fall back to viewport-culled DrawTriangles/DrawLine (0 DrawPath)
+            // Deep zoom (>4096 px span): curvilinear pcolor+edges sub-windows into <=4096px GPU layer,
+            // while contourf falls back cleanly to viewport-culled DrawTriangles (0 DrawPath).
             st.xLo = 10.0; st.xHi = 11.0;
             st.yLo = 10.0; st.yHi = 11.0;
             spy.ResetCounts();
             MatrixContourRenderer::DrawMatrixAndContourSeries(spy, ax, st, box, Color(255u, 255u, 255u, 255u), &cache, 3u);
-            Check(spy.bakeCount == 3u && spy.drawTrianglesCount >= 2u && spy.drawLineCount > 0u && spy.drawPathCount == 0u,
-                  "Deep-zoom pcolor+edges and contourf fall back cleanly to viewport-culled DrawTriangles/DrawLine");
+            Check(spy.bakeCount == 4u && spy.drawCachedCount >= 2u && spy.drawTrianglesCount >= 2u && spy.drawPathCount == 0u,
+                  "Deep-zoom pcolor+edges sub-windows GPU layer and contourf falls back to viewport-culled DrawTriangles");
+
+            // Rectilinear 1D-axis fill-only pcolor uses cached GPU pixel texture (0 DrawTriangles, 0 FBO bakes),
+            // hits across sceneGeneration bumps & pans, and sub-windows cleanly on deep zoom.
+            {
+                struct CachedPixelSpyCanvas final : public NullCanvas, public IRetainedLayerCanvas {
+                    struct KeyGen {
+                        keel::u64 key = 0u;
+                        keel::u64 gen = 0u;
+                        keel::u32 w = 0u;
+                        keel::u32 h = 0u;
+                    };
+                    keel::Array<KeyGen> stored{};
+                    keel::Array<keel::u32> lastPixels{};
+                    keel::f32 scale = 1.0f;
+                    keel::usize uploads = 0u;
+                    keel::usize hits = 0u;
+                    keel::usize triCalls = 0u;
+                    keel::usize bakeCalls = 0u;
+                    keel::u32 lastUploadW = 0u;
+                    keel::u32 lastUploadH = 0u;
+                    keel::u32 lastCenterPixel = 0u;
+
+                    [[nodiscard]] keel::f32 GetScale() const noexcept override { return scale; }
+                    [[nodiscard]] IRetainedLayerCanvas* QueryRetainedLayerCanvas() noexcept override { return this; }
+                    [[nodiscard]] bool IsCachedLayerValid(keel::u64, keel::u64, Vec2, keel::f32) const noexcept override { return false; }
+                    [[nodiscard]] bool IsCachedLayerValidScaled(keel::u64, keel::u64, keel::u32*, keel::u32*) const noexcept override { return false; }
+                    [[nodiscard]] bool DrawCachedLayer(keel::u64, keel::u64, Rect) override { return false; }
+                    [[nodiscard]] bool DrawCachedLayerScaled(keel::u64, keel::u64, Rect, keel::f32) override { return false; }
+                    bool BakeCachedLayer(keel::u64, keel::u64, Vec2, const DrawList&) override { ++bakeCalls; return false; }
+                    void InvalidateCachedLayer(keel::u64) noexcept override {}
+
+                    [[nodiscard]] bool IsCachedPixelsValid(keel::u64 cacheKey, keel::u64 generation, keel::u32 width, keel::u32 height) const noexcept override {
+                        for (keel::usize i = 0u; i < stored.size(); ++i) {
+                            if (stored[i].key == cacheKey && stored[i].gen == generation &&
+                                stored[i].w == width && stored[i].h == height) {
+                                return true;
+                            }
+                        }
+                        return false;
+                    }
+                    bool DrawCachedPixels(keel::u64 cacheKey, keel::u64 generation, PixelRef pixels, Rect, keel::f32, keel::u8) override {
+                        if (pixels.Empty()) {
+                            ++hits;
+                            return true;
+                        }
+                        ++uploads;
+                        lastUploadW = pixels.Width();
+                        lastUploadH = pixels.Height();
+                        lastCenterPixel = pixels.Row(pixels.Height() / 2u)[pixels.Width() / 2u];
+                        lastPixels.resize(keel::as<keel::usize>(lastUploadW) * keel::as<keel::usize>(lastUploadH), 0u);
+                        for (keel::u32 py = 0u; py < lastUploadH; ++py) {
+                            keel::mem_copy(
+                                lastPixels.data() + keel::as<keel::usize>(py) * lastUploadW,
+                                pixels.Row(py).data(),
+                                keel::as<keel::usize>(lastUploadW) * sizeof(keel::u32)
+                            );
+                        }
+                        bool replaced = false;
+                        for (keel::usize i = 0u; i < stored.size(); ++i) {
+                            if (stored[i].key == cacheKey) {
+                                stored[i] = KeyGen{cacheKey, generation, pixels.Width(), pixels.Height()};
+                                replaced = true;
+                                break;
+                            }
+                        }
+                        if (!replaced) {
+                            stored.push_back(KeyGen{cacheKey, generation, pixels.Width(), pixels.Height()});
+                        }
+                        return true;
+                    }
+                    void DrawTriangles(keel::ArrayRef<ColoredVertex2D>) override { ++triCalls; }
+                    void ResetCounts() noexcept { uploads = 0u; hits = 0u; triCalls = 0u; bakeCalls = 0u; }
+                };
+
+                const keel::usize rn = 32u;
+                keel::Array<keel::f64> rx1d, ry1d, rz;
+                rx1d.reserve(rn);
+                ry1d.reserve(rn);
+                rz.reserve(rn * rn);
+                for (keel::usize i = 0u; i < rn; ++i) {
+                    rx1d.push_back(keel::as<keel::f64>(i));
+                    ry1d.push_back(keel::as<keel::f64>(i + 1u));
+                }
+                for (keel::usize r = 0u; r < rn; ++r) {
+                    for (keel::usize c = 0u; c < rn; ++c) {
+                        const bool isHole = (r == rn / 2u && c == rn / 2u);
+                        rz.push_back(isHole ? keel::Limits<keel::f64>::quiet_nan()
+                                            : keel::as<keel::f64>(r + c) / keel::as<keel::f64>(2u * (rn - 1u)));
+                    }
+                }
+                SeriesSceneView rSurf{};
+                rSurf.nodeId = 7201;
+                rSurf.kind = ChartKind::Surface;
+                rSurf.visible = true;
+                rSurf.gridRows = keel::as<keel::u32>(rn);
+                rSurf.gridCols = keel::as<keel::u32>(rn);
+                rSurf.x = rx1d.as_ref();
+                rSurf.y = ry1d.as_ref();
+                rSurf.z = rz.as_ref();
+                rSurf.faceMode = ColorMode::Flat;
+                rSurf.edgeMode = ColorMode::None;
+                rSurf.faceAlpha = 1.0f;
+
+                AxesSceneView rax{};
+                rax.nodeId = 7200;
+                rax.visible = true;
+                rax.yLog = true;
+                rax.cLo = 0.0; rax.cHi = 1.0;
+                rax.series = keel::ArrayRef<SeriesSceneView>(&rSurf, 1u);
+
+                AxesInteractiveState rst{};
+                rst.axesNodeId = 7200;
+                rst.xLo = 0.0; rst.xHi = 31.0;
+                rst.yLo = 1.0; rst.yHi = 32.0;
+
+                PlotSurfaceCache rCache;
+                CachedPixelSpyCanvas pSpy;
+                MatrixContourRenderer::DrawMatrixAndContourSeries(pSpy, rax, rst, box, Color(255u, 255u, 255u, 255u), &rCache, 1u);
+                Check(pSpy.uploads == 1u && pSpy.hits == 0u && pSpy.triCalls == 0u && pSpy.bakeCalls == 0u &&
+                      pSpy.lastUploadW == 400u && pSpy.lastUploadH == 320u,
+                      "Rectilinear log-Y pcolor uploads single cached GPU pixel texture with zero DrawTriangles");
+
+                // Pan + sceneGeneration bump must hit the exact same cached pixel texture with zero re-uploads
+                pSpy.ResetCounts();
+                rst.xLo = 0.5; rst.xHi = 31.5;
+                MatrixContourRenderer::DrawMatrixAndContourSeries(pSpy, rax, rst, box, Color(255u, 255u, 255u, 255u), &rCache, 99u);
+                Check(pSpy.uploads == 0u && pSpy.hits == 1u && pSpy.triCalls == 0u && pSpy.bakeCalls == 0u,
+                      "Rectilinear pcolor hits cached pixel texture across pan and sceneGeneration bump");
+
+                // Deep zoom (>3200 px full span) sub-windows inside 3200px texture cap
+                pSpy.ResetCounts();
+                rst.xLo = 12.0; rst.xHi = 14.0;
+                rst.yLo = 10.0; rst.yHi = 18.0;
+                MatrixContourRenderer::DrawMatrixAndContourSeries(pSpy, rax, rst, box, Color(255u, 255u, 255u, 255u), &rCache, 100u);
+                Check(pSpy.uploads == 1u && pSpy.lastUploadW <= 3200u && pSpy.lastUploadH <= 3200u &&
+                      pSpy.triCalls == 0u && pSpy.bakeCalls == 0u,
+                      "Deep-zoom rectilinear pcolor sub-windows inside 3200px GPU pixel texture cap");
+
+                // Interp shading with NaN hole also uses cached pixel texture cleanly
+                pSpy.ResetCounts();
+                rSurf.faceMode = ColorMode::Interp;
+                rst.xLo = 0.0; rst.xHi = 31.0;
+                rst.yLo = 1.0; rst.yHi = 32.0;
+                MatrixContourRenderer::DrawMatrixAndContourSeries(pSpy, rax, rst, box, Color(255u, 255u, 255u, 255u), &rCache, 101u);
+                Check(pSpy.uploads == 1u && pSpy.triCalls == 0u && pSpy.bakeCalls == 0u,
+                      "Rectilinear interp pcolor renders via cached GPU pixel texture with zero DrawTriangles");
+
+                // Test A: HiDPI wide (2800x1800 px) and 4K/5K deep-zoom (4400x2600 px) rectilinear pcolor
+                {
+                    CachedPixelSpyCanvas hiSpy;
+                    hiSpy.scale = 2.0f;
+                    PlotSurfaceCache hiCache;
+                    SeriesSceneView hiSurf = rSurf;
+                    hiSurf.faceMode = ColorMode::Flat;
+                    AxesSceneView hiAx = rax;
+                    hiAx.series = keel::ArrayRef<SeriesSceneView>(&hiSurf, 1u);
+                    ResolvedAxesBox hiBox = box;
+                    hiBox.plotRect = Rect(0.0f, 0.0f, 1400.0f, 900.0f);
+                    AxesInteractiveState hiSt{};
+                    hiSt.axesNodeId = 7200;
+                    hiSt.xLo = 0.0; hiSt.xHi = 31.0;
+                    hiSt.yLo = 1.0; hiSt.yHi = 32.0;
+                    MatrixContourRenderer::DrawMatrixAndContourSeries(hiSpy, hiAx, hiSt, hiBox, Color(255u, 255u, 255u, 255u), &hiCache, 1u);
+                    Check(hiSpy.uploads == 1u && hiSpy.triCalls == 0u && hiSpy.bakeCalls == 0u &&
+                          hiSpy.lastUploadW == 1600u && hiSpy.lastUploadH >= 1000u && hiSpy.lastUploadH <= 1600u,
+                          "HiDPI 2800x1800 rectilinear pcolor caps texture to <=1600px viewport with zero DrawTriangles");
+
+                    hiSpy.ResetCounts();
+                    hiBox.plotRect = Rect(0.0f, 0.0f, 2200.0f, 1300.0f);
+                    hiSt.xLo = 12.0; hiSt.xHi = 14.0;
+                    MatrixContourRenderer::DrawMatrixAndContourSeries(hiSpy, hiAx, hiSt, hiBox, Color(255u, 255u, 255u, 255u), &hiCache, 2u);
+                    Check(hiSpy.uploads == 1u && hiSpy.triCalls == 0u && hiSpy.bakeCalls == 0u &&
+                          hiSpy.lastUploadW <= 3200u && hiSpy.lastUploadH <= 3200u,
+                          "4K/5K deep-zoom 4400x2600 rectilinear pcolor stays inside 3200px GPU pixel texture cap");
+                }
+
+                // Test B: Exact content hash on 362x362 (>32 KB) grid: new heap ptr hits, single interior mutation invalidates
+                {
+                    const keel::usize gn = 362u;
+                    keel::Array<keel::f64> bx, by, bz, bzClone;
+                    bx.reserve(gn);
+                    by.reserve(gn);
+                    bz.reserve(gn * gn);
+                    bzClone.reserve(gn * gn);
+                    for (keel::usize i = 0u; i < gn; ++i) {
+                        bx.push_back(keel::as<keel::f64>(i));
+                        by.push_back(keel::as<keel::f64>(i));
+                    }
+                    for (keel::usize i = 0u; i < gn * gn; ++i) {
+                        bz.push_back(0.2);
+                        bzClone.push_back(0.2);
+                    }
+                    SeriesSceneView gSurf{};
+                    gSurf.nodeId = 7202;
+                    gSurf.kind = ChartKind::Surface;
+                    gSurf.visible = true;
+                    gSurf.gridRows = keel::as<keel::u32>(gn);
+                    gSurf.gridCols = keel::as<keel::u32>(gn);
+                    gSurf.x = bx.as_ref();
+                    gSurf.y = by.as_ref();
+                    gSurf.z = bz.as_ref();
+                    gSurf.faceMode = ColorMode::Flat;
+                    gSurf.edgeMode = ColorMode::None;
+                    gSurf.faceAlpha = 1.0f;
+                    AxesSceneView gAx{};
+                    gAx.nodeId = 7202;
+                    gAx.visible = true;
+                    gAx.cLo = 0.0; gAx.cHi = 1.0;
+                    gAx.series = keel::ArrayRef<SeriesSceneView>(&gSurf, 1u);
+                    AxesInteractiveState gSt{};
+                    gSt.axesNodeId = 7202;
+                    gSt.xLo = 0.0; gSt.xHi = 361.0;
+                    gSt.yLo = 0.0; gSt.yHi = 361.0;
+
+                    CachedPixelSpyCanvas gSpy;
+                    PlotSurfaceCache gCache;
+                    MatrixContourRenderer::DrawMatrixAndContourSeries(gSpy, gAx, gSt, box, Color(255u, 255u, 255u, 255u), &gCache, 1u);
+                    Check(gSpy.uploads == 1u && gSpy.hits == 0u,
+                          "362x362 rectilinear pcolor uploads initial cached GPU pixel texture");
+
+                    gSpy.ResetCounts();
+                    gSurf.z = bzClone.as_ref();
+                    MatrixContourRenderer::DrawMatrixAndContourSeries(gSpy, gAx, gSt, box, Color(255u, 255u, 255u, 255u), &gCache, 2u);
+                    Check(gSpy.uploads == 0u && gSpy.hits == 1u,
+                          "Unchanged 362x362 rectilinear pcolor hits cache even with new heap buffer pointer and bumped sceneGen");
+
+                    gSpy.ResetCounts();
+                    bzClone[180u * gn + 180u] = 0.95;
+                    MatrixContourRenderer::DrawMatrixAndContourSeries(gSpy, gAx, gSt, box, Color(255u, 255u, 255u, 255u), &gCache, 2u);
+                    Check(gSpy.uploads == 1u && gSpy.hits == 0u,
+                          "Single interior cell mutation on 362x362 (>32KB) pcolor invalidates cache even without bumping sceneGen");
+                }
+
+                // Test C: Multi-cell downsampling preserves thin harmonic row missed by 5:1 center point sampling
+                {
+                    const keel::usize dr = 201u;
+                    const keel::usize dc = 40u;
+                    keel::Array<keel::f64> dx, dy, dz;
+                    dx.reserve(dc);
+                    dy.reserve(dr);
+                    dz.resize(dr * dc, 0.0);
+                    for (keel::usize c = 0u; c < dc; ++c) dx.push_back(keel::as<keel::f64>(c));
+                    for (keel::usize r = 0u; r < dr; ++r) dy.push_back(keel::as<keel::f64>(r));
+                    for (keel::usize c = 0u; c < dc; ++c) dz[103u * dc + c] = 1.0;
+
+                    SeriesSceneView dSurf{};
+                    dSurf.nodeId = 7203;
+                    dSurf.kind = ChartKind::Surface;
+                    dSurf.visible = true;
+                    dSurf.gridRows = keel::as<keel::u32>(dr);
+                    dSurf.gridCols = keel::as<keel::u32>(dc);
+                    dSurf.x = dx.as_ref();
+                    dSurf.y = dy.as_ref();
+                    dSurf.z = dz.as_ref();
+                    dSurf.faceMode = ColorMode::Flat;
+                    dSurf.edgeMode = ColorMode::None;
+                    dSurf.faceAlpha = 1.0f;
+                    const Color dLut[2] = {Color(20u, 30u, 140u, 255u), Color(250u, 245u, 20u, 255u)};
+                    AxesSceneView dAx{};
+                    dAx.nodeId = 7203;
+                    dAx.visible = true;
+                    dAx.cLo = 0.0; dAx.cHi = 1.0;
+                    dAx.colormapLut = keel::ArrayRef<Color>(dLut, 2u);
+                    dAx.series = keel::ArrayRef<SeriesSceneView>(&dSurf, 1u);
+                    AxesInteractiveState dSt{};
+                    dSt.axesNodeId = 7203;
+                    dSt.xLo = 0.0; dSt.xHi = 39.0;
+                    dSt.yLo = 0.0; dSt.yHi = 200.0;
+                    ResolvedAxesBox thumbBox = box;
+                    thumbBox.plotRect = Rect(0.0f, 0.0f, 80.0f, 40.0f);
+
+                    CachedPixelSpyCanvas dSpy;
+                    PlotSurfaceCache dCache;
+                    MatrixContourRenderer::DrawMatrixAndContourSeries(dSpy, dAx, dSt, thumbBox, Color(255u, 255u, 255u, 255u), &dCache, 1u);
+                    bool peakPreserved = false;
+                    if (dSpy.lastUploadW == 80u && dSpy.lastUploadH == 40u && dSpy.lastPixels.size() == 80u * 40u) {
+                        const keel::u32 bgPx = dSpy.lastPixels[40u];
+                        for (keel::u32 py = 0u; py < 40u; ++py) {
+                            const keel::u32 rowPx = dSpy.lastPixels[keel::as<keel::usize>(py) * 80u + 40u];
+                            if (rowPx != bgPx) {
+                                peakPreserved = true;
+                                break;
+                            }
+                        }
+                    }
+                    Check(dSpy.uploads == 1u && peakPreserved,
+                          "Multi-cell downsampling of 201x40 pcolor into 80x40 thumbnail preserves single-row harmonic peak");
+                }
+            }
         }
 
         // Test D: Smart NotifyViewportOverrides gating during sustained 2D Pan
@@ -7621,13 +7911,18 @@ int main(int argc, char** argv) { // keel-lint: ignore
                 }
             };
 
-            auto runPanSustained = [&](bool preDecLine) -> PanLodSpyHost {
+            auto runPanSustained = [&](bool preDecLine, bool zoomedLine) -> PanLodSpyHost {
                 PanLodSpyHost host;
-                auto& f = host.inner.AddFigure(preDecLine ? "PreDecLine" : "MatrixOnly");
+                auto& f = host.inner.AddFigure(preDecLine ? (zoomedLine ? "ZoomLine" : "FullLine") : "MatrixOnly");
                 auto& ax = f.AddAxes("A");
                 if (preDecLine) {
                     keel::f64 x[2] = {0.0, 100.0};
                     keel::f64 y[2] = {0.0, 10.0};
+                    if (zoomedLine) {
+                        ax.hasExplicitXLim = true;
+                        ax.xLo = 20.0;
+                        ax.xHi = 30.0;
+                    }
                     ax.AddLine("sig", keel::ArrayRef<keel::f64>(x, 2u), keel::ArrayRef<keel::f64>(y, 2u));
                 } else {
                     keel::Array<keel::f64> vals;
@@ -7658,7 +7953,8 @@ int main(int argc, char** argv) { // keel-lint: ignore
                 keel::discard(fc.Render(ui, scene, opts));
                 ui.EndFrame(canvas);
 
-                const Vec2 p0 = fc.LayoutBoxes()[0u].plotRect.Center();
+                const Rect pr = fc.LayoutBoxes()[0u].plotRect;
+                const Vec2 p0 = pr.Center();
                 ui.SetCurrentTime(0.01);
                 ui.OnMouseMove(p0);
                 ui.OnMouseDown(MouseButton::Left);
@@ -7668,8 +7964,9 @@ int main(int argc, char** argv) { // keel-lint: ignore
 
                 host.notifyCount = 0u;
                 host.commitCount = 0u;
+                const keel::f32 dragDx = zoomedLine ? (-0.6f * pr.w) : 28.0f;
                 ui.SetCurrentTime(0.10);
-                ui.OnMouseMove(Vec2{p0.x + 28.0f, p0.y + 12.0f});
+                ui.OnMouseMove(Vec2{p0.x + dragDx, p0.y + 12.0f});
                 ui.BeginFrame(sz, 1.0f);
                 keel::discard(fc.Render(ui, scene, opts));
                 ui.EndFrame(canvas);
@@ -7684,13 +7981,383 @@ int main(int argc, char** argv) { // keel-lint: ignore
                 return host;
             };
 
-            const PanLodSpyHost matHost = runPanSustained(false);
+            const PanLodSpyHost matHost = runPanSustained(false, false);
             Check(matHost.notifyCount == 0u && matHost.commitCount == 1u,
                   "Sustained 2D pan on imagesc-only axes skips live NotifyViewportOverrides and commits on release");
 
-            const PanLodSpyHost lineHost = runPanSustained(true);
-            Check(lineHost.notifyCount >= 1u && lineHost.commitCount == 1u,
-                  "Sustained 2D pan on pre-decimated 2D Line axes emits live NotifyViewportOverrides");
+            const PanLodSpyHost fullLineHost = runPanSustained(true, false);
+            Check(fullLineHost.notifyCount == 0u && fullLineHost.commitCount == 1u,
+                  "Sustained 1x full-domain 2D pan on pre-decimated Line skips spurious NotifyViewportOverrides and commits on release");
+
+            const PanLodSpyHost zoomLineHost = runPanSustained(true, true);
+            Check(zoomLineHost.notifyCount >= 1u && zoomLineHost.commitCount == 1u,
+                  "Sustained zoomed-in 2D pan on pre-decimated Line emits live NotifyViewportOverrides across tile boundaries");
+
+            // End-to-end linked Line + rectilinear log-Y pcolor diagonal pan (audio_waveform_spectrogram pattern)
+            {
+                struct LinkedPanSpyCanvas final : public NullCanvas, public IRetainedLayerCanvas {
+                    struct LayerRec { keel::u64 key = 0u; keel::u64 hash = 0u; Vec2 size{}; };
+                    struct PixRec { keel::u64 key = 0u; keel::u64 gen = 0u; keel::u32 w = 0u; keel::u32 h = 0u; };
+                    keel::Array<LayerRec> layers{};
+                    keel::Array<PixRec> pixels{};
+                    keel::u32 bakeCount = 0u;
+                    keel::u32 pixelUploads = 0u;
+
+                    [[nodiscard]] IRetainedLayerCanvas* QueryRetainedLayerCanvas() noexcept override { return this; }
+                    [[nodiscard]] const IRetainedLayerCanvas* QueryRetainedLayerCanvas() const noexcept override { return this; }
+                    [[nodiscard]] bool IsCachedLayerValid(keel::u64 k, keel::u64 h, Vec2 sz, keel::f32) const noexcept override {
+                        for (const auto& r : layers) {
+                            if (r.key == k && r.hash == h &&
+                                keel::abs(r.size.x - sz.x) < 0.5f &&
+                                keel::abs(r.size.y - sz.y) < 0.5f) return true;
+                        }
+                        return false;
+                    }
+                    [[nodiscard]] bool IsCachedLayerValidScaled(keel::u64 k, keel::u64 h, keel::u32* outW, keel::u32* outH) const noexcept override {
+                        for (const auto& r : layers) {
+                            if (r.key == k && r.hash == h && r.size.x > 0.5f && r.size.y > 0.5f) {
+                                if (outW) *outW = keel::as<keel::u32>(keel::max(1, keel::round_i32(r.size.x)));
+                                if (outH) *outH = keel::as<keel::u32>(keel::max(1, keel::round_i32(r.size.y)));
+                                return true;
+                            }
+                        }
+                        return false;
+                    }
+                    bool DrawCachedLayer(keel::u64 k, keel::u64 h, Rect dest) override {
+                        return IsCachedLayerValid(k, h, Vec2{dest.w, dest.h}, 1.0f);
+                    }
+                    bool DrawCachedLayerScaled(keel::u64 k, keel::u64 h, Rect dest, keel::f32 maxScaleRatio) override {
+                        for (const auto& r : layers) {
+                            if (r.key == k && r.hash == h && r.size.x > 0.5f && r.size.y > 0.5f) {
+                                if (maxScaleRatio > 1.0f) {
+                                    const keel::f32 rx = dest.w / r.size.x;
+                                    const keel::f32 ry = dest.h / r.size.y;
+                                    const keel::f32 invMax = 1.0f / maxScaleRatio;
+                                    if (rx > maxScaleRatio || rx < invMax || ry > maxScaleRatio || ry < invMax) return false;
+                                }
+                                return true;
+                            }
+                        }
+                        return false;
+                    }
+                    bool BakeCachedLayer(keel::u64 k, keel::u64 h, Vec2 sz, const DrawList& dl) override {
+                        ++bakeCount;
+                        dl.Replay(*this);
+                        for (auto& r : layers) {
+                            if (r.key == k) { r.hash = h; r.size = sz; return true; }
+                        }
+                        layers.push_back(LayerRec{k, h, sz});
+                        return true;
+                    }
+                    void InvalidateCachedLayer(keel::u64 k) noexcept override {
+                        for (keel::usize i = 0u; i < layers.size(); ++i) {
+                            if (layers[i].key == k) { layers[i] = layers.back(); layers.pop_back(); return; }
+                        }
+                    }
+                    [[nodiscard]] bool IsCachedPixelsValid(keel::u64 k, keel::u64 g, keel::u32 w, keel::u32 h) const noexcept override {
+                        for (const auto& p : pixels) {
+                            if (p.key == k && p.gen == g && p.w == w && p.h == h) return true;
+                        }
+                        return false;
+                    }
+                    bool DrawCachedPixels(keel::u64 k, keel::u64 g, PixelRef px, Rect, keel::f32, keel::u8) override {
+                        if (px.Empty()) return true;
+                        ++pixelUploads;
+                        for (auto& p : pixels) {
+                            if (p.key == k) { p = PixRec{k, g, px.Width(), px.Height()}; return true; }
+                        }
+                        pixels.push_back(PixRec{k, g, px.Width(), px.Height()});
+                        return true;
+                    }
+                    void ResetCounts() noexcept { bakeCount = 0u; pixelUploads = 0u; }
+                };
+
+                PanLodSpyHost host;
+                auto& f = host.inner.AddFigure("AudioWaveSpecPan");
+                auto& ax1 = f.AddSubplot(2, 1, 1, "Waveform");
+                ax1.linkGroupId = 0; ax1.linkX = true; ax1.linkY = false;
+                ax1.hasExplicitXLim = true; ax1.xLo = 0.0; ax1.xHi = 14.0;
+                ax1.hasExplicitYLim = true; ax1.yLo = -1.0; ax1.yHi = 1.0;
+                const keel::usize nLine = 1000u;
+                keel::Array<keel::f64> lx, ly;
+                lx.reserve(nLine); ly.reserve(nLine);
+                for (keel::usize i = 0u; i < nLine; ++i) {
+                    const keel::f64 t = 14.0 * keel::as<keel::f64>(i) / keel::as<keel::f64>(nLine - 1u);
+                    lx.push_back(t);
+                    ly.push_back(keel::sin(t * 12.0));
+                }
+                ax1.AddLine("wave", lx.as_ref(), ly.as_ref());
+
+                auto& ax2 = f.AddSubplot(2, 1, 2, "Spectrogram");
+                ax2.linkGroupId = 0; ax2.linkX = true; ax2.linkY = false;
+                ax2.yLog = true;
+                ax2.hasExplicitXLim = true; ax2.xLo = 0.0; ax2.xHi = 14.0;
+                ax2.hasExplicitYLim = true; ax2.yLo = 20.0; ax2.yHi = 24000.0;
+                ax2.hasExplicitCLim = true; ax2.cLo = -100.0; ax2.cHi = 0.0;
+                const keel::usize sn = 32u;
+                keel::Array<keel::f64> sx, sy, sz, sc;
+                sx.reserve(sn); sy.reserve(sn); sz.resize(sn * sn, 0.0); sc.reserve(sn * sn);
+                for (keel::usize i = 0u; i < sn; ++i) {
+                    sx.push_back(14.0 * keel::as<keel::f64>(i) / keel::as<keel::f64>(sn - 1u));
+                    sy.push_back(20.0 * keel::pow(1200.0, keel::as<keel::f64>(i) / keel::as<keel::f64>(sn - 1u)));
+                }
+                for (keel::usize r = 0u; r < sn; ++r) {
+                    for (keel::usize c = 0u; c < sn; ++c) {
+                        sc.push_back(-100.0 + 100.0 * keel::as<keel::f64>(r + c) / keel::as<keel::f64>(2u * (sn - 1u)));
+                    }
+                }
+                auto& sf = ax2.AddSurface(sx.as_ref(), sy.as_ref(), sz.as_ref(), sn, sn);
+                sf.is3D = false;
+                sf.faceMode = ColorMode::Flat;
+                sf.edgeMode = ColorMode::None;
+                sf.faceAlpha = 1.0f;
+                sf.cdata.clear();
+                for (keel::usize k = 0u; k < sc.size(); ++k) sf.cdata.push_back(sc[k]);
+                sf.cdataCols = 1u;
+                ax2.is3D = false;
+                ax2.has3DContent = false;
+
+                keel::Arena arena(256u * 1024u);
+                FigureSceneView scene{};
+                keel::discard(host.TryGetFigureScene(f.figNodeId, f.generation, arena, scene));
+                auto* mutAxes = arena.alloc_slice<AxesSceneView>(scene.axes.size()).data();
+                for (keel::usize ai = 0u; ai < scene.axes.size(); ++ai) {
+                    mutAxes[ai] = scene.axes[ai];
+                    mutAxes[ai].autoXLo = 0.0;
+                    mutAxes[ai].autoXHi = 14.0;
+                    mutAxes[ai].autoYLo = (ai == 0u) ? -1.0 : 20.0;
+                    mutAxes[ai].autoYHi = (ai == 0u) ? 1.0 : 24000.0;
+                    auto* mutSer = arena.alloc_slice<SeriesSceneView>(scene.axes[ai].series.size()).data();
+                    for (keel::usize si = 0u; si < scene.axes[ai].series.size(); ++si) {
+                        mutSer[si] = scene.axes[ai].series[si];
+                        mutSer[si].isPreDecimated = true;
+                    }
+                    mutAxes[ai].series = keel::ArrayRef<SeriesSceneView>(mutSer, scene.axes[ai].series.size());
+                }
+                scene.axes = keel::ArrayRef<AxesSceneView>(mutAxes, scene.axes.size());
+
+                LinkedPanSpyCanvas spy;
+                Context ui;
+                FigureCanvas fc;
+                FigureCanvasOptions opts;
+                opts.showToolbar = false;
+                opts.host = &host;
+                const Vec2 szWin{1000.0f, 700.0f};
+                ui.SetCurrentTime(0.0);
+                ui.BeginFrame(szWin, 1.0f);
+                keel::discard(fc.Render(ui, scene, opts));
+                ui.EndFrame(spy);
+
+                const Rect pr0 = fc.LayoutBoxes()[0u].plotRect;
+                const Vec2 p0 = pr0.Center();
+                // Verify initial render baked line layer & uploaded spectrogram texture
+                Check(spy.pixelUploads == 1u && spy.bakeCount >= 1u,
+                      "Linked waveform+spectrogram initial render uploads pixel texture and bakes signal layer");
+
+                // Mouse down and drag diagonally so Y-limits shift far into [-12.5, -10.5] (widening Y tick labels)
+                ui.SetCurrentTime(0.01);
+                ui.OnMouseMove(p0);
+                ui.OnMouseDown(MouseButton::Left);
+                ui.BeginFrame(szWin, 1.0f);
+                keel::discard(fc.Render(ui, scene, opts));
+                ui.EndFrame(spy);
+
+                spy.ResetCounts();
+                host.notifyCount = 0u;
+                host.commitCount = 0u;
+                bool plotRectStable = true;
+                for (keel::i32 step = 1; step <= 6; ++step) {
+                    const keel::f32 frac = keel::as<keel::f32>(step);
+                    ui.SetCurrentTime(0.01 + 0.04 * keel::as<keel::f64>(step));
+                    ui.OnMouseMove(Vec2{p0.x + 12.0f * frac, p0.y - pr0.h * 0.95f * frac});
+                    ui.BeginFrame(szWin, 1.0f);
+                    keel::discard(fc.Render(ui, scene, opts));
+                    ui.EndFrame(spy);
+                    const Rect curPr = fc.LayoutBoxes()[0u].plotRect;
+                    if (keel::abs(curPr.w - pr0.w) > 0.01f || keel::abs(curPr.x - pr0.x) > 0.01f) {
+                        plotRectStable = false;
+                    }
+                }
+                const keel::u32 midBakes = spy.bakeCount;
+                const keel::u32 midUploads = spy.pixelUploads;
+                const keel::u32 midNotifies = host.notifyCount;
+
+                ui.SetCurrentTime(0.30);
+                ui.OnMouseUp(MouseButton::Left);
+                ui.BeginFrame(szWin, 1.0f);
+                keel::discard(fc.Render(ui, scene, opts));
+                ui.EndFrame(spy);
+
+                Check(midBakes == 0u && midUploads == 0u && plotRectStable && midNotifies == 0u && host.commitCount >= 1u,
+                      "Linked waveform+spectrogram diagonal 2D pan has 0 re-bakes, 0 texture uploads, 0 plotRect jitter, 0 worker calls, and commits on release");
+            }
+
+            // Omitted zero ZData on flat 2D Surface (pcolor) + SetInteractiveViewportMotion lifecycle
+            {
+                const keel::usize rows = 16u, cols = 16u;
+                keel::Array<keel::f64> ox, oy, oc;
+                ox.reserve(cols); oy.reserve(rows); oc.reserve(rows * cols);
+                for (keel::usize i = 0u; i < cols; ++i) ox.push_back(keel::as<keel::f64>(i));
+                for (keel::usize i = 0u; i < rows; ++i) oy.push_back(keel::as<keel::f64>(i));
+                for (keel::usize r = 0u; r < rows; ++r) {
+                    for (keel::usize c = 0u; c < cols; ++c) {
+                        oc.push_back(keel::as<keel::f64>(r + c) / 30.0);
+                    }
+                }
+                const Color oLut[2] = {Color(0u, 0u, 180u, 255u), Color(255u, 220u, 0u, 255u)};
+                SeriesSceneView os{};
+                os.nodeId = 9101;
+                os.kind = ChartKind::Surface;
+                os.visible = true;
+                os.gridRows = keel::as<keel::u32>(rows);
+                os.gridCols = keel::as<keel::u32>(cols);
+                os.x = ox.as_ref();
+                os.y = oy.as_ref();
+                os.z = {};
+                os.cdata = oc.as_ref();
+                os.cdataCols = 1u;
+                os.faceMode = ColorMode::Flat;
+                os.edgeMode = ColorMode::None;
+                os.faceAlpha = 1.0f;
+                AxesSceneView oAx{};
+                oAx.nodeId = 9100;
+                oAx.visible = true;
+                oAx.xLo = 0.0; oAx.xHi = 15.0;
+                oAx.yLo = 0.0; oAx.yHi = 15.0;
+                oAx.cLo = 0.0; oAx.cHi = 1.0;
+                oAx.colormapLut = keel::ArrayRef<Color>(oLut, 2u);
+                oAx.series = keel::ArrayRef<SeriesSceneView>(&os, 1u);
+                AxesInteractiveState oSt{};
+                oSt.axesNodeId = 9100;
+                oSt.xLo = 0.0; oSt.xHi = 15.0;
+                oSt.yLo = 0.0; oSt.yHi = 15.0;
+                const Rect oPr(0.0f, 0.0f, 320.0f, 240.0f);
+                ResolvedAxesBox oBox{};
+                oBox.axesNodeId = 9100;
+                oBox.plotRect = oPr;
+
+                struct ZeroZPixSpy final : public NullCanvas, public IRetainedLayerCanvas {
+                    keel::u32 uploads = 0u;
+                    keel::u32 hits = 0u;
+                    [[nodiscard]] IRetainedLayerCanvas* QueryRetainedLayerCanvas() noexcept override { return this; }
+                    [[nodiscard]] bool IsCachedLayerValid(keel::u64, keel::u64, Vec2, keel::f32) const noexcept override { return false; }
+                    [[nodiscard]] bool IsCachedLayerValidScaled(keel::u64, keel::u64, keel::u32*, keel::u32*) const noexcept override { return false; }
+                    [[nodiscard]] bool DrawCachedLayer(keel::u64, keel::u64, Rect) override { return false; }
+                    [[nodiscard]] bool DrawCachedLayerScaled(keel::u64, keel::u64, Rect, keel::f32) override { return false; }
+                    bool BakeCachedLayer(keel::u64, keel::u64, Vec2, const DrawList&) override { return false; }
+                    void InvalidateCachedLayer(keel::u64) noexcept override {}
+                    [[nodiscard]] bool IsCachedPixelsValid(keel::u64, keel::u64, keel::u32, keel::u32) const noexcept override { return uploads > 0u; }
+                    bool DrawCachedPixels(keel::u64, keel::u64, PixelRef px, Rect, keel::f32, keel::u8) override {
+                        if (px.Empty()) ++hits;
+                        else ++uploads;
+                        return true;
+                    }
+                };
+
+                ZeroZPixSpy zSpy;
+                PlotSurfaceCache zCache;
+                MatrixContourRenderer::DrawMatrixAndContourSeries(zSpy, oAx, oSt, oBox, Color(255u, 255u, 255u, 255u), &zCache, 1u);
+                Check(zSpy.uploads == 1u, "Omitted-ZData 2D Surface renders cleanly via DrawCachedPixels");
+
+                const HitTestResult zHit = HitTester::FindNearestPoint(oAx, oSt, oPr, oPr.Center(), 16.0f);
+                Check(zHit.found && zHit.hasC, "HitTester hits omitted-ZData 2D Surface using cdata");
+
+                keel::Arena decArena(64u * 1024u);
+                SeriesSceneView decOut{};
+                const bool didDec = Decimator::Decimate2DSurface(os, 64u, decArena, decOut, false, false, false);
+                Check(didDec && decOut.z.empty() && decOut.cdata.size() == keel::as<keel::usize>(decOut.gridRows) * keel::as<keel::usize>(decOut.gridCols),
+                      "Decimator::Decimate2DSurface preserves empty z when cdata is present");
+
+                // 3D Surface3DRenderer fallback at z = 0
+                os.is3D = true;
+                oAx.is3D = true;
+                oAx.has3DContent = true;
+                oAx.zLo = -1.0; oAx.zHi = 1.0;
+                oSt.zLo = -1.0; oSt.zHi = 1.0;
+                struct Tri3DSpy final : public NullCanvas {
+                    keel::u32 triCalls = 0u;
+                    keel::u32 scene3DCalls = 0u;
+                    void DrawTriangles(keel::ArrayRef<ColoredVertex2D>) override { ++triCalls; }
+                    void DrawScene3D(const Scene3DPassDesc& d) override {
+                        if (!d.opaqueVertices.empty() || !d.translucentTris.empty()) ++scene3DCalls;
+                    }
+                };
+                Tri3DSpy t3Spy;
+                Surface3DRenderer::DrawAxes3D(t3Spy, oAx, oSt, oBox, false, Color(255u, 255u, 255u, 255u));
+                Check((t3Spy.triCalls + t3Spy.scene3DCalls) >= 1u, "Surface3DRenderer renders omitted-ZData Surface cleanly at z=0");
+
+                // SetInteractiveViewportMotion lifecycle
+                struct MotionSpyHost final : public IFigureHost {
+                    InMemoryFigureHost inner;
+                    keel::Array<bool> events{};
+                    [[nodiscard]] keel::usize FigureCount() const noexcept override { return inner.FigureCount(); }
+                    [[nodiscard]] FigureSummary FigureSummaryAt(keel::usize i) const override { return inner.FigureSummaryAt(i); }
+                    bool TryGetFigureScene(keel::i32 fid, keel::u64 gen, keel::Arena& a, FigureSceneView& o) override {
+                        return inner.TryGetFigureScene(fid, gen, a, o);
+                    }
+                    void SetInteractiveViewportMotion(keel::i32, bool moving) override {
+                        events.push_back(moving);
+                    }
+                };
+                MotionSpyHost mHost;
+                auto& mf = mHost.inner.AddFigure("MotionFig");
+                keel::f64 mx[2] = {0.0, 10.0}, my[2] = {0.0, 1.0};
+                mf.AddAxes("M").AddLine("l", keel::ArrayRef<keel::f64>(mx, 2u), keel::ArrayRef<keel::f64>(my, 2u));
+                keel::Arena mArena(64u * 1024u);
+                FigureSceneView mScene{};
+                keel::discard(mHost.TryGetFigureScene(mf.figNodeId, mf.generation, mArena, mScene));
+                NullCanvas mCanvas;
+                Context mUi;
+                FigureCanvas mFc;
+                FigureCanvasOptions mOpts;
+                mOpts.showToolbar = false;
+                mOpts.host = &mHost;
+                const Vec2 mSz{640.0f, 400.0f};
+                mUi.SetCurrentTime(0.0);
+                mUi.BeginFrame(mSz, 1.0f);
+                keel::discard(mFc.Render(mUi, mScene, mOpts));
+                mUi.EndFrame(mCanvas);
+
+                const Vec2 mp0 = mFc.LayoutBoxes()[0u].plotRect.Center();
+                mUi.SetCurrentTime(0.01);
+                mUi.OnMouseMove(mp0);
+                mUi.OnMouseDown(MouseButton::Left);
+                mUi.BeginFrame(mSz, 1.0f);
+                keel::discard(mFc.Render(mUi, mScene, mOpts));
+                mUi.EndFrame(mCanvas);
+
+                mUi.SetCurrentTime(0.05);
+                mUi.OnMouseMove(Vec2{mp0.x + 20.0f, mp0.y + 10.0f});
+                mUi.BeginFrame(mSz, 1.0f);
+                keel::discard(mFc.Render(mUi, mScene, mOpts));
+                mUi.EndFrame(mCanvas);
+                const bool sawTrueOnMove = (!mHost.events.empty() && mHost.events.back() == true);
+
+                // Hold still >= 0.09s -> emits false while still held
+                mUi.SetCurrentTime(0.20);
+                mUi.BeginFrame(mSz, 1.0f);
+                keel::discard(mFc.Render(mUi, mScene, mOpts));
+                mUi.EndFrame(mCanvas);
+                const bool sawFalseOnPause = (mHost.events.size() >= 2u && mHost.events.back() == false);
+
+                // Move again -> true, then MouseUp -> false
+                mUi.SetCurrentTime(0.22);
+                mUi.OnMouseMove(Vec2{mp0.x + 35.0f, mp0.y + 10.0f});
+                mUi.BeginFrame(mSz, 1.0f);
+                keel::discard(mFc.Render(mUi, mScene, mOpts));
+                mUi.EndFrame(mCanvas);
+                const bool sawTrueAgain = (mHost.events.size() >= 3u && mHost.events.back() == true);
+
+                mUi.SetCurrentTime(0.24);
+                mUi.OnMouseUp(MouseButton::Left);
+                mUi.BeginFrame(mSz, 1.0f);
+                keel::discard(mFc.Render(mUi, mScene, mOpts));
+                mUi.EndFrame(mCanvas);
+                const bool sawFalseOnRelease = (mHost.events.size() >= 4u && mHost.events.back() == false);
+
+                Check(sawTrueOnMove && sawFalseOnPause && sawTrueAgain && sawFalseOnRelease,
+                      "FigureCanvas notifies SetInteractiveViewportMotion on move, 85ms pause, resume, and release");
+            }
         }
     }
 

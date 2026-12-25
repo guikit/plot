@@ -377,8 +377,8 @@ AxesSceneView SceneFinalizer::FinalizeAxes(
         SeriesSceneView s = raw.series[i];
         if (s.rawPointCount == 0u) {
             s.rawPointCount = keel::as<keel::u64>(keel::max(s.x.size(), s.y.size()));
-            if (s.rawPointCount == 0u && !s.z.empty()) {
-                s.rawPointCount = keel::as<keel::u64>(s.z.size());
+            if (s.rawPointCount == 0u) {
+                s.rawPointCount = keel::as<keel::u64>(!s.z.empty() ? s.z.size() : s.cdata.size());
             }
             if (s.rawPointCount == 0u && !s.boxes.empty()) {
                 s.rawPointCount = keel::as<keel::u64>(s.boxes.size());
@@ -531,7 +531,11 @@ AxesSceneView SceneFinalizer::FinalizeAxes(
                     for (keel::usize k = 0u; k < s.y.size(); ++k) targetY.Include(s.y[k], yLog);
                 }
                 if (needAutoZ) {
-                    for (keel::usize k = 0u; k < s.z.size(); ++k) rz.Include(s.z[k], ax.zLog);
+                    if (!s.z.empty()) {
+                        for (keel::usize k = 0u; k < s.z.size(); ++k) rz.Include(s.z[k], ax.zLog);
+                    } else if (!s.cdata.empty()) {
+                        rz.Include(0.0, ax.zLog);
+                    }
                 }
                 if (!(s.cMax > s.cMin) && !s.z.empty()) {
                     RangeAccum zr;

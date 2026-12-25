@@ -1079,14 +1079,18 @@ void Surface3DRenderer::DrawAxes3D(
         case ChartKind::Surface: {
             const keel::usize rows = keel::as<keel::usize>(s.gridRows);
             const keel::usize cols = keel::as<keel::usize>(s.gridCols);
-            if (rows < 2u || cols < 2u || s.z.size() < rows * cols) break;
+            const keel::usize total = rows * cols;
+            const bool has_z = (s.z.size() >= total);
+            const bool has_cdata = (!s.cdata.empty() && s.cdata.size() >= total);
+            if (rows < 2u || cols < 2u || (!has_z && !has_cdata)) break;
+            auto zAt = [&](keel::usize idx) noexcept -> keel::f64 {
+                return has_z ? s.z[idx] : 0.0;
+            };
 
             const bool has_fill = (s.faceMode != ColorMode::None) && (alpha > 0u);
             const bool has_edge = (s.edgeMode != ColorMode::None) && (s.lineStyle != LineStyle::None);
             const bool is_interp = (s.faceMode == ColorMode::Interp);
             const bool is_shaded = (s.faceMode == ColorMode::Flat || s.faceMode == ColorMode::Interp);
-            const bool has_cdata = (!s.cdata.empty() && s.cdata.size() >= rows * cols);
-            const keel::usize total = rows * cols;
 
             grid_cube.resize(total);
             grid_px.resize(total);
@@ -1098,7 +1102,7 @@ void Surface3DRenderer::DrawAxes3D(
             for (keel::usize r = 0u; r < rows; ++r) {
                 for (keel::usize c = 0u; c < cols; ++c) {
                     const keel::usize idx = r * cols + c;
-                    const keel::f64 zv = s.z[idx];
+                    const keel::f64 zv = zAt(idx);
                     if (!keel::is_finite(zv)) {
                         grid_valid[idx] = 0u;
                         grid_outcode[idx] = 0u;
@@ -1144,7 +1148,7 @@ void Surface3DRenderer::DrawAxes3D(
                             const Vec3 nrm = cross3(du, dv);
                             grid_nrm[idx] = nrm;
 
-                            const keel::f64 cv = has_cdata ? s.cdata[idx] : s.z[idx];
+                            const keel::f64 cv = has_cdata ? s.cdata[idx] : zAt(idx);
                             Color vc = SampleColormapLut(ax.colormapLut, cv, clo, chi, alpha);
                             if (is_shaded) {
                                 vc = applyBlinnPhong(vc, nrm, light_dir, cam.view_dir);
@@ -1223,7 +1227,7 @@ void Surface3DRenderer::DrawAxes3D(
                             const Vec3 nrm = cross3(sub3(grid_cube[i01], grid_cube[i00]), sub3(grid_cube[i10], grid_cube[i00]));
                             if (is_interp) {
                                 auto vColor = [&](keel::usize idx) -> Color {
-                                    const keel::f64 cv = has_cdata ? s.cdata[idx] : s.z[idx];
+                                    const keel::f64 cv = has_cdata ? s.cdata[idx] : zAt(idx);
                                     Color vc = SampleColormapLut(ax.colormapLut, cv, clo, chi, alpha);
                                     return is_shaded ? applyBlinnPhong(vc, nrm, light_dir, cam.view_dir) : vc;
                                 };
@@ -1247,7 +1251,7 @@ void Surface3DRenderer::DrawAxes3D(
                                     if (nClip >= 3u) emitClippedCubePoly(cam, clipped.data(), nClip, opaque_verts, opaque_idx, trans_tris);
                                 }
                             } else {
-                                const keel::f64 cv = has_cdata ? s.cdata[i00] : (0.25 * (s.z[i00] + s.z[i01] + s.z[i11] + s.z[i10]));
+                                const keel::f64 cv = has_cdata ? s.cdata[i00] : (0.25 * (zAt(i00) + zAt(i01) + zAt(i11) + zAt(i10)));
                                 Color fc = (s.faceMode == ColorMode::Fixed)
                                     ? resolveFixed3DFaceColor(s, alpha)
                                     : SampleColormapLut(ax.colormapLut, cv, clo, chi, alpha);

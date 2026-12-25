@@ -754,7 +754,9 @@ bool Decimator::Decimate2DSurface(
         return false;
     }
     const keel::usize total = rows * cols;
-    if (total <= keel::as<keel::usize>(maxCells) || src.z.size() < total) {
+    const bool hasZ = (src.z.size() >= total);
+    const bool hasC = (src.cdata.size() >= total);
+    if (total <= keel::as<keel::usize>(maxCells) || (!hasZ && !hasC)) {
         return false;
     }
 
@@ -762,7 +764,6 @@ bool Decimator::Decimate2DSurface(
     const bool hasGridY = (src.y.size() >= total);
     const bool hasVecX = (!hasGridX && src.x.size() >= cols);
     const bool hasVecY = (!hasGridY && src.y.size() >= rows);
-    const bool hasC = (src.cdata.size() >= total);
     const MonoDir xDir = hasVecX ? DetectMonotonic1D(src.x, cols) : MonoDir::None;
     const MonoDir yDir = hasVecY ? DetectMonotonic1D(src.y, rows) : MonoDir::None;
 
@@ -833,7 +834,10 @@ bool Decimator::Decimate2DSurface(
     }
     const keel::usize newTotal = newRows * newCols;
 
-    auto dstZ = arena.alloc_slice<keel::f64>(newTotal);
+    keel::MutArrayRef<keel::f64> dstZ{};
+    if (hasZ) {
+        dstZ = arena.alloc_slice<keel::f64>(newTotal);
+    }
     auto dstX = arena.alloc_slice<keel::f64>(hasGridX ? newTotal : newCols);
     auto dstY = arena.alloc_slice<keel::f64>(hasGridY ? newTotal : newRows);
     keel::MutArrayRef<keel::f64> dstC{};
@@ -895,9 +899,9 @@ bool Decimator::Decimate2DSurface(
             if (hasGridX) dstX[dstIdx] = src.x[geomIdx];
             if (hasGridY) dstY[dstIdx] = src.y[geomIdx];
             if (hasC) {
-                dstZ[dstIdx] = src.z[geomIdx];
+                if (hasZ) dstZ[dstIdx] = src.z[geomIdx];
                 dstC[dstIdx] = src.cdata[poolIdx];
-            } else {
+            } else if (hasZ) {
                 dstZ[dstIdx] = src.z[poolIdx];
             }
         }
@@ -907,7 +911,7 @@ bool Decimator::Decimate2DSurface(
     outDst.gridCols = keel::as<keel::u32>(newCols);
     outDst.x = keel::ArrayRef<keel::f64>(dstX.data(), dstX.size());
     outDst.y = keel::ArrayRef<keel::f64>(dstY.data(), dstY.size());
-    outDst.z = keel::ArrayRef<keel::f64>(dstZ.data(), dstZ.size());
+    outDst.z = hasZ ? keel::ArrayRef<keel::f64>(dstZ.data(), dstZ.size()) : keel::ArrayRef<keel::f64>{};
     if (hasC) {
         outDst.cdata = keel::ArrayRef<keel::f64>(dstC.data(), dstC.size());
     }

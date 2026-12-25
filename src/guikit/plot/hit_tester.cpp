@@ -256,7 +256,9 @@ HitTestResult HitTester::FindNearestPoint(
         if (sd.kind == ChartKind::Surface && !sd.is3D) {
             const keel::usize rows = keel::as<keel::usize>(sd.gridRows);
             const keel::usize cols = keel::as<keel::usize>(sd.gridCols);
-            if (rows >= 2u && cols >= 2u && sd.z.size() >= rows * cols) {
+            const bool hasZ = (sd.z.size() >= rows * cols);
+            const bool hasFullC = (sd.cdata.size() >= rows * cols);
+            if (rows >= 2u && cols >= 2u && (hasZ || hasFullC)) {
                 auto mapNormAxisHit = [](keel::f64 val, keel::f64 lo, keel::f64 hi, bool isLog) noexcept -> keel::f64 {
                     if (isLog) {
                         if (!(val > 0.0) || !(lo > 0.0) || !(hi > lo)) return keel::kNaN;
@@ -282,7 +284,7 @@ HitTestResult HitTester::FindNearestPoint(
                 auto surfC = [&](keel::usize r, keel::usize c) noexcept -> keel::f64 {
                     const keel::usize idx = r * cols + c;
                     if (!sd.cdata.empty() && idx < sd.cdata.size()) return sd.cdata[idx];
-                    return sd.z[idx];
+                    return hasZ ? sd.z[idx] : 0.0;
                 };
                 auto pointInTri = [](
                     keel::f64 px, keel::f64 py,
@@ -302,10 +304,10 @@ HitTestResult HitTester::FindNearestPoint(
 
                 const bool isInterp = (sd.faceMode == ColorMode::Interp);
                 auto testCell = [&](keel::usize r, keel::usize c) noexcept -> bool {
-                    const keel::f64 x00 = surfX(r, c), y00 = surfY(r, c), z00 = sd.z[r * cols + c];
-                    const keel::f64 x01 = surfX(r, c + 1u), y01 = surfY(r, c + 1u), z01 = sd.z[r * cols + (c + 1u)];
-                    const keel::f64 x11 = surfX(r + 1u, c + 1u), y11 = surfY(r + 1u, c + 1u), z11 = sd.z[(r + 1u) * cols + (c + 1u)];
-                    const keel::f64 x10 = surfX(r + 1u, c), y10 = surfY(r + 1u, c), z10 = sd.z[(r + 1u) * cols + c];
+                    const keel::f64 x00 = surfX(r, c), y00 = surfY(r, c), z00 = hasZ ? sd.z[r * cols + c] : 0.0;
+                    const keel::f64 x01 = surfX(r, c + 1u), y01 = surfY(r, c + 1u), z01 = hasZ ? sd.z[r * cols + (c + 1u)] : 0.0;
+                    const keel::f64 x11 = surfX(r + 1u, c + 1u), y11 = surfY(r + 1u, c + 1u), z11 = hasZ ? sd.z[(r + 1u) * cols + (c + 1u)] : 0.0;
+                    const keel::f64 x10 = surfX(r + 1u, c), y10 = surfY(r + 1u, c), z10 = hasZ ? sd.z[(r + 1u) * cols + c] : 0.0;
                     if (!keel::is_finite(x00) || !keel::is_finite(y00) || !keel::is_finite(z00) ||
                         !keel::is_finite(x01) || !keel::is_finite(y01) || !keel::is_finite(z01) ||
                         !keel::is_finite(x11) || !keel::is_finite(y11) || !keel::is_finite(z11) ||

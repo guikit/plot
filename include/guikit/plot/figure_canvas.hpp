@@ -71,6 +71,7 @@ public:
     void InvalidateCache() noexcept {
         m_baseCache.Invalidate();
         m_surfaceCache.Invalidate();
+        m_lastLayoutAxesCount = 0u;
         ++m_layerEpoch;
     }
     void ClearPinnedTips() noexcept { m_pinnedTips.clear(); }
@@ -202,6 +203,10 @@ private:
     keel::Array<AxesInteractiveState> m_axesStates{};
     keel::Array<ResolvedAxesBox> m_layoutBoxes{};
     Rect m_superTitleRect{};
+    Rect m_lastLayoutBounds{};
+    keel::i32 m_lastLayoutFocusedId = -2;
+    keel::i32 m_lastLayoutFigNodeId = -1;
+    keel::usize m_lastLayoutAxesCount = 0u;
     PlotBaseLayerCache m_baseCache{};
     PlotSurfaceCache m_surfaceCache{};
 
@@ -239,6 +244,9 @@ private:
     Vec2 m_dragStartMouse{};
     Vec2 m_dragCurMouse{};
     Vec2 m_dragLastMovedMouse{};
+    Vec2 m_prevDragMotionMouse{};
+    keel::f64 m_lastDragMotionSec = -100.0;
+    bool m_hostMotionNotified = false;
     AxesViewSnapshot m_dragStartSnap{};
     keel::i32 m_hoveredRulerAxesId = -1;
     RulerZone m_hoveredRulerZone = RulerZone::None;
@@ -248,7 +256,7 @@ private:
     keel::u8 m_pendingWheelAxisMask = 0u;
     keel::i32 m_wheelAxesId = -1;
     keel::f64 m_lastWheelSec = 0.0;
-    keel::f64 m_lastPanLodSec = 0.0;
+    keel::f64 m_lastPanLodSec = -100.0;
     keel::u64 m_lastEmittedHostLodHash = 0u;
 
     bool m_hasHoverReadout = false;

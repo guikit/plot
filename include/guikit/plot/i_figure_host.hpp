@@ -57,6 +57,10 @@ public:
         keel::unused(figId, viewportW, viewportH, overrides);
     }
 
+    virtual void SetInteractiveViewportMotion(keel::i32 figId, bool activelyMoving) {
+        keel::unused(figId, activelyMoving);
+    }
+
     virtual void CommitAxesLimits(keel::i32 figId, keel::i32 axesId, const AxesLimitsCommit& commit) {
         keel::unused(figId, axesId, commit);
     }

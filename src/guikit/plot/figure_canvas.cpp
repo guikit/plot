@@ -986,6 +986,30 @@ void HashQuantizedTileAxis(keel::Fnv1aHasher& h, keel::f64 limLo, keel::f64 limH
         bool surfY2 = false;
         bool hasScatterPreDec = false;
         bool scatterY2 = false;
+        bool hasValidAutoX = keel::is_finite(ax.autoXLo) && keel::is_finite(ax.autoXHi) &&
+                             (ax.autoXHi > ax.autoXLo) && (!ax.xLog || ax.autoXHi > 0.0);
+        const keel::f64 uAutoLo = hasValidAutoX
+            ? (ax.xLog ? keel::log10(keel::max(1e-300, ax.autoXLo)) : ax.autoXLo)
+            : 0.0;
+        const keel::f64 uAutoHi = hasValidAutoX
+            ? (ax.xLog ? keel::log10(keel::max(1e-300, ax.autoXHi)) : ax.autoXHi)
+            : 0.0;
+        const keel::f64 uAutoSpan = uAutoHi - uAutoLo;
+        if (!(uAutoSpan > 0.0) || !keel::is_finite(uAutoSpan)) {
+            hasValidAutoX = false;
+        }
+        const bool hasValidBaseAx = keel::is_finite(ax.xLo) && keel::is_finite(ax.xHi) &&
+                                    (ax.xHi > ax.xLo) && (!ax.xLog || ax.xHi > 0.0);
+        const keel::f64 uBaseAxLo = hasValidBaseAx
+            ? (ax.xLog ? keel::log10(keel::max(1e-300, ax.xLo)) : ax.xLo)
+            : 0.0;
+        const keel::f64 uBaseAxHi = hasValidBaseAx
+            ? (ax.xLog ? keel::log10(keel::max(1e-300, ax.xHi)) : ax.xHi)
+            : 0.0;
+        const keel::f64 uBaseAxSpan = (hasValidBaseAx && keel::is_finite(uBaseAxHi - uBaseAxLo))
+            ? (uBaseAxHi - uBaseAxLo)
+            : 0.0;
+        bool all1DCoverAutoDomain = hasValidAutoX;
         for (keel::usize s = 0u; s < ax.series.size(); ++s) {
             const SeriesSceneView& sd = ax.series[s];
             if (!sd.visible || !sd.isPreDecimated) continue;
@@ -1001,12 +1025,24 @@ void HashQuantizedTileAxis(keel::Fnv1aHasher& h, keel::f64 limLo, keel::f64 limH
                     const keel::f64 uBufLo = ax.xLog ? keel::log10(keel::max(1e-300, bufLo)) : bufLo;
                     const keel::f64 uBufHi = ax.xLog ? keel::log10(keel::max(1e-300, bufHi)) : bufHi;
                     const keel::f64 uSpan = uHi - uLo;
-                    if (uSpan > 0.0 && keel::is_finite(uBufLo) && keel::is_finite(uBufHi)) {
-                        const keel::f64 guard = 0.15 * uSpan;
-                        if (uLo <= uBufLo + guard || uHi >= uBufHi - guard) {
-                            need1DEdgeTileHash = true;
+                    const keel::f64 uBufSpan = (keel::is_finite(uBufLo) && keel::is_finite(uBufHi)) ? (uBufHi - uBufLo) : 0.0;
+                    const bool bufCoversFullAuto =
+                        hasValidAutoX &&
+                        (uBufSpan > 0.0) &&
+                        (uBufLo <= uAutoLo + 0.06 * uAutoSpan) &&
+                        (uBufHi >= uAutoHi - 0.06 * uAutoSpan) &&
+                        (!ax.hasExplicitXLim || uBaseAxSpan >= 0.85 * uBufSpan);
+                    if (!bufCoversFullAuto) {
+                        all1DCoverAutoDomain = false;
+                        if (uSpan > 0.0 && keel::is_finite(uBufLo) && keel::is_finite(uBufHi)) {
+                            const keel::f64 guard = 0.15 * uSpan;
+                            if (uLo <= uBufLo + guard || uHi >= uBufHi - guard) {
+                                need1DEdgeTileHash = true;
+                            }
                         }
                     }
+                } else {
+                    all1DCoverAutoDomain = false;
                 }
             } else if (sd.kind == ChartKind::Surface && !sd.is3D) {
                 hasSurfPreDec = true;
@@ -1017,12 +1053,31 @@ void HashQuantizedTileAxis(keel::Fnv1aHasher& h, keel::f64 limLo, keel::f64 limH
             }
         }
         if (!has1DPreDec && !hasSurfPreDec && !hasScatterPreDec) continue;
+        if (has1DPreDec && !all1DCoverAutoDomain && (st->xLo < ax.autoXLo || st->xHi > ax.autoXHi)) {
+            need1DEdgeTileHash = true;
+        }
+        const QuantizedAxisTileKey tx = has1DPreDec
+            ? Decimator::ComputeQuantized1DTile(ax.autoXLo, ax.autoXHi, st->xLo, st->xHi, ax.xLog)
+            : QuantizedAxisTileKey{};
+        const bool zx = hasSurfPreDec
+            ? IsAxisZoomedInForTile(st->xLo, st->xHi, ax.autoXLo, ax.autoXHi, ax.xLog)
+            : false;
+        const bool zy = hasSurfPreDec
+            ? IsAxisZoomedInForTile(
+                surfY2 ? st->y2Lo : st->yLo,
+                surfY2 ? st->y2Hi : st->yHi,
+                surfY2 ? ax.autoY2Lo : ax.autoYLo,
+                surfY2 ? ax.autoY2Hi : ax.autoYHi,
+                surfY2 ? ax.y2Log : ax.yLog
+            )
+            : false;
+        const bool lineLodActive = has1DPreDec && (tx.active || need1DEdgeTileHash);
+        const bool surfLodActive = hasSurfPreDec && (zx || zy);
+        if (!lineLodActive && !surfLodActive && !hasScatterPreDec) {
+            continue;
+        }
         h.add_int(ax.nodeId);
-        if (has1DPreDec) {
-            if (st->xLo < ax.autoXLo || st->xHi > ax.autoXHi) {
-                need1DEdgeTileHash = true;
-            }
-            const QuantizedAxisTileKey tx = Decimator::ComputeQuantized1DTile(ax.autoXLo, ax.autoXHi, st->xLo, st->xHi, ax.xLog);
+        if (lineLodActive) {
             h.add_int(tx.active ? 1 : 0);
             h.add_int(tx.scaleExp);
             h.add_int(tx.qLoIdx);
@@ -1032,15 +1087,7 @@ void HashQuantizedTileAxis(keel::Fnv1aHasher& h, keel::f64 limLo, keel::f64 limH
                 HashQuantizedTileAxis(h, st->xLo, st->xHi, ax.xLog);
             }
         }
-        if (hasSurfPreDec) {
-            const bool zx = IsAxisZoomedInForTile(st->xLo, st->xHi, ax.autoXLo, ax.autoXHi, ax.xLog);
-            const bool zy = IsAxisZoomedInForTile(
-                surfY2 ? st->y2Lo : st->yLo,
-                surfY2 ? st->y2Hi : st->yHi,
-                surfY2 ? ax.autoY2Lo : ax.autoYLo,
-                surfY2 ? ax.autoY2Hi : ax.autoYHi,
-                surfY2 ? ax.y2Log : ax.yLog
-            );
+        if (surfLodActive) {
             h.add_int(zx ? 1 : 0);
             h.add_int(zy ? 1 : 0);
             if (zx) HashQuantizedTileAxis(h, st->xLo, st->xHi, ax.xLog);
@@ -1172,8 +1219,15 @@ void FigureCanvas::Reset() noexcept {
     m_hoveredAutoBadge = false;
     m_hoveredAutoBadgeRight = false;
     CancelPendingWheelCommit();
-    m_lastPanLodSec = 0.0;
+    m_lastPanLodSec = -100.0;
+    m_lastDragMotionSec = -100.0;
+    m_prevDragMotionMouse = {};
+    m_hostMotionNotified = false;
     m_lastEmittedHostLodHash = 0u;
+    m_lastLayoutBounds = {};
+    m_lastLayoutFocusedId = -2;
+    m_lastLayoutFigNodeId = -1;
+    m_lastLayoutAxesCount = 0u;
     m_baseCache.Invalidate();
     m_surfaceCache.Clear();
     m_figStyle.Reset();
@@ -1985,6 +2039,12 @@ FigureCanvasResponse FigureCanvas::Render(
         m_dragMode = DragMode::None;
         m_dragRuler = RulerZone::None;
         m_dragPanAxisMask = 0u;
+        m_prevDragMotionMouse = {};
+        m_lastDragMotionSec = -100.0;
+        if (m_hostMotionNotified && opts.host != nullptr) {
+            opts.host->SetInteractiveViewportMotion(m_lastFigNodeId, false);
+        }
+        m_hostMotionNotified = false;
         m_hoveredRulerAxesId = -1;
         m_hoveredRulerZone = RulerZone::None;
         m_hoveredAutoBadge = false;
@@ -2297,6 +2357,10 @@ FigureCanvasResponse FigureCanvas::Render(
     const FigureSceneView scene = m_frameScene;
 
     SyncStatesFromScene(scene);
+
+    if (m_lastEmittedHostLodHash == 0u && m_dragMode == DragMode::None && !m_wheelLodPending) {
+        m_lastEmittedHostLodHash = ComputeHostViewportLodHash(scene, m_axesStates.as_ref());
+    }
 
     // Apply dynamic Auto-Fit when fresh host data arrives or viewport changed
     bool anyAutoFitChanged = false;
@@ -2937,9 +3001,29 @@ FigureCanvasResponse FigureCanvas::Render(
                 const keel::i32 focusedId = self->m_frameFocusedId;
                 const Color accent = self->m_frameActiveAccent;
 
-                AxesLayout::ComputeFigureLayout(
-                    fscene, self->m_axesStates.as_ref(), bounds, &canvas, self->m_superTitleRect, self->m_layoutBoxes, focusedId
-                );
+                const AxesSceneView* activePanAx =
+                    (self->m_dragMode == DragMode::Pan && self->m_dragMoved && !self->m_resizeActive)
+                        ? self->FindAxes(fscene, self->m_dragAxesId)
+                        : nullptr;
+                const bool freezePanLayout =
+                    (activePanAx != nullptr && !activePanAx->is3D && !activePanAx->polar &&
+                     self->m_layoutBoxes.size() == fscene.axes.size() &&
+                     self->m_lastLayoutAxesCount == fscene.axes.size() &&
+                     self->m_lastLayoutFigNodeId == fscene.figNodeId &&
+                     self->m_lastLayoutFocusedId == focusedId &&
+                     keel::abs(bounds.x - self->m_lastLayoutBounds.x) < 0.5f &&
+                     keel::abs(bounds.y - self->m_lastLayoutBounds.y) < 0.5f &&
+                     keel::abs(bounds.w - self->m_lastLayoutBounds.w) < 0.5f &&
+                     keel::abs(bounds.h - self->m_lastLayoutBounds.h) < 0.5f);
+                if (!freezePanLayout) {
+                    AxesLayout::ComputeFigureLayout(
+                        fscene, self->m_axesStates.as_ref(), bounds, &canvas, self->m_superTitleRect, self->m_layoutBoxes, focusedId
+                    );
+                    self->m_lastLayoutBounds = bounds;
+                    self->m_lastLayoutFocusedId = focusedId;
+                    self->m_lastLayoutFigNodeId = fscene.figNodeId;
+                    self->m_lastLayoutAxesCount = fscene.axes.size();
+                }
 
                 const keel::u64 curHash = ComputeSceneCacheHash(
                     fscene, self->m_axesStates.as_ref(), bounds, focusedId, canvas.GetScale(), self->m_frameFinalizedBucket
@@ -2991,6 +3075,9 @@ FigureCanvasResponse FigureCanvas::Render(
                     if (usePerAxes) {
                         const keel::f32 scale = canvas.GetScale();
                         const AxesSceneView* draggedAx = interactiveDrag ? self->FindAxes(fscene, self->m_dragAxesId) : nullptr;
+                        const AxesSceneView* wheelAx = self->m_wheelLodPending ? self->FindAxes(fscene, self->m_wheelAxesId) : nullptr;
+                        const bool allowScaledSeries =
+                            self->m_resizeActive || self->m_wheelLodPending || (self->m_dragMode == DragMode::Pan);
                         const keel::usize nAx = fscene.axes.size();
 
                         canvas.PushClip(bounds);
@@ -3008,7 +3095,11 @@ FigureCanvasResponse FigureCanvas::Render(
                             return &self->m_axesBakedGeoms.back();
                         };
 
-                        self->m_surfaceCache.allowScaledLayerReuse = self->m_resizeActive;
+                        self->m_surfaceCache.allowScaledLayerReuse = allowScaledSeries;
+                        self->m_surfaceCache.activeDragMemoEpoch =
+                            ((interactiveDrag || self->m_wheelLodPending || self->m_resizeActive) && self->m_hasFinalizedScene)
+                                ? (self->m_finalizedSceneKey | 1ULL)
+                                : 0u;
                         for (keel::usize i = 0u; i < nAx; ++i) {
                             const AxesSceneView& ax = fscene.axes[i];
                             const ResolvedAxesBox& box = self->m_layoutBoxes[i];
@@ -3031,11 +3122,17 @@ FigureCanvasResponse FigureCanvas::Render(
                                  (ax.linkX || ax.linkY));
                             const bool isActivelyDragged =
                                 interactiveDrag && ((ax.nodeId == self->m_dragAxesId) || linkedToDragged);
+                            const bool linkedToWheel =
+                                (self->m_wheelLodPending && wheelAx != nullptr && !wheelAx->is3D &&
+                                 ax.linkGroupId >= 0 && ax.linkGroupId == wheelAx->linkGroupId &&
+                                 (ax.linkX || ax.linkY));
+                            const bool isActivelyWheelZoomed =
+                                self->m_wheelLodPending && ((ax.nodeId == self->m_wheelAxesId) || linkedToWheel);
                             const Rect tile = tiles[i];
                             const keel::i32 pw = keel::max(1, keel::round_i32(tile.w * scale));
                             const keel::i32 ph = keel::max(1, keel::round_i32(tile.h * scale));
                             const bool canUseAxesLayer =
-                                !isActivelyDragged && (overlapsOther[i] == 0u) &&
+                                !isActivelyDragged && !isActivelyWheelZoomed && (overlapsOther[i] == 0u) &&
                                 tile.w >= 8.0f && tile.h >= 8.0f && pw <= 4096 && ph <= 4096;
 
                             if (self->m_resizeActive && !isActivelyDragged) {
@@ -3158,7 +3255,7 @@ FigureCanvasResponse FigureCanvas::Render(
                                             canvas, fscene, ax, *stPtr, box, fscene.bgColor, false, accent, &self->m_surfaceCache
                                         );
                                     }
-                                    self->m_surfaceCache.allowScaledLayerReuse = self->m_resizeActive;
+                                    self->m_surfaceCache.allowScaledLayerReuse = allowScaledSeries;
                                 }
                             } else {
                                 FigurePainter::PaintSingleAxes(
@@ -3167,6 +3264,7 @@ FigureCanvasResponse FigureCanvas::Render(
                             }
                         }
                         self->m_surfaceCache.allowScaledLayerReuse = false;
+                        self->m_surfaceCache.activeDragMemoEpoch = 0u;
 
                         FigurePainter::PaintFigureAnnotations(canvas, bounds, fscene);
                         canvas.PopClip();
@@ -3217,10 +3315,15 @@ FigureCanvasResponse FigureCanvas::Render(
                 }
 
                 if (!restored) {
+                    self->m_surfaceCache.activeDragMemoEpoch =
+                        ((interactiveDrag || self->m_wheelLodPending || self->m_resizeActive) && self->m_hasFinalizedScene)
+                            ? (self->m_finalizedSceneKey | 1ULL)
+                            : 0u;
                     FigurePainter::PaintBaseScene(
                         canvas, bounds, fscene, self->m_axesStates.as_ref(), self->m_layoutBoxes.as_ref(),
                         self->m_superTitleRect, self->m_activeAxesId, accent, &self->m_surfaceCache
                     );
+                    self->m_surfaceCache.activeDragMemoEpoch = 0u;
                     if (canUseCache) {
                         keel::u32 cw = 0u, ch = 0u;
                         if (canvas.CaptureRegion(bounds, self->m_baseCache.pixels, cw, ch)) {
@@ -3912,6 +4015,8 @@ FigureCanvasResponse FigureCanvas::Render(
                     m_dragStartMouse = mouse;
                     m_dragCurMouse = mouse;
                     m_dragLastMovedMouse = mouse;
+                    m_prevDragMotionMouse = mouse;
+                    m_lastDragMotionSec = -100.0;
                     m_dragStartSnap = st->CurrentSnapshot();
                     m_lastPanLodSec = ui.GetCurrentTimeSec();
                 }
@@ -3926,6 +4031,8 @@ FigureCanvasResponse FigureCanvas::Render(
             m_dragStartMouse = mouse;
             m_dragCurMouse = mouse;
             m_dragLastMovedMouse = mouse;
+            m_prevDragMotionMouse = mouse;
+            m_lastDragMotionSec = -100.0;
             m_dragStartSnap = st->CurrentSnapshot();
             m_lastPanLodSec = ui.GetCurrentTimeSec();
         }
@@ -3950,8 +4057,15 @@ FigureCanvasResponse FigureCanvas::Render(
             const keel::f32 dy = mouse.y - m_dragStartMouse.y;
             if (!m_dragMoved && (keel::abs(dx) > 1.5f || keel::abs(dy) > 1.5f)) {
                 m_dragMoved = true;
+                m_prevDragMotionMouse = mouse;
+                m_lastDragMotionSec = ui.GetCurrentTimeSec();
             }
             if (m_dragMode == DragMode::Pan && m_dragMoved) {
+                if (keel::abs(mouse.x - m_prevDragMotionMouse.x) > 0.5f ||
+                    keel::abs(mouse.y - m_prevDragMotionMouse.y) > 0.5f) {
+                    m_prevDragMotionMouse = mouse;
+                    m_lastDragMotionSec = ui.GetCurrentTimeSec();
+                }
                 if (dax->is3D) {
                     st->pan3DX = m_dragStartSnap.pan3DX + keel::as<keel::f64>(dx / pr.w);
                     st->pan3DY = m_dragStartSnap.pan3DY + keel::as<keel::f64>(dy / pr.h);
@@ -4016,7 +4130,7 @@ FigureCanvasResponse FigureCanvas::Render(
                     // Live streaming LOD refresh during sustained drag when a quantized tile boundary changes
                     if (opts.host != nullptr &&
                         AxesNeedsLiveHostViewportLod(scene, *dax, m_axesStates.as_ref()) &&
-                        (ui.GetCurrentTimeSec() - m_lastPanLodSec) >= 0.05) {
+                        (ui.GetCurrentTimeSec() - m_lastPanLodSec) >= 0.08) {
                         const keel::u64 curLodHash = ComputeHostViewportLodHash(scene, m_axesStates.as_ref());
                         if (curLodHash != m_lastEmittedHostLodHash) {
                             EmitViewportOverrides(scene, opts.host);
@@ -4123,7 +4237,19 @@ FigureCanvasResponse FigureCanvas::Render(
             m_dragRuler = RulerZone::None;
             m_dragPanAxisMask = 0u;
             m_dragMoved = false;
+            m_lastDragMotionSec = -100.0;
             ui.RequestRepaint(2);
+        }
+    }
+
+    if (opts.host != nullptr) {
+        const bool mouseStillHeld = ui.IsMouseDown(MouseButton::Left) || ui.IsMouseDown(MouseButton::Middle);
+        const bool panMotionActive =
+            (m_dragMode == DragMode::Pan && m_dragMoved && mouseStillHeld &&
+             (ui.GetCurrentTimeSec() - m_lastDragMotionSec) < 0.085);
+        if (panMotionActive != m_hostMotionNotified) {
+            m_hostMotionNotified = panMotionActive;
+            opts.host->SetInteractiveViewportMotion(scene.figNodeId, panMotionActive);
         }
     }
 

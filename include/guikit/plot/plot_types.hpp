@@ -6,7 +6,9 @@
 #include "keel/array.h"
 #include "keel/atomic.h"
 #include "keel/core.h"
+#include "keel/hash.h"
 #include "keel/math.h"
+#include "keel/memory.h"
 #include "keel/ref.h"
 #include "keel/string.h"
 
@@ -1110,6 +1112,11 @@ struct PlotSurfaceCacheEntry {
     keel::f64 bakedLoV = 0.0;
     keel::f64 bakedHiV = 0.0;
     bool hasBakedWindow = false;
+    keel::u64 activeMemoEpoch = 0u;
+    keel::StaticArray<const void*, 4> memoPtrs{};
+    keel::StaticArray<keel::usize, 4> memoLens{};
+    keel::StaticArray<keel::u64, 4> memoHashes{};
+    keel::StaticArray<keel::u64, 4> memoEpochs{};
 };
 
 /// Widget-owned LRU cache of rasterized 2D `ChartKind::Surface` / decoded image pixel buffers
@@ -1122,6 +1129,7 @@ struct PlotSurfaceCache {
     keel::u64 layerInstanceId = 0u;
     keel::u64 layerEpoch = 1u;
     bool allowScaledLayerReuse = false;
+    keel::u64 activeDragMemoEpoch = 0u;
 
     void EnsureLayerInstanceId() noexcept {
         if (layerInstanceId == 0u) {
@@ -1138,6 +1146,7 @@ struct PlotSurfaceCache {
             PlotSurfaceCacheEntry& e = entries[i];
             if (e.axesNodeId == axesId && e.seriesNodeId == seriesId &&
                 (seriesId >= 0 || e.seriesSlot == slot)) {
+                e.activeMemoEpoch = activeDragMemoEpoch;
                 return &e;
             }
         }
@@ -1147,6 +1156,7 @@ struct PlotSurfaceCache {
             entry->axesNodeId = axesId;
             entry->seriesNodeId = seriesId;
             entry->seriesSlot = slot;
+            entry->activeMemoEpoch = activeDragMemoEpoch;
             return entry;
         }
         keel::usize lruIdx = 0u;
@@ -1160,6 +1170,7 @@ struct PlotSurfaceCache {
         entry->axesNodeId = axesId;
         entry->seriesNodeId = seriesId;
         entry->seriesSlot = slot;
+        entry->activeMemoEpoch = activeDragMemoEpoch;
         return entry;
     }
 
@@ -1179,6 +1190,8 @@ struct PlotSurfaceCache {
             entries[i].bakedBaseHash = 0u;
             entries[i].bakedLayerHash = 0u;
             entries[i].hasBakedWindow = false;
+            entries[i].activeMemoEpoch = 0u;
+            entries[i].memoEpochs = {};
         }
         ++layerEpoch;
     }
@@ -1189,6 +1202,110 @@ struct PlotSurfaceCache {
         ++layerEpoch;
     }
 };
+
+/// Fast 4-way unrolled, alignment-safe exact 64-bit word hash over `byteLen` bytes (zero sampling blind spots).
+[[nodiscard]] inline keel::u64 HashBytesExact64(const void* data, keel::usize byteLen) noexcept {
+    constexpr keel::u64 kOffset = 14695981039346656037ULL;
+    constexpr keel::u64 kPrime  = 1099511628211ULL;
+    constexpr keel::u64 kMix    = 0xbf58476d1ce4e5b9ULL;
+    keel::u64 h0 = kOffset ^ keel::as<keel::u64>(byteLen);
+    keel::u64 h1 = kOffset ^ 0x9e3779b97f4a7c15ULL;
+    keel::u64 h2 = kOffset ^ 0x94d049bb133111ebULL;
+    keel::u64 h3 = kOffset ^ 0x517cc1b727220a95ULL;
+    if (data == nullptr || byteLen == 0u) {
+        return h0 * kPrime;
+    }
+    const auto* p = static_cast<const keel::u8*>(data);
+    keel::usize addrBits = 0u;
+    keel::mem_copy(&addrBits, &data, sizeof(addrBits));
+    keel::usize offset = 0u;
+    keel::u64 h = 0u;
+    if ((addrBits & 7u) == 0u) {
+        const auto* wp = static_cast<const keel::u64*>(data);
+        const keel::usize nWords = byteLen / 8u;
+        keel::usize wi = 0u;
+        while (wi + 4u <= nWords) {
+            h0 = (h0 ^ wp[wi]) * kPrime;
+            h1 = (h1 ^ wp[wi + 1u]) * kPrime;
+            h2 = (h2 ^ wp[wi + 2u]) * kPrime;
+            h3 = (h3 ^ wp[wi + 3u]) * kPrime;
+            wi += 4u;
+        }
+        h = (h0 ^ (h1 * kMix)) ^ ((h2 ^ (h3 * kMix)) >> 17u);
+        h *= kPrime;
+        while (wi < nWords) {
+            h = (h ^ wp[wi]) * kPrime;
+            ++wi;
+        }
+        offset = nWords * 8u;
+    } else {
+        while (offset + 32u <= byteLen) {
+            keel::u64 w0 = 0u, w1 = 0u, w2 = 0u, w3 = 0u;
+            keel::mem_copy(&w0, p + offset, 8u);
+            keel::mem_copy(&w1, p + offset + 8u, 8u);
+            keel::mem_copy(&w2, p + offset + 16u, 8u);
+            keel::mem_copy(&w3, p + offset + 24u, 8u);
+            h0 = (h0 ^ w0) * kPrime;
+            h1 = (h1 ^ w1) * kPrime;
+            h2 = (h2 ^ w2) * kPrime;
+            h3 = (h3 ^ w3) * kPrime;
+            offset += 32u;
+        }
+        h = (h0 ^ (h1 * kMix)) ^ ((h2 ^ (h3 * kMix)) >> 17u);
+        h *= kPrime;
+        while (offset + 8u <= byteLen) {
+            keel::u64 w = 0u;
+            keel::mem_copy(&w, p + offset, 8u);
+            h = (h ^ w) * kPrime;
+            offset += 8u;
+        }
+    }
+    while (offset < byteLen) {
+        h = (h ^ keel::as<keel::u64>(p[offset])) * kPrime;
+        ++offset;
+    }
+    h ^= h >> 30u;
+    h *= kMix;
+    h ^= h >> 27u;
+    h *= 0x94d049bb133111ebULL;
+    h ^= h >> 31u;
+    return h;
+}
+
+/// Feeds the exact content hash of `arr` into `h`. During active interactive pan/zoom/resize
+/// (`entry->activeMemoEpoch != 0u`), caches the digest for `(ptr, len, epoch)` to avoid redundant
+/// full-buffer scans on unchanged scenes; otherwise always hashes 100% of bytes.
+template <typename T>
+inline void HashArrayExactMemoized(
+    keel::Fnv1aHasher& h,
+    keel::ArrayRef<T> arr,
+    keel::u64 sceneGeneration = 0u,
+    PlotSurfaceCacheEntry* entry = nullptr,
+    keel::usize memoSlot = 0u
+) noexcept {
+    keel::unused(sceneGeneration);
+    const keel::usize n = arr.size();
+    h.add_int(n);
+    if (n == 0u) {
+        return;
+    }
+    if (entry != nullptr && entry->activeMemoEpoch != 0u && memoSlot < 4u) {
+        if (entry->memoEpochs[memoSlot] == entry->activeMemoEpoch &&
+            entry->memoPtrs[memoSlot] == arr.data() &&
+            entry->memoLens[memoSlot] == n) {
+            h.add_int(entry->memoHashes[memoSlot]);
+            return;
+        }
+        const keel::u64 digest = HashBytesExact64(arr.data(), n * sizeof(T));
+        entry->memoEpochs[memoSlot] = entry->activeMemoEpoch;
+        entry->memoPtrs[memoSlot] = arr.data();
+        entry->memoLens[memoSlot] = n;
+        entry->memoHashes[memoSlot] = digest;
+        h.add_int(digest);
+        return;
+    }
+    h.add_int(HashBytesExact64(arr.data(), n * sizeof(T)));
+}
 
 /// Result of fitting a transformed data axis `[dataMin, dataMax]` inside an FBO pixel budget.
 struct BakedAxisSubWindow {
