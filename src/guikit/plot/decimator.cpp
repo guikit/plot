@@ -1,4 +1,5 @@
 #include "guikit/plot/decimator.hpp"
+#include "guikit/plot/plot_simd.hpp"
 
 #include "keel/algo.h"
 #include "keel/math.h"
@@ -127,12 +128,16 @@ bool Decimator::Decimate1DMinMax(
             }
         }
         if (monotonic && n <= 65536u) {
+#if defined(GUIKIT_PLOT_WITH_HIGHWAY) && GUIKIT_PLOT_WITH_HIGHWAY
+            monotonic = detail::IsMonotonicNonDecreasingF64Hwy(x.data(), n);
+#else
             for (keel::usize i = 1u; i < n; ++i) {
                 if (!IsFiniteD(x[i]) || !IsFiniteD(x[i - 1u]) || x[i] < x[i - 1u]) {
                     monotonic = false;
                     break;
                 }
             }
+#endif
         }
         if (hasRange && monotonic) {
             if (quantizeViewport && n >= 2u) {
@@ -250,6 +255,12 @@ bool Decimator::Decimate1DMinMax(
         keel::f64 minY = 0.0;
         keel::f64 maxY = 0.0;
 
+#if defined(GUIKIT_PLOT_WITH_HIGHWAY) && GUIKIT_PLOT_WITH_HIGHWAY
+        detail::ScanDecimateBucketF64Hwy(
+            x.data(), y.data(), b0, b1,
+            hasFinite, sawNan, firstIdx, lastIdx, minIdx, maxIdx, minY, maxY
+        );
+#else
         for (keel::usize i = b0; i < b1; ++i) {
             const keel::f64 px = x[i];
             const keel::f64 py = y[i];
@@ -273,6 +284,7 @@ bool Decimator::Decimate1DMinMax(
                 }
             }
         }
+#endif
 
         if (!hasFinite) {
             if (!lastWasNan && outN > 0u) {

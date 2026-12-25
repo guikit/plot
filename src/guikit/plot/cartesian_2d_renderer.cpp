@@ -1,4 +1,5 @@
 #include "guikit/plot/cartesian_2d_renderer.hpp"
+#include "guikit/plot/plot_simd.hpp"
 
 #include "keel/arena.h"
 #include "keel/format.h"
@@ -49,6 +50,9 @@ void resolveMarkerColors(
 
 [[nodiscard]] bool isMonotonicNonDecreasingExact(keel::ArrayRef<keel::f64> x, keel::usize n) noexcept {
     if (n < 2u || x.size() < n) return false;
+#if defined(GUIKIT_PLOT_WITH_HIGHWAY) && GUIKIT_PLOT_WITH_HIGHWAY
+    return detail::IsMonotonicNonDecreasingF64Hwy(x.data(), n);
+#else
     keel::f64 prev = x[0u];
     if (!keel::is_finite(prev)) return false;
     for (keel::usize i = 1u; i < n; ++i) {
@@ -57,6 +61,7 @@ void resolveMarkerColors(
         prev = v;
     }
     return true;
+#endif
 }
 
 void computeMonotonicXSlice(
@@ -160,18 +165,31 @@ void computeMonotonicXSlice(
 
     keel::f64 uMin = 0.0, uMax = 0.0, vMin = 0.0, vMax = 0.0;
     bool uHas = false, vHas = false;
-    for (keel::usize i = 0u; i < n; ++i) {
-        const keel::f64 xv = s.x[i];
-        const keel::f64 yv = s.y[i];
-        if (!keel::is_finite(xv) || !keel::is_finite(yv)) continue;
-        if ((xLog && xv <= 0.0) || (yLog && yv <= 0.0)) continue;
-        const keel::f64 u = xLog ? keel::log10(xv) : xv;
-        const keel::f64 v = yLog ? keel::log10(yv) : yv;
-        if (!keel::is_finite(u) || !keel::is_finite(v)) continue;
-        if (!uHas) { uMin = uMax = u; uHas = true; }
-        else { uMin = keel::min(uMin, u); uMax = keel::max(uMax, u); }
-        if (!vHas) { vMin = vMax = v; vHas = true; }
-        else { vMin = keel::min(vMin, v); vMax = keel::max(vMax, v); }
+    bool xMono = false;
+    bool xMonoDone = false;
+#if defined(GUIKIT_PLOT_WITH_HIGHWAY) && GUIKIT_PLOT_WITH_HIGHWAY
+    if (!xLog && !yLog && n > 0u) {
+        bool linValid = false;
+        detail::ScanSignalLinearBBoxAndMonoF64Hwy(s.x.data(), s.y.data(), n, linValid, uMin, uMax, vMin, vMax, xMono);
+        uHas = linValid;
+        vHas = linValid;
+        xMonoDone = true;
+    } else
+#endif
+    {
+        for (keel::usize i = 0u; i < n; ++i) {
+            const keel::f64 xv = s.x[i];
+            const keel::f64 yv = s.y[i];
+            if (!keel::is_finite(xv) || !keel::is_finite(yv)) continue;
+            if ((xLog && xv <= 0.0) || (yLog && yv <= 0.0)) continue;
+            const keel::f64 u = xLog ? keel::log10(xv) : xv;
+            const keel::f64 v = yLog ? keel::log10(yv) : yv;
+            if (!keel::is_finite(u) || !keel::is_finite(v)) continue;
+            if (!uHas) { uMin = uMax = u; uHas = true; }
+            else { uMin = keel::min(uMin, u); uMax = keel::max(uMax, u); }
+            if (!vHas) { vMin = vMax = v; vHas = true; }
+            else { vMin = keel::min(vMin, v); vMax = keel::max(vMax, v); }
+        }
     }
     if ((s.kind == ChartKind::Area || s.kind == ChartKind::Stem) && keel::is_finite(effBaseVal)) {
         if (!yLog || effBaseVal > 0.0) {
@@ -196,7 +214,9 @@ void computeMonotonicXSlice(
             vMax += pad;
         }
     }
-    const bool xMono = isMonotonicNonDecreasingExact(s.x, n);
+    if (!xMonoDone) {
+        xMono = isMonotonicNonDecreasingExact(s.x, n);
+    }
     if (entry != nullptr) {
         entry->bboxHash = bboxHash;
         entry->uMin = uMin;
@@ -785,18 +805,48 @@ void Cartesian2DRenderer::DrawSignalSeries(
 
                 if (s.lineStyle != LineStyle::None && n >= 2u) {
                     seg_pts.clear();
-                    for (keel::usize i = iStart; i < iEnd; ++i) {
-                        const keel::f64 xv = s.x[i];
-                        const keel::f64 yv = s.y[i];
-                        if (!keel::is_finite(xv) || !keel::is_finite(yv) ||
-                            (ax.xLog && xv <= 0.0) || (yLog && yv <= 0.0)) {
-                            if (seg_pts.size() >= 2u) {
-                                MarkerPainter::DrawStyledPolyline(target, seg_pts, s.lineStyle, line_col, lw);
+#if defined(GUIKIT_PLOT_WITH_HIGHWAY) && GUIKIT_PLOT_WITH_HIGHWAY
+                    const keel::usize visCount = iEnd - iStart;
+                    if (!ax.xLog && !yLog && (mapXHi > mapXLo) && (mapYHi > mapYLo) && visCount >= 32u) {
+                        keel::ArenaTemp pScratch = keel::get_scratch();
+                        keel::Array<Vec2> projPts(pScratch.allocator());
+                        keel::Array<keel::u8> projValid(pScratch.allocator());
+                        projPts.resize(visCount);
+                        projValid.resize(visCount);
+                        detail::ProjectLinearSeriesToScreenHwy(
+                            s.x.data(), s.y.data(), iStart, visCount,
+                            mapXLo, 1.0 / (mapXHi - mapXLo),
+                            mapYLo, 1.0 / (mapYHi - mapYLo),
+                            ax.xReverse, y_rev,
+                            mapRect.x, mapRect.y, mapRect.w, mapRect.h,
+                            projPts.data(), projValid.data()
+                        );
+                        for (keel::usize k = 0u; k < visCount; ++k) {
+                            if (!projValid[k]) {
+                                if (seg_pts.size() >= 2u) {
+                                    MarkerPainter::DrawStyledPolyline(target, seg_pts, s.lineStyle, line_col, lw);
+                                }
+                                seg_pts.clear();
+                                continue;
                             }
-                            seg_pts.clear();
-                            continue;
+                            seg_pts.push_back(projPts[k]);
                         }
-                        seg_pts.push_back(mapLocal(xv, yv));
+                    } else
+#endif
+                    {
+                        for (keel::usize i = iStart; i < iEnd; ++i) {
+                            const keel::f64 xv = s.x[i];
+                            const keel::f64 yv = s.y[i];
+                            if (!keel::is_finite(xv) || !keel::is_finite(yv) ||
+                                (ax.xLog && xv <= 0.0) || (yLog && yv <= 0.0)) {
+                                if (seg_pts.size() >= 2u) {
+                                    MarkerPainter::DrawStyledPolyline(target, seg_pts, s.lineStyle, line_col, lw);
+                                }
+                                seg_pts.clear();
+                                continue;
+                            }
+                            seg_pts.push_back(mapLocal(xv, yv));
+                        }
                     }
                     if (seg_pts.size() >= 2u) {
                         MarkerPainter::DrawStyledPolyline(target, seg_pts, s.lineStyle, line_col, lw);

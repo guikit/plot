@@ -1,4 +1,5 @@
 #include "guikit/plot/plot_stats.hpp"
+#include "guikit/plot/plot_simd.hpp"
 
 #include "guikit/plot/colormaps.hpp"
 #include "keel/algo.h"
@@ -25,15 +26,24 @@ constexpr keel::f64 kHalfPi = 1.57079632679489661923;
 [[nodiscard]] keel::u32 AutoBinCount1D(keel::ArrayRef<keel::f64> finiteSamples, keel::f64 minV, keel::f64 maxV) noexcept {
     const keel::usize n = finiteSamples.size();
     if (n <= 1u || !(maxV > minV)) return 10u;
+    keel::f64 mean = 0.0;
+    keel::f64 var = 0.0;
+#if defined(GUIKIT_PLOT_WITH_HIGHWAY) && GUIKIT_PLOT_WITH_HIGHWAY
+    detail::ComputeMeanVarianceF64Hwy(finiteSamples.data(), n, mean, var);
+    keel::unused(mean);
+    const keel::f64 stdDev = keel::sqrt(var);
+#else
     keel::f64 sum = 0.0;
     for (keel::usize i = 0u; i < n; ++i) sum += finiteSamples[i];
-    const keel::f64 mean = sum / keel::as<keel::f64>(n);
+    mean = sum / keel::as<keel::f64>(n);
     keel::f64 varSum = 0.0;
     for (keel::usize i = 0u; i < n; ++i) {
         const keel::f64 d = finiteSamples[i] - mean;
         varSum += d * d;
     }
-    const keel::f64 stdDev = keel::sqrt(varSum / keel::as<keel::f64>(n));
+    var = varSum / keel::as<keel::f64>(n);
+    const keel::f64 stdDev = keel::sqrt(var);
+#endif
     keel::u32 bins = 0u;
     if (stdDev > 1e-12) {
         const keel::f64 bw = 3.49 * stdDev / keel::pow(keel::as<keel::f64>(n), 1.0 / 3.0);
@@ -155,9 +165,15 @@ void ComputeHistogram1D(
     outValues.clear();
 
     keel::Array<keel::f64> finite;
-    finite.reserve(samples.size());
     keel::f64 minV = keel::Limits<keel::f64>::infinity();
     keel::f64 maxV = -keel::Limits<keel::f64>::infinity();
+#if defined(GUIKIT_PLOT_WITH_HIGHWAY) && GUIKIT_PLOT_WITH_HIGHWAY
+    finite.resize(samples.size());
+    keel::usize finiteCount = 0u;
+    detail::FilterFiniteAndMinMaxF64Hwy(samples.data(), samples.size(), finite.data(), finiteCount, minV, maxV);
+    finite.resize(finiteCount);
+#else
+    finite.reserve(samples.size());
     for (keel::usize i = 0u; i < samples.size(); ++i) {
         const keel::f64 v = samples[i];
         if (!keel::is_finite(v)) continue;
@@ -165,6 +181,7 @@ void ComputeHistogram1D(
         if (v < minV) minV = v;
         if (v > maxV) maxV = v;
     }
+#endif
     if (finite.empty()) return;
 
     if (!(maxV > minV)) {

@@ -8,6 +8,7 @@ endif()
 
 option(GUIKIT_PLOT_BUILD_TESTS "Build GuiKit Plot unit tests" ${PROJECT_IS_TOP_LEVEL})
 option(GUIKIT_PLOT_INSTALL "Enable CMake install targets for guikit_plot" ${PROJECT_IS_TOP_LEVEL})
+option(GUIKIT_PLOT_WITH_HIGHWAY "Enable Google Highway multi-target SIMD in guikit_plot" ON)
 
 if (GUIKIT_PLOT_BUILD_TESTS)
     enable_testing()
@@ -21,7 +22,7 @@ if (NOT TARGET guikit::core)
     endif()
 endif()
 
-add_library(guikit_plot STATIC
+set(GUIKIT_PLOT_SOURCES
     src/guikit/plot/colormaps.cpp
     src/guikit/plot/tick_engine.cpp
     src/guikit/plot/decimator.cpp
@@ -45,15 +46,49 @@ add_library(guikit_plot STATIC
     src/guikit/plot/figures_gallery.cpp
     src/guikit/plot/figures_explorer.cpp
 )
+set(_PLOT_USE_HWY OFF)
+if (GUIKIT_PLOT_WITH_HIGHWAY AND TARGET hwy)
+    set(_PLOT_USE_HWY ON)
+elseif (GUIKIT_PLOT_WITH_HIGHWAY AND NOT KEEL_FREESTANDING AND NOT CMAKE_SYSTEM_NAME STREQUAL "Generic")
+    find_package(hwy QUIET CONFIG)
+    set(_hwy_imported_usable ON)
+    if (MSVC AND TARGET hwy::hwy)
+        get_target_property(_hwy_cfgs hwy::hwy IMPORTED_CONFIGURATIONS)
+        if ((CMAKE_CONFIGURATION_TYPES OR CMAKE_BUILD_TYPE STREQUAL "Debug") AND NOT "DEBUG" IN_LIST _hwy_cfgs)
+            set(_hwy_imported_usable OFF)
+        endif()
+    endif()
+    if (TARGET hwy::hwy AND _hwy_imported_usable AND NOT TARGET hwy)
+        add_library(hwy ALIAS hwy::hwy)
+    endif()
+    if (TARGET hwy)
+        set(_PLOT_USE_HWY ON)
+    endif()
+endif()
+if (_PLOT_USE_HWY)
+    list(APPEND GUIKIT_PLOT_SOURCES src/guikit/plot/plot_highway.cpp)
+endif()
+
+add_library(guikit_plot STATIC ${GUIKIT_PLOT_SOURCES})
 add_library(guikit::plot ALIAS guikit_plot)
 set_target_properties(guikit_plot PROPERTIES EXPORT_NAME plot)
 
 target_compile_features(guikit_plot PUBLIC cxx_std_20)
-target_include_directories(guikit_plot PUBLIC
-    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-    $<INSTALL_INTERFACE:include>
+target_include_directories(guikit_plot
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+        $<INSTALL_INTERFACE:include>
+    PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
 )
 target_link_libraries(guikit_plot PUBLIC guikit::core)
+if (_PLOT_USE_HWY)
+    target_link_libraries(guikit_plot PRIVATE hwy)
+    target_compile_definitions(guikit_plot PRIVATE GUIKIT_PLOT_WITH_HIGHWAY=1)
+    if (MSVC AND NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        set_source_files_properties(src/guikit/plot/plot_highway.cpp PROPERTIES COMPILE_OPTIONS "/wd4127;/bigobj")
+    endif()
+endif()
 if (TARGET keel::imagefile)
     target_link_libraries(guikit_plot PRIVATE $<BUILD_INTERFACE:keel::imagefile>)
     target_compile_definitions(guikit_plot PRIVATE GUIKIT_PLOT_HAS_IMAGEFILE=1)
@@ -66,6 +101,7 @@ endif()
 if (COMMAND guikit_enforce_guidelines)
     guikit_enforce_guidelines(guikit_plot
         HEADERS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        ALLOWED_ANGLE_PREFIXES "hwy/"
         STANDALONE_HEADERS ${GUIKIT_PLOT_BUILD_TESTS}
         TEST_NAME guikit_plot_header_purity_scan
     )
@@ -110,7 +146,11 @@ if (GUIKIT_PLOT_BUILD_TESTS AND TARGET guikit::guikit)
     add_executable(test_plot
         tests/test_plot.cpp
     )
+    target_include_directories(test_plot PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(test_plot PRIVATE guikit::plot guikit::guikit)
+    if (_PLOT_USE_HWY)
+        target_compile_definitions(test_plot PRIVATE GUIKIT_PLOT_WITH_HIGHWAY=1)
+    endif()
     if (COMMAND guikit_enforce_guidelines)
         guikit_enforce_guidelines(test_plot)
     endif()

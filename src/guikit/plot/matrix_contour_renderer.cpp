@@ -1,4 +1,5 @@
 #include "guikit/plot/matrix_contour_renderer.hpp"
+#include "guikit/plot/plot_simd.hpp"
 
 #include "keel/arena.h"
 #include "keel/atomic.h"
@@ -134,50 +135,78 @@ void hashColormapLutDigest(keel::Fnv1aHasher& h, keel::ArrayRef<Color> lut) noex
     bool uHas = false, vHas = false;
 
     if (xIs1D) {
-        for (keel::usize c = 0u; c < cols; ++c) {
-            const keel::f64 xv = (c < s.x.size()) ? s.x[c] : keel::as<keel::f64>(c + 1u);
-            if (keel::is_finite(xv) && (!xLog || xv > 0.0)) {
-                const keel::f64 u = xLog ? keel::log10(xv) : xv;
-                if (keel::is_finite(u)) {
-                    if (!uHas) { uMin = uMax = u; uHas = true; }
-                    else { uMin = keel::min(uMin, u); uMax = keel::max(uMax, u); }
+#if defined(GUIKIT_PLOT_WITH_HIGHWAY) && GUIKIT_PLOT_WITH_HIGHWAY
+        if (!xLog && s.x.size() >= cols && cols > 0u) {
+            detail::ScanFiniteMinMaxF64Hwy(s.x.data(), cols, uHas, uMin, uMax);
+        } else
+#endif
+        {
+            for (keel::usize c = 0u; c < cols; ++c) {
+                const keel::f64 xv = (c < s.x.size()) ? s.x[c] : keel::as<keel::f64>(c + 1u);
+                if (keel::is_finite(xv) && (!xLog || xv > 0.0)) {
+                    const keel::f64 u = xLog ? keel::log10(xv) : xv;
+                    if (keel::is_finite(u)) {
+                        if (!uHas) { uMin = uMax = u; uHas = true; }
+                        else { uMin = keel::min(uMin, u); uMax = keel::max(uMax, u); }
+                    }
                 }
             }
         }
     } else {
         const keel::usize total = rows * cols;
-        for (keel::usize i = 0u; i < total; ++i) {
-            const keel::f64 xv = s.x[i];
-            if (keel::is_finite(xv) && (!xLog || xv > 0.0)) {
-                const keel::f64 u = xLog ? keel::log10(xv) : xv;
-                if (keel::is_finite(u)) {
-                    if (!uHas) { uMin = uMax = u; uHas = true; }
-                    else { uMin = keel::min(uMin, u); uMax = keel::max(uMax, u); }
+#if defined(GUIKIT_PLOT_WITH_HIGHWAY) && GUIKIT_PLOT_WITH_HIGHWAY
+        if (!xLog && total > 0u) {
+            detail::ScanFiniteMinMaxF64Hwy(s.x.data(), total, uHas, uMin, uMax);
+        } else
+#endif
+        {
+            for (keel::usize i = 0u; i < total; ++i) {
+                const keel::f64 xv = s.x[i];
+                if (keel::is_finite(xv) && (!xLog || xv > 0.0)) {
+                    const keel::f64 u = xLog ? keel::log10(xv) : xv;
+                    if (keel::is_finite(u)) {
+                        if (!uHas) { uMin = uMax = u; uHas = true; }
+                        else { uMin = keel::min(uMin, u); uMax = keel::max(uMax, u); }
+                    }
                 }
             }
         }
     }
 
     if (yIs1D) {
-        for (keel::usize r = 0u; r < rows; ++r) {
-            const keel::f64 yv = (r < s.y.size()) ? s.y[r] : keel::as<keel::f64>(r + 1u);
-            if (keel::is_finite(yv) && (!yLog || yv > 0.0)) {
-                const keel::f64 v = yLog ? keel::log10(yv) : yv;
-                if (keel::is_finite(v)) {
-                    if (!vHas) { vMin = vMax = v; vHas = true; }
-                    else { vMin = keel::min(vMin, v); vMax = keel::max(vMax, v); }
+#if defined(GUIKIT_PLOT_WITH_HIGHWAY) && GUIKIT_PLOT_WITH_HIGHWAY
+        if (!yLog && s.y.size() >= rows && rows > 0u) {
+            detail::ScanFiniteMinMaxF64Hwy(s.y.data(), rows, vHas, vMin, vMax);
+        } else
+#endif
+        {
+            for (keel::usize r = 0u; r < rows; ++r) {
+                const keel::f64 yv = (r < s.y.size()) ? s.y[r] : keel::as<keel::f64>(r + 1u);
+                if (keel::is_finite(yv) && (!yLog || yv > 0.0)) {
+                    const keel::f64 v = yLog ? keel::log10(yv) : yv;
+                    if (keel::is_finite(v)) {
+                        if (!vHas) { vMin = vMax = v; vHas = true; }
+                        else { vMin = keel::min(vMin, v); vMax = keel::max(vMax, v); }
+                    }
                 }
             }
         }
     } else {
         const keel::usize total = rows * cols;
-        for (keel::usize i = 0u; i < total; ++i) {
-            const keel::f64 yv = s.y[i];
-            if (keel::is_finite(yv) && (!yLog || yv > 0.0)) {
-                const keel::f64 v = yLog ? keel::log10(yv) : yv;
-                if (keel::is_finite(v)) {
-                    if (!vHas) { vMin = vMax = v; vHas = true; }
-                    else { vMin = keel::min(vMin, v); vMax = keel::max(vMax, v); }
+#if defined(GUIKIT_PLOT_WITH_HIGHWAY) && GUIKIT_PLOT_WITH_HIGHWAY
+        if (!yLog && total > 0u) {
+            detail::ScanFiniteMinMaxF64Hwy(s.y.data(), total, vHas, vMin, vMax);
+        } else
+#endif
+        {
+            for (keel::usize i = 0u; i < total; ++i) {
+                const keel::f64 yv = s.y[i];
+                if (keel::is_finite(yv) && (!yLog || yv > 0.0)) {
+                    const keel::f64 v = yLog ? keel::log10(yv) : yv;
+                    if (keel::is_finite(v)) {
+                        if (!vHas) { vMin = vMax = v; vHas = true; }
+                        else { vMin = keel::min(vMin, v); vMax = keel::max(vMax, v); }
+                    }
                 }
             }
         }
@@ -388,6 +417,13 @@ void drawImageOrHeatmap(
         if (s.kind == ChartKind::ImageRgb) {
             for (keel::usize dr = 0u; dr < img_r; ++dr) {
                 const keel::usize sr = flip_y ? (img_r - 1u - dr) : dr;
+#if defined(GUIKIT_PLOT_WITH_HIGHWAY) && GUIKIT_PLOT_WITH_HIGHWAY
+                detail::DecodeImageRgbRowHwy(
+                    s.imagePixels.data() + sr * img_c * 4u,
+                    abgr.data() + dr * img_c,
+                    img_c, flip_x
+                );
+#else
                 for (keel::usize dc = 0u; dc < img_c; ++dc) {
                     const keel::usize sc = flip_x ? (img_c - 1u - dc) : dc;
                     const keel::usize base = (sr * img_c + sc) * 4u;
@@ -398,8 +434,33 @@ void drawImageOrHeatmap(
                         s.imagePixels[base + 3u]
                     );
                 }
+#endif
             }
         } else {
+#if defined(GUIKIT_PLOT_WITH_HIGHWAY) && GUIKIT_PLOT_WITH_HIGHWAY
+            keel::StaticArray<keel::u32, 256> lutAbgr256{};
+            for (keel::usize idx = 0u; idx < 255u; ++idx) {
+                if (!ax.colormapLut.empty()) {
+                    const keel::usize li = keel::min<keel::usize>(
+                        ax.colormapLut.size() - 1u,
+                        (idx * (ax.colormapLut.size() - 1u)) / 254u
+                    );
+                    const Color c = ax.colormapLut[li];
+                    lutAbgr256[idx] = packAbgr(c.r, c.g, c.b, 255u);
+                } else {
+                    lutAbgr256[idx] = packAbgr(keel::as<keel::u8>(idx), keel::as<keel::u8>(idx), keel::as<keel::u8>(idx), 255u);
+                }
+            }
+            lutAbgr256[255u] = packAbgr(240u, 240u, 240u, 0u);
+            for (keel::usize dr = 0u; dr < img_r; ++dr) {
+                const keel::usize sr = flip_y ? (img_r - 1u - dr) : dr;
+                detail::DecodeImageIndexedRowHwy(
+                    s.imagePixels.data() + sr * img_c,
+                    abgr.data() + dr * img_c,
+                    img_c, flip_x, lutAbgr256.data()
+                );
+            }
+#else
             for (keel::usize dr = 0u; dr < img_r; ++dr) {
                 const keel::usize sr = flip_y ? (img_r - 1u - dr) : dr;
                 for (keel::usize dc = 0u; dc < img_c; ++dc) {
@@ -420,6 +481,7 @@ void drawImageOrHeatmap(
                     }
                 }
             }
+#endif
         }
     }
 
@@ -499,7 +561,20 @@ void drawImageOrHeatmap(
         }
     }
     if (!drewImage) {
-        keel::discard(canvas.DrawPixels(pref, dest_rect, 0.0f, opacity));
+        if (surfaceCache != nullptr && canvas.QueryRetainedLayerCanvas() != nullptr) {
+            surfaceCache->EnsureLayerInstanceId();
+            const keel::u64 imgPxKey = keel::hash_args(
+                0x494D475049583031ULL,
+                surfaceCache->layerInstanceId,
+                surfaceCache->layerEpoch,
+                ax.nodeId,
+                cacheSeriesId,
+                seriesSlot
+            );
+            keel::discard(canvas.DrawCachedPixels(imgPxKey, pixelDecodeHash, pref, dest_rect, 0.0f, opacity));
+        } else {
+            keel::discard(canvas.DrawPixels(pref, dest_rect, 0.0f, opacity));
+        }
     }
 
     // Heatmap cell borders + numeric cell value labels
@@ -670,11 +745,20 @@ void rasterizeSurfaceTri(
         : 0.0f;
 
     for (keel::i32 py = minY; py <= maxY; ++py) {
+        keel::u32* rowPtr = pixels.data() + keel::as<keel::usize>(py) * keel::as<keel::usize>(rw);
+#if defined(GUIKIT_PLOT_WITH_HIGHWAY) && GUIKIT_PLOT_WITH_HIGHWAY
+        detail::RasterizeSurfaceTriRowHwy(
+            rowPtr, minX, maxX,
+            eRow0, eRow1, eRow2,
+            stepX0, stepX1, stepX2,
+            isInterp, cRow, cStepX,
+            lut256.data(), flatAbgr
+        );
+#else
         keel::i64 e0 = eRow0;
         keel::i64 e1 = eRow1;
         keel::i64 e2 = eRow2;
         keel::f32 cVal = cRow;
-        keel::u32* rowPtr = pixels.data() + keel::as<keel::usize>(py) * keel::as<keel::usize>(rw);
         for (keel::i32 px = minX; px <= maxX; ++px) {
             if ((e0 | e1 | e2) >= 0) {
                 if (isInterp) {
@@ -690,6 +774,7 @@ void rasterizeSurfaceTri(
             e2 += stepX2;
             cVal += cStepX;
         }
+#endif
         eRow0 += stepY0;
         eRow1 += stepY1;
         eRow2 += stepY2;
@@ -825,7 +910,7 @@ void drawSurface2D(
     keel::ArenaTemp scratch = keel::get_scratch();
     keel::Allocator* scratchAlloc = scratch.allocator();
 
-    if ((draw_fill || draw_edge) && !canvas.UsesCpuFramebuffer() && canvas.QueryRetainedLayerCanvas() != nullptr) {
+    if ((draw_fill || draw_edge) && canvas.QueryRetainedLayerCanvas() != nullptr) {
         const keel::f32 effScale = keel::clamp(canvas.GetScale(), 0.5f, 4.0f);
         keel::f64 uMin = 0.0, uMax = 0.0, vMin = 0.0, vMax = 0.0;
         keel::u64 xDigest = 0u, yDigest = 0u;
@@ -1502,6 +1587,19 @@ void drawSurface2D(
                                             const keel::usize rOff0 = rAbs * cols;
                                             const keel::usize rOff1 = (rAbs + 1u) * cols;
                                             keel::u32* outCellRow = visCellAbgr.data() + rr * visCellCols;
+#if defined(GUIKIT_PLOT_WITH_HIGHWAY) && GUIKIT_PLOT_WITH_HIGHWAY
+                                            if (!isFixed && (!hasCdata || s.cdata.size() >= totalGrid)) {
+                                                const keel::f64* cRowPtr = hasCdata ? (s.cdata.data() + rOff0) : (s.z.data() + rOff0);
+                                                detail::MapGridCellsFlatAbgrF64Hwy(
+                                                    cRowPtr,
+                                                    hasZ ? (s.z.data() + rOff0) : nullptr,
+                                                    hasZ ? (s.z.data() + rOff1) : nullptr,
+                                                    cStart, visCellCols, clo, invCSpan,
+                                                    lutAbgr256.data(), outCellRow
+                                                );
+                                                continue;
+                                            }
+#endif
                                             for (keel::usize k = 0u; k < visCellCols; ++k) {
                                                 const keel::usize cAbs = cStart + k;
                                                 const keel::usize i00 = rOff0 + cAbs;
@@ -1668,6 +1766,13 @@ void drawSurface2D(
                                     }
 
                                     const keel::f32 ty = rowFrac[py];
+#if defined(GUIKIT_PLOT_WITH_HIGHWAY) && GUIKIT_PLOT_WITH_HIGHWAY
+                                    detail::RasterizeRectilinearInterpRowHwy(
+                                        colCell.data(), colFrac.data(), rw, cStart,
+                                        rowCellValid.data(), rowC00.data(), rowC01.data(),
+                                        rowC11.data(), rowC10.data(), ty, alpha, dstRow
+                                    );
+#else
                                     for (keel::u32 px = 0u; px < rw; ++px) {
                                         const keel::i32 ccSigned = colCell[px];
                                         if (ccSigned < 0) continue;
@@ -1701,6 +1806,7 @@ void drawSurface2D(
                                             alpha
                                         );
                                     }
+#endif
                                 }
 
                                 drewGpu = canvas.DrawCachedPixels(
@@ -1727,7 +1833,7 @@ void drawSurface2D(
                 }
             }
 
-            if (!drewGpu) {
+            if (!drewGpu && !canvas.UsesCpuFramebuffer()) {
                 if (auto* gpuLayer = canvas.QueryRetainedLayerCanvas()) {
                     if (surfaceCache != nullptr) {
                         const BakedAxisSubWindow winX = ComputeBakedAxisSubWindow(
@@ -1894,7 +2000,7 @@ void drawSurface2D(
                     }
                 }
             }
-            if (!drewGpu) {
+            if (!drewGpu && !canvas.UsesCpuFramebuffer()) {
                 emitSurfaceGpu(canvas, pr.x, pr.y, pr.w, pr.h, uLo, uAxisSpan, vLo, vAxisSpan, true);
                 drewGpu = true;
             }
@@ -2074,7 +2180,20 @@ void drawSurface2D(
 
         const keel::Array<keel::u32>& finalPixels = (cacheEntry != nullptr) ? cacheEntry->pixels : localPixels;
         const PixelRef pref(finalPixels.as_ref(), rw, rh);
-        keel::discard(canvas.DrawPixels(pref, pr, 0.0f, 255u));
+        if (surfaceCache != nullptr && canvas.QueryRetainedLayerCanvas() != nullptr) {
+            surfaceCache->EnsureLayerInstanceId();
+            const keel::u64 cpuSurfPxKey = keel::hash_args(
+                0x5352463244435055ULL,
+                surfaceCache->layerInstanceId,
+                surfaceCache->layerEpoch,
+                ax.nodeId,
+                cacheSeriesId,
+                seriesSlot
+            );
+            keel::discard(canvas.DrawCachedPixels(cpuSurfPxKey, stateHash, pref, pr, 0.0f, 255u));
+        } else {
+            keel::discard(canvas.DrawPixels(pref, pr, 0.0f, 255u));
+        }
     }
 
     if (draw_edge) {

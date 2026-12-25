@@ -1,4 +1,5 @@
 #include "guikit/plot/hit_tester.hpp"
+#include "guikit/plot/plot_simd.hpp"
 
 #include "guikit/plot/polar_renderer.hpp"
 #include "guikit/plot/tick_engine.hpp"
@@ -479,6 +480,37 @@ HitTestResult HitTester::FindNearestPoint(
         }
 
         const keel::usize n = keel::min(sd.x.size(), sd.y.size());
+#if defined(GUIKIT_PLOT_WITH_HIGHWAY) && GUIKIT_PLOT_WITH_HIGHWAY
+        if (!ax.xLog && !yLog && (state.xHi > state.xLo) && (yHi > yLo) && n >= 16u) {
+            bool improved = false;
+            keel::usize bestIdx = 0u;
+            detail::FindNearestCartesianPointLinearF64Hwy(
+                sd.x.data(), sd.y.data(), n,
+                state.xLo, 1.0 / (state.xHi - state.xLo),
+                yLo, 1.0 / (yHi - yLo),
+                ax.xReverse, yRev,
+                plotRect.x, plotRect.y, plotRect.w, plotRect.h,
+                cursorPx.x, cursorPx.y,
+                bestDistSq, improved, bestIdx
+            );
+            if (improved) {
+                best.found = true;
+                best.axesNodeId = ax.nodeId;
+                best.seriesNodeId = sd.nodeId;
+                best.pointIndex = keel::as<keel::u64>(bestIdx);
+                best.exactX = sd.x[bestIdx];
+                best.exactY = sd.y[bestIdx];
+                best.hasZ = (bestIdx < sd.z.size() && keel::is_finite(sd.z[bestIdx]));
+                if (best.hasZ) best.exactZ = sd.z[bestIdx];
+                best.hasC = (bestIdx < sd.cdata.size() && sd.cdataCols <= 1u && keel::is_finite(sd.cdata[bestIdx]));
+                if (best.hasC) best.exactC = sd.cdata[bestIdx];
+                best.rightYAxis = rightY;
+                best.seriesColor = sd.color;
+                best.seriesLabel = keel::String::from(sd.label);
+            }
+            continue;
+        }
+#endif
         for (keel::usize i = 0u; i < n; ++i) {
             const keel::f64 px = sd.x[i];
             const keel::f64 py = sd.y[i];

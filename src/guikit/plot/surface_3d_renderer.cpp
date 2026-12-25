@@ -1,4 +1,5 @@
 #include "guikit/plot/surface_3d_renderer.hpp"
+#include "guikit/plot/plot_simd.hpp"
 
 #include "keel/algo.h"
 #include "keel/arena.h"
@@ -1099,27 +1100,96 @@ void Surface3DRenderer::DrawAxes3D(
             grid_outcode.resize(total);
             keel::u8 any_outcode = 0u;
 
-            for (keel::usize r = 0u; r < rows; ++r) {
-                for (keel::usize c = 0u; c < cols; ++c) {
-                    const keel::usize idx = r * cols + c;
-                    const keel::f64 zv = zAt(idx);
-                    if (!keel::is_finite(zv)) {
-                        grid_valid[idx] = 0u;
-                        grid_outcode[idx] = 0u;
-                        continue;
+#if defined(GUIKIT_PLOT_WITH_HIGHWAY) && GUIKIT_PLOT_WITH_HIGHWAY
+            const bool canUseLinear3DHwy = !cam.xLog && !cam.yLog && !cam.zLog && has_z &&
+                                           (cam.xHi > cam.xLo) && (cam.yHi > cam.yLo) && (cam.zHi > cam.zLo) &&
+                                           (s.x.size() >= total || s.x.size() >= cols) &&
+                                           (s.y.size() >= total || s.y.size() >= rows);
+            if (canUseLinear3DHwy) {
+                keel::ArenaTemp p3Scratch = keel::get_scratch();
+                keel::Array<keel::f64> rCubeX(p3Scratch.allocator());
+                keel::Array<keel::f64> rCubeY(p3Scratch.allocator());
+                keel::Array<keel::f64> rCubeZ(p3Scratch.allocator());
+                rCubeX.resize(cols);
+                rCubeY.resize(cols);
+                rCubeZ.resize(cols);
+                const bool xIs1D = (s.x.size() < total);
+                const bool yIs1D = (s.y.size() < total);
+                const keel::f64 invX = 1.0 / (cam.xHi - cam.xLo);
+                const keel::f64 invZ = 1.0 / (cam.zHi - cam.zLo);
+                for (keel::usize r = 0u; r < rows; ++r) {
+                    const keel::usize rOff = r * cols;
+                    if (yIs1D && keel::is_finite(s.y[r])) {
+                        const keel::f64 yNorm = Camera3D::normCoord(s.y[r], cam.yLo, cam.yHi, false, cam.y_rev, cam.box_half.y);
+                        detail::ProjectGrid3DLinearRowHwy(
+                            xIs1D ? s.x.data() : (s.x.data() + rOff), xIs1D, s.y[r],
+                            s.z.data() + rOff, cols,
+                            cam.xLo, invX, cam.box_half.x, cam.x_rev,
+                            yNorm,
+                            cam.zLo, invZ, cam.box_half.z, cam.z_rev,
+                            cam.right_u.x, cam.right_u.y,
+                            cam.up_v.x, cam.up_v.y, cam.up_v.z,
+                            cam.view_dir.x, cam.view_dir.y, cam.view_dir.z,
+                            cam.depth_min, cam.depth_inv_span,
+                            cam.center_px.x, cam.center_px.y, cam.scale_px,
+                            cam.box_half.x, cam.box_half.y, cam.box_half.z,
+                            rCubeX.data(), rCubeY.data(), rCubeZ.data(),
+                            grid_px.data() + rOff, grid_depth.data() + rOff,
+                            grid_valid.data() + rOff, grid_outcode.data() + rOff,
+                            any_outcode
+                        );
+                        for (keel::usize c = 0u; c < cols; ++c) {
+                            grid_cube[rOff + c] = {rCubeX[c], rCubeY[c], rCubeZ[c]};
+                        }
+                    } else {
+                        for (keel::usize c = 0u; c < cols; ++c) {
+                            const keel::usize idx = rOff + c;
+                            const keel::f64 zv = zAt(idx);
+                            if (!keel::is_finite(zv)) {
+                                grid_valid[idx] = 0u;
+                                grid_outcode[idx] = 0u;
+                                continue;
+                            }
+                            const Vec3 cp = cam.dataToCube(gridCoordX3D(s, r, c, cols), gridCoordY3D(s, r, c, cols), zv);
+                            if (!keel::is_finite(cp.x) || !keel::is_finite(cp.y) || !keel::is_finite(cp.z)) {
+                                grid_valid[idx] = 0u;
+                                grid_outcode[idx] = 0u;
+                                continue;
+                            }
+                            grid_cube[idx] = cp;
+                            grid_px[idx] = cam.projectCube(cp, &grid_depth[idx]);
+                            grid_valid[idx] = 1u;
+                            const keel::u8 oc = cubeOutcode(cp, cam.box_half);
+                            grid_outcode[idx] = oc;
+                            any_outcode |= oc;
+                        }
                     }
-                    const Vec3 cp = cam.dataToCube(gridCoordX3D(s, r, c, cols), gridCoordY3D(s, r, c, cols), zv);
-                    if (!keel::is_finite(cp.x) || !keel::is_finite(cp.y) || !keel::is_finite(cp.z)) {
-                        grid_valid[idx] = 0u;
-                        grid_outcode[idx] = 0u;
-                        continue;
+                }
+            } else
+#endif
+            {
+                for (keel::usize r = 0u; r < rows; ++r) {
+                    for (keel::usize c = 0u; c < cols; ++c) {
+                        const keel::usize idx = r * cols + c;
+                        const keel::f64 zv = zAt(idx);
+                        if (!keel::is_finite(zv)) {
+                            grid_valid[idx] = 0u;
+                            grid_outcode[idx] = 0u;
+                            continue;
+                        }
+                        const Vec3 cp = cam.dataToCube(gridCoordX3D(s, r, c, cols), gridCoordY3D(s, r, c, cols), zv);
+                        if (!keel::is_finite(cp.x) || !keel::is_finite(cp.y) || !keel::is_finite(cp.z)) {
+                            grid_valid[idx] = 0u;
+                            grid_outcode[idx] = 0u;
+                            continue;
+                        }
+                        grid_cube[idx] = cp;
+                        grid_px[idx] = cam.projectCube(cp, &grid_depth[idx]);
+                        grid_valid[idx] = 1u;
+                        const keel::u8 oc = cubeOutcode(cp, cam.box_half);
+                        grid_outcode[idx] = oc;
+                        any_outcode |= oc;
                     }
-                    grid_cube[idx] = cp;
-                    grid_px[idx] = cam.projectCube(cp, &grid_depth[idx]);
-                    grid_valid[idx] = 1u;
-                    const keel::u8 oc = cubeOutcode(cp, cam.box_half);
-                    grid_outcode[idx] = oc;
-                    any_outcode |= oc;
                 }
             }
 

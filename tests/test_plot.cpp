@@ -5,6 +5,7 @@
 #include "guikit/plot/decimator.hpp"
 #include "guikit/plot/marker_painter.hpp"
 #include "guikit/plot/matrix_contour_renderer.hpp"
+#include "guikit/plot/plot_simd.hpp"
 #include "guikit/plot/polar_renderer.hpp"
 #include "guikit/plot/statistical_renderer.hpp"
 #include "guikit/plot/surface_3d_renderer.hpp"
@@ -5115,6 +5116,271 @@ void TestImmediateModeFigureToolbarPopovers() {
           "Clicking Show All Subplots restores both subplots in immediate-mode Figure");
 }
 
+void TestPlotHighwaySimdAndCpuCache() {
+    using namespace guikit;
+    using namespace guikit::plot;
+    namespace pd = guikit::plot::detail;
+    // 1. SwCanvas (UsesCpuFramebuffer == true) now uses DrawCachedPixels for rectilinear Surface2D
+    {
+        struct MockCpuCacheCanvas final : public NullCanvas, public ICpuSurfaceCanvas, public IRetainedLayerCanvas {
+            keel::u32 drawCachedPixelsCount{0u};
+            keel::u32 drawPixelsCount{0u};
+            ICpuSurfaceCanvas* QueryCpuSurface() noexcept override { return this; }
+            const ICpuSurfaceCanvas* QueryCpuSurface() const noexcept override { return this; }
+            IRetainedLayerCanvas* QueryRetainedLayerCanvas() noexcept override { return this; }
+            const IRetainedLayerCanvas* QueryRetainedLayerCanvas() const noexcept override { return this; }
+            bool IsCachedLayerValid(keel::u64, keel::u64, Vec2, keel::f32) const noexcept override { return false; }
+            bool DrawCachedLayer(keel::u64, keel::u64, Rect) override { return false; }
+            bool BakeCachedLayer(keel::u64, keel::u64, Vec2, const DrawList&) override { return false; }
+            void InvalidateCachedLayer(keel::u64) noexcept override {}
+            SurfacePixelFormat GetPixelFormat() const noexcept override { return SurfacePixelFormat::ABGR8888_Premul; }
+            void SetTarget(keel::u32*, keel::u32, keel::u32, keel::u32) override {}
+            bool CaptureRegion(Rect, keel::Array<keel::u32>&, keel::u32&, keel::u32&) override { return false; }
+            bool RestoreRegion(Rect, PixelRef) override { return false; }
+            bool DrawPixels(PixelRef, Rect, keel::f32, keel::u8) override {
+                ++drawPixelsCount;
+                return true;
+            }
+            bool DrawCachedPixels(keel::u64, keel::u64, PixelRef, Rect, keel::f32, keel::u8) override {
+                ++drawCachedPixelsCount;
+                return true;
+            }
+        };
+
+        InMemoryFigureHost host;
+        auto& fig = host.AddFigure("CPU Cache Test");
+        auto& ax = fig.AddAxes();
+        keel::Array<keel::f64> gx, gy, gz;
+        for (keel::usize c = 0u; c < 12u; ++c) gx.push_back(keel::as<keel::f64>(c));
+        for (keel::usize r = 0u; r < 10u; ++r) gy.push_back(keel::as<keel::f64>(r));
+        for (keel::usize r = 0u; r < 10u; ++r) {
+            for (keel::usize c = 0u; c < 12u; ++c) {
+                gz.push_back(keel::as<keel::f64>(r * 12u + c));
+            }
+        }
+        auto& surf = ax.AddPcolor(gx.as_ref(), gy.as_ref(), gz.as_ref(), 10u, 12u);
+        surf.edgeMode = ColorMode::None;
+        surf.faceMode = ColorMode::Flat;
+        surf.is3D = false;
+        ax.is3D = false;
+
+        keel::Arena arena(64u * 1024u);
+        FigureSceneView view{};
+        Check(host.TryGetFigureScene(fig.figNodeId, fig.generation, arena, view), "TryGetFigureScene ok for CPU cache test");
+        MockCpuCacheCanvas cpuCanvas;
+        Context ui;
+        ui.BindCanvas(&cpuCanvas);
+        FigureCanvas fc;
+        ui.BeginFrame({400.0f, 300.0f}, 1.0f);
+        keel::discard(fc.Render(ui, view));
+        ui.EndFrame(cpuCanvas);
+        Check(cpuCanvas.drawCachedPixelsCount > 0u, "Rectilinear Surface2D uses DrawCachedPixels on CPU canvas");
+        Check(cpuCanvas.drawPixelsCount == 0u, "Rectilinear Surface2D avoids uncached DrawPixels on CPU canvas");
+    }
+
+#if defined(GUIKIT_PLOT_WITH_HIGHWAY) && GUIKIT_PLOT_WITH_HIGHWAY
+    // 2. Monotonic & ScanDecimateBucket parity
+    {
+        keel::Array<keel::f64> x, y;
+        for (keel::usize i = 0u; i < 65u; ++i) {
+            x.push_back(keel::as<keel::f64>(i) * 0.5);
+            y.push_back(keel::sin(keel::as<keel::f64>(i) * 0.3));
+        }
+        Check(pd::IsMonotonicNonDecreasingF64Hwy(x.data(), x.size()), "Monotonic ascending detected");
+        x[33u] = x[32u] - 1.0;
+        Check(!pd::IsMonotonicNonDecreasingF64Hwy(x.data(), x.size()), "Non-monotonic detected");
+
+        bool hasFin = false, sawNan = false;
+        keel::usize first = 0u, last = 0u, mnI = 0u, mxI = 0u;
+        keel::f64 mnY = 0.0, mxY = 0.0;
+        pd::ScanDecimateBucketF64Hwy(x.data(), y.data(), 0u, x.size(), hasFin, sawNan, first, last, mnI, mxI, mnY, mxY);
+        Check(hasFin && !sawNan && first == 0u && last == x.size() - 1u, "ScanDecimateBucket all-finite ok");
+        Check(keel::abs(y[mnI] - mnY) < 1e-12 && keel::abs(y[mxI] - mxY) < 1e-12, "ScanDecimateBucket min/max indices exact");
+    }
+
+    // 3. ScanSignalLinearBBoxAndMonoF64Hwy & FilterFiniteAndMinMaxF64Hwy & ComputeMeanVarianceF64Hwy
+    {
+        keel::Array<keel::f64> x, y, fin;
+        for (keel::usize i = 0u; i < 37u; ++i) {
+            x.push_back(keel::as<keel::f64>(i) - 5.0);
+            y.push_back(keel::as<keel::f64>(i) * 2.0);
+        }
+        bool valid = false, mono = false;
+        keel::f64 u0 = 0.0, u1 = 0.0, v0 = 0.0, v1 = 0.0;
+        pd::ScanSignalLinearBBoxAndMonoF64Hwy(x.data(), y.data(), x.size(), valid, u0, u1, v0, v1, mono);
+        Check(valid && mono && u0 == -5.0 && u1 == 31.0 && v0 == 0.0 && v1 == 72.0, "ScanSignalLinearBBoxAndMono exact");
+
+        y[10u] = keel::kNaN;
+        fin.resize(y.size());
+        keel::usize fn = 0u;
+        keel::f64 fmin = 0.0, fmax = 0.0;
+        pd::FilterFiniteAndMinMaxF64Hwy(y.data(), y.size(), fin.data(), fn, fmin, fmax);
+        Check(fn == y.size() - 1u && fmin == 0.0 && fmax == 72.0, "FilterFiniteAndMinMax skips NaN");
+
+        keel::f64 mean = 0.0, var = 0.0;
+        pd::ComputeMeanVarianceF64Hwy(fin.data(), fn, mean, var);
+        keel::f64 refMean = 0.0;
+        for (keel::usize i = 0u; i < fn; ++i) refMean += fin[i];
+        refMean /= keel::as<keel::f64>(fn);
+        keel::f64 refVar = 0.0;
+        for (keel::usize i = 0u; i < fn; ++i) { const keel::f64 d = fin[i] - refMean; refVar += d * d; }
+        refVar /= keel::as<keel::f64>(fn);
+        Check(keel::abs(mean - refMean) < 1e-10 && keel::abs(var - refVar) < 1e-8, "ComputeMeanVariance matches scalar");
+    }
+
+    // 4. DecodeImageRgbRowHwy & DecodeImageIndexedRowHwy & MapGridCellsFlatAbgrF64Hwy
+    {
+        keel::Array<keel::u8> rgba, idx;
+        keel::Array<keel::u32> outRgb, outIdx;
+        keel::StaticArray<keel::u32, 256> lut{};
+        for (keel::u32 i = 0u; i < 256u; ++i) lut[i] = 0xFF000000u | (i << 16u) | ((255u - i) << 8u) | i;
+        lut[255u] = 0x00F0F0F0u;
+        const keel::usize cols = 33u;
+        rgba.resize(cols * 4u);
+        idx.resize(cols);
+        outRgb.resize(cols);
+        outIdx.resize(cols);
+        for (keel::usize c = 0u; c < cols; ++c) {
+            rgba[c * 4u + 0u] = keel::as<keel::u8>(c * 3u);
+            rgba[c * 4u + 1u] = keel::as<keel::u8>(c * 5u);
+            rgba[c * 4u + 2u] = keel::as<keel::u8>(c * 7u);
+            rgba[c * 4u + 3u] = 255u;
+            idx[c] = (c == 17u) ? 255u : keel::as<keel::u8>(c * 6u);
+        }
+        pd::DecodeImageRgbRowHwy(rgba.data(), outRgb.data(), cols, false);
+        pd::DecodeImageIndexedRowHwy(idx.data(), outIdx.data(), cols, false, lut.data());
+        for (keel::usize c = 0u; c < cols; ++c) {
+            const keel::u32 expRgb = (255u << 24u) | (keel::as<keel::u32>(rgba[c * 4u + 2u]) << 16u) |
+                                     (keel::as<keel::u32>(rgba[c * 4u + 1u]) << 8u) | rgba[c * 4u + 0u];
+            Check(outRgb[c] == expRgb, "DecodeImageRgbRowHwy bit-exact");
+            Check(outIdx[c] == lut[idx[c]], "DecodeImageIndexedRowHwy bit-exact");
+        }
+
+        keel::Array<keel::f64> cRow, zRow0, zRow1;
+        keel::Array<keel::u32> flatOut;
+        cRow.resize(cols + 1u);
+        zRow0.resize(cols + 1u);
+        zRow1.resize(cols + 1u);
+        flatOut.resize(cols, 0u);
+        for (keel::usize c = 0u; c <= cols; ++c) {
+            cRow[c] = keel::as<keel::f64>(c) / keel::as<keel::f64>(cols);
+            zRow0[c] = cRow[c];
+            zRow1[c] = cRow[c];
+        }
+        cRow[9u] = keel::kNaN;
+        zRow1[15u] = keel::kNaN;
+        pd::MapGridCellsFlatAbgrF64Hwy(cRow.data(), zRow0.data(), zRow1.data(), 0u, cols, 0.0, 1.0, lut.data(), flatOut.data());
+        Check(flatOut[9u] == 0u, "MapGridCellsFlatAbgrF64Hwy rejects NaN cdata");
+        Check(flatOut[14u] == 0u && flatOut[15u] == 0u, "MapGridCellsFlatAbgrF64Hwy rejects NaN z corners");
+        Check(flatOut[0u] == lut[0u], "MapGridCellsFlatAbgrF64Hwy maps valid cell");
+    }
+
+    // 5. ScanSignalLinearBBoxAndMonoF64Hwy exact lane-boundary (n=2, n=4) & y=NaN keeps xMono=true
+    {
+        const keel::f64 x2[2] = {1.0, 2.0};
+        const keel::f64 y2[2] = {10.0, 20.0};
+        bool v = false, m = false;
+        keel::f64 u0 = 0.0, u1 = 0.0, v0 = 0.0, v1 = 0.0;
+        pd::ScanSignalLinearBBoxAndMonoF64Hwy(x2, y2, 2u, v, u0, u1, v0, v1, m);
+        Check(v && m && u0 == 1.0 && u1 == 2.0 && v0 == 10.0 && v1 == 20.0, "ScanSignal n=2 exact");
+
+        const keel::f64 x4[4] = {1.0, 2.0, 3.0, 4.0};
+        const keel::f64 y4[4] = {5.0, keel::kNaN, 15.0, 25.0};
+        pd::ScanSignalLinearBBoxAndMonoF64Hwy(x4, y4, 4u, v, u0, u1, v0, v1, m);
+        Check(v && m && u0 == 1.0 && u1 == 4.0 && v0 == 5.0 && v1 == 25.0, "ScanSignal n=4 y=NaN preserves xMono");
+
+        const keel::f64 x5[5] = {1.0, 2.0, 3.0, 4.0, 5.0};
+        const keel::f64 y5[5] = {2.0, 4.0, keel::kNaN, 8.0, keel::kNaN};
+        pd::ScanSignalLinearBBoxAndMonoF64Hwy(x5, y5, 5u, v, u0, u1, v0, v1, m);
+        Check(v && m && u0 == 1.0 && u1 == 4.0 && v0 == 2.0 && v1 == 8.0, "ScanSignal n=5 tail y=NaN preserves xMono");
+    }
+
+    // 6. Curvilinear Surface2D + draw_edge on CPU canvas uses DrawCachedPixels (not per-tri emitSurfaceGpu)
+    {
+        struct MockCpuEdgeCanvas final : public NullCanvas, public ICpuSurfaceCanvas, public IRetainedLayerCanvas {
+            keel::u32 drawCachedPixelsCount{0u};
+            keel::u32 drawTrianglesCount{0u};
+            keel::u32 drawTriangleCount{0u};
+            ICpuSurfaceCanvas* QueryCpuSurface() noexcept override { return this; }
+            const ICpuSurfaceCanvas* QueryCpuSurface() const noexcept override { return this; }
+            IRetainedLayerCanvas* QueryRetainedLayerCanvas() noexcept override { return this; }
+            const IRetainedLayerCanvas* QueryRetainedLayerCanvas() const noexcept override { return this; }
+            bool IsCachedLayerValid(keel::u64, keel::u64, Vec2, keel::f32) const noexcept override { return false; }
+            bool DrawCachedLayer(keel::u64, keel::u64, Rect) override { return false; }
+            bool BakeCachedLayer(keel::u64, keel::u64, Vec2, const DrawList&) override { return false; }
+            void InvalidateCachedLayer(keel::u64) noexcept override {}
+            SurfacePixelFormat GetPixelFormat() const noexcept override { return SurfacePixelFormat::ABGR8888_Premul; }
+            void SetTarget(keel::u32*, keel::u32, keel::u32, keel::u32) override {}
+            bool CaptureRegion(Rect, keel::Array<keel::u32>&, keel::u32&, keel::u32&) override { return false; }
+            bool RestoreRegion(Rect, PixelRef) override { return false; }
+            void DrawTriangle(Vec2, Vec2, Vec2, Color, Color, keel::f32) override { ++drawTriangleCount; }
+            void DrawTriangles(keel::ArrayRef<ColoredVertex2D>) override { ++drawTrianglesCount; }
+            bool DrawCachedPixels(keel::u64, keel::u64, PixelRef, Rect, keel::f32, keel::u8) override {
+                ++drawCachedPixelsCount;
+                return true;
+            }
+        };
+
+        InMemoryFigureHost host;
+        auto& fig = host.AddFigure("CPU Edge Cache Test");
+        auto& ax = fig.AddAxes();
+        const keel::u32 rCnt = 6u, cCnt = 6u;
+        keel::Array<keel::f64> x2d, y2d, z2d;
+        for (keel::u32 r = 0u; r < rCnt; ++r) {
+            for (keel::u32 c = 0u; c < cCnt; ++c) {
+                x2d.push_back(keel::as<keel::f64>(c) + 0.1 * keel::as<keel::f64>(r));
+                y2d.push_back(keel::as<keel::f64>(r));
+                z2d.push_back(keel::as<keel::f64>(r * cCnt + c));
+            }
+        }
+        auto& surf = ax.AddPcolor(x2d.as_ref(), y2d.as_ref(), z2d.as_ref(), rCnt, cCnt);
+        surf.edgeMode = ColorMode::Fixed;
+        surf.faceMode = ColorMode::Interp;
+        surf.is3D = false;
+        ax.is3D = false;
+        keel::Arena arena(64u * 1024u);
+        FigureSceneView view{};
+        Check(host.TryGetFigureScene(fig.figNodeId, fig.generation, arena, view), "TryGetFigureScene ok for curvilinear CPU cache");
+        MockCpuEdgeCanvas cpuCanvas;
+        Context ui;
+        ui.BindCanvas(&cpuCanvas);
+        FigureCanvas fc;
+        ui.BeginFrame({300.0f, 220.0f}, 1.0f);
+        keel::discard(fc.Render(ui, view));
+        ui.EndFrame(cpuCanvas);
+        Check(cpuCanvas.drawCachedPixelsCount > 0u, "Curvilinear Surface2D with edges uses DrawCachedPixels on CPU canvas");
+        Check(cpuCanvas.drawTrianglesCount == 0u && cpuCanvas.drawTriangleCount == 0u,
+              "Curvilinear Surface2D on CPU canvas avoids emitSurfaceGpu DrawTriangles fallthrough");
+    }
+
+    // 7. RasterizeSurfaceTriRowHwy bit-exact parity
+    {
+        keel::StaticArray<keel::u32, 256> lut{};
+        for (keel::u32 i = 0u; i < 256u; ++i) lut[i] = 0xFF000000u | (i << 16u) | ((255u - i) << 8u) | i;
+        keel::Array<keel::u32> rowHwy, rowRef;
+        rowHwy.assign(41u, 0x11223344u);
+        rowRef.assign(41u, 0x11223344u);
+        const keel::i64 e0 = -20, e1 = 15, e2 = 5;
+        const keel::i64 s0 = 3, s1 = -1, s2 = 2;
+        const keel::f32 c0 = -0.1f, cs = 0.04f;
+        pd::RasterizeSurfaceTriRowHwy(rowHwy.data(), 2, 39, e0, e1, e2, s0, s1, s2, true, c0, cs, lut.data(), 0xAABBCCDDu);
+        keel::i64 re0 = e0, re1 = e1, re2 = e2;
+        for (keel::i32 px = 2; px <= 39; ++px) {
+            if ((re0 | re1 | re2) >= 0) {
+                const keel::f32 rc = c0 + keel::as<keel::f32>(px - 2) * cs;
+                const keel::f32 tc = (rc <= 0.0f) ? 0.0f : ((rc >= 1.0f) ? 1.0f : rc);
+                const keel::usize li = keel::as<keel::usize>(tc * 255.0f + 0.5f);
+                rowRef[keel::as<keel::usize>(px)] = lut[li < 256u ? li : 255u];
+            }
+            re0 += s0; re1 += s1; re2 += s2;
+        }
+        for (keel::usize i = 0u; i < rowHwy.size(); ++i) {
+            Check(rowHwy[i] == rowRef[i], "RasterizeSurfaceTriRowHwy interp bit-exact");
+        }
+    }
+#endif
+}
+
 } // namespace
 
 int main(int argc, char** argv) { // keel-lint: ignore
@@ -9660,6 +9926,7 @@ int main(int argc, char** argv) { // keel-lint: ignore
     }
 
     TestImmediateModeFigureToolbarPopovers();
+    TestPlotHighwaySimdAndCpuCache();
 
     Check(keel::validate_heap(), "Keel heap validation passes with zero canary or quarantine corruption");
     Check(keel::memory_stats().violation_count == 0u, "Zero Keel memory diagnostics violations recorded during test_plot");
