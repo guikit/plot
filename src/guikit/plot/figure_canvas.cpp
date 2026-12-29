@@ -1401,8 +1401,8 @@ void FigureCanvas::PropagateLinkedAxes(const FigureSceneView& scene, const AxesS
     }
 }
 
-void FigureCanvas::EmitViewportOverrides(const FigureSceneView& scene, IFigureHost* host) {
-    if (host == nullptr) return;
+void FigureCanvas::EmitViewportOverrides(const FigureSceneView& scene, keel::Optional<IFigureHost&> host) {
+    if (!host.has_value()) return;
     keel::Array<AxesViewportOverride> overrides;
     overrides.reserve(m_axesStates.size());
     for (keel::usize i = 0u; i < m_axesStates.size(); ++i) {
@@ -1439,7 +1439,7 @@ void FigureCanvas::EmitViewportOverrides(const FigureSceneView& scene, IFigureHo
     );
 }
 
-void FigureCanvas::CommitLimits(const FigureSceneView& scene, AxesInteractiveState& st, const AxesSceneView& ax, IFigureHost* host, keel::u8 axisMask) {
+void FigureCanvas::CommitLimits(const FigureSceneView& scene, AxesInteractiveState& st, const AxesSceneView& ax, keel::Optional<IFigureHost&> host, keel::u8 axisMask) {
     CancelPendingWheelCommit(st.axesNodeId);
     if (ax.linkGroupId >= 0 && (ax.linkX || ax.linkY)) {
         for (keel::usize i = 0u; i < scene.axes.size(); ++i) {
@@ -1454,7 +1454,7 @@ void FigureCanvas::CommitLimits(const FigureSceneView& scene, AxesInteractiveSta
     st.PushHistorySnapshot();
     PropagateLinkedAxes(scene, ax, st);
     m_baseCache.Invalidate();
-    if (host != nullptr) {
+    if (host.has_value()) {
         AxesLimitsCommit c;
         if (ax.polar) {
             c.hasRLim = (commitMask & kAxisMaskR) != 0u;
@@ -1499,12 +1499,12 @@ void FigureCanvas::CommitLimits(const FigureSceneView& scene, AxesInteractiveSta
     }
 }
 
-void FigureCanvas::CommitView3D(const FigureSceneView& scene, AxesInteractiveState& st, IFigureHost* host) {
+void FigureCanvas::CommitView3D(const FigureSceneView& scene, AxesInteractiveState& st, keel::Optional<IFigureHost&> host) {
     CancelPendingWheelCommit(st.axesNodeId);
     st.hasLocalView = true;
     st.PushHistorySnapshot();
     m_baseCache.Invalidate();
-    if (host != nullptr) {
+    if (host.has_value()) {
         host->CommitAxesView3D(scene.figNodeId, st.axesNodeId, st.viewAz, st.viewEl);
     }
 }
@@ -1519,7 +1519,7 @@ PlotTool FigureCanvas::EffectiveToolForAxes(const AxesSceneView* ax) const noexc
     return m_tool;
 }
 
-void FigureCanvas::RestoreAxesAutoView(const FigureSceneView& scene, keel::i32 axesId, IFigureHost* host) {
+void FigureCanvas::RestoreAxesAutoView(const FigureSceneView& scene, keel::i32 axesId, keel::Optional<IFigureHost&> host) {
     const AxesSceneView* ax = FindAxes(scene, axesId);
     if (ax == nullptr) return;
     CancelPendingWheelCommit(axesId);
@@ -1534,7 +1534,7 @@ void FigureCanvas::RestoreAxesAutoView(const FigureSceneView& scene, keel::i32 a
     st->zLo = ax->autoZLo; st->zHi = ax->autoZHi;
     st->rLo = ax->autoRLo; st->rHi = ax->autoRHi;
     if (ax->is3D) {
-        if (host == nullptr) {
+        if (!host.has_value()) {
             st->viewAz = ax->viewAz;
             st->viewEl = ax->viewEl;
         }
@@ -1546,7 +1546,7 @@ void FigureCanvas::RestoreAxesAutoView(const FigureSceneView& scene, keel::i32 a
     st->ClearAllLocalLimits();
     st->autoFitMask = 0u;
     m_lastEmittedHostLodHash = 0u;
-    if (host != nullptr) {
+    if (host.has_value()) {
         st->history.clear();
         st->historyPos = 0u;
         PropagateLinkedAxes(scene, *ax, *st);
@@ -1596,7 +1596,7 @@ void FigureCanvas::RestoreAxesAutoView(const FigureSceneView& scene, keel::i32 a
     }
 }
 
-void FigureCanvas::RestoreSingleAxisAutoView(const FigureSceneView& scene, keel::i32 axesId, keel::u8 axisMask, IFigureHost* host) {
+void FigureCanvas::RestoreSingleAxisAutoView(const FigureSceneView& scene, keel::i32 axesId, keel::u8 axisMask, keel::Optional<IFigureHost&> host) {
     const AxesSceneView* ax = FindAxes(scene, axesId);
     if (ax == nullptr || axisMask == 0u) return;
     if (m_wheelAxesId == axesId) {
@@ -1607,7 +1607,7 @@ void FigureCanvas::RestoreSingleAxisAutoView(const FigureSceneView& scene, keel:
     }
     AxesInteractiveState* st = FindOrCreateAxesState(*ax);
     if (st == nullptr) return;
-    const bool clearedFitTight = (host == nullptr) && ((st->fitTightAxisMask & axisMask) != 0u);
+    const bool clearedFitTight = (!host.has_value()) && ((st->fitTightAxisMask & axisMask) != 0u);
     if (clearedFitTight) {
         st->fitTightAxisMask = keel::as<keel::u8>(st->fitTightAxisMask & ~axisMask);
         st->hasFitTightOverride = (st->fitTightAxisMask != 0u);
@@ -1630,7 +1630,7 @@ void FigureCanvas::RestoreSingleAxisAutoView(const FigureSceneView& scene, keel:
     }
     PropagateLinkedAxes(scene, *ax, *st);
     InvalidateCache();
-    if (host != nullptr) {
+    if (host.has_value()) {
         if (st->localLimitMask == 0u && st->autoFitMask == 0u && !ax->is3D) {
             host->ResetAxesView(scene.figNodeId, axesId);
         } else {
@@ -1683,7 +1683,7 @@ void FigureCanvas::RestoreSingleAxisAutoView(const FigureSceneView& scene, keel:
     }
 }
 
-void FigureCanvas::SetAxesAutoFitMask(const FigureSceneView& scene, keel::i32 axesId, keel::u8 mask, IFigureHost* host) {
+void FigureCanvas::SetAxesAutoFitMask(const FigureSceneView& scene, keel::i32 axesId, keel::u8 mask, keel::Optional<IFigureHost&> host) {
     if (axesId == kAllAxesScope) {
         for (keel::usize i = 0u; i < scene.axes.size(); ++i) {
             const AxesSceneView& ax = scene.axes[i];
@@ -1710,7 +1710,7 @@ void FigureCanvas::SetAxesAutoFitMask(const FigureSceneView& scene, keel::i32 ax
     }
 }
 
-void FigureCanvas::ToggleAxesAutoFit(const FigureSceneView& scene, keel::i32 axesId, keel::u8 axisBit, IFigureHost* host) {
+void FigureCanvas::ToggleAxesAutoFit(const FigureSceneView& scene, keel::i32 axesId, keel::u8 axisBit, keel::Optional<IFigureHost&> host) {
     if (axisBit == 0u) return;
     if (axesId == kAllAxesScope) {
         keel::usize compatCount = 0u;
@@ -1761,7 +1761,7 @@ void FigureCanvas::ToggleAxesAutoFit(const FigureSceneView& scene, keel::i32 axe
     SetAxesAutoFitMask(scene, axesId, next, host);
 }
 
-void FigureCanvas::ApplyHistoryStep(const FigureSceneView& scene, bool forward, IFigureHost* host) {
+void FigureCanvas::ApplyHistoryStep(const FigureSceneView& scene, bool forward, keel::Optional<IFigureHost&> host) {
     const AxesSceneView* ax = FindAxes(scene, m_activeAxesId);
     if (ax == nullptr) return;
     AxesInteractiveState* st = FindOrCreateAxesState(*ax);
@@ -1770,7 +1770,7 @@ void FigureCanvas::ApplyHistoryStep(const FigureSceneView& scene, bool forward, 
     CancelPendingWheelCommit(ax->nodeId);
     PropagateLinkedAxes(scene, *ax, *st);
     m_baseCache.Invalidate();
-    if (host != nullptr) {
+    if (host.has_value()) {
         if (ax->is3D) {
             host->CommitAxesView3D(scene.figNodeId, st->axesNodeId, st->viewAz, st->viewEl);
         } else {
@@ -1804,7 +1804,7 @@ void FigureCanvas::ApplyHistoryStep(const FigureSceneView& scene, bool forward, 
     }
 }
 
-void FigureCanvas::ApplyStepZoom(const FigureSceneView& scene, keel::f64 factor, IFigureHost* host) {
+void FigureCanvas::ApplyStepZoom(const FigureSceneView& scene, keel::f64 factor, keel::Optional<IFigureHost&> host) {
     const AxesSceneView* ax = FindAxes(scene, m_activeAxesId);
     if (ax == nullptr) return;
     CancelPendingWheelCommit(ax->nodeId);
@@ -1837,7 +1837,7 @@ bool FigureCanvas::ExportToFile(
     const FigureSceneView& rawScene,
     ExportFormat fmt,
     keel::StringRef filePath,
-    IFigureHost* host,
+    keel::Optional<IFigureHost&> host,
     keel::u32 widthPx,
     keel::u32 heightPx,
     keel::i32 focusedAxesId
@@ -1849,11 +1849,11 @@ bool FigureCanvas::ExportToFile(
                                   (FindAxes(rawScene, reqFocusId) != nullptr);
     const keel::i32 exportFocusId = isFocusedSubplot ? reqFocusId : -1;
     const bool allowHostWholeFigureExport = !isFocusedSubplot || (fmt != ExportFormat::Png && fmt != ExportFormat::Svg);
-    if (host != nullptr && allowHostWholeFigureExport &&
+    if (host.has_value() && allowHostWholeFigureExport &&
         host->ExportFigureToFile(rawScene.figNodeId, fmt, filePath, widthPx, heightPx, m_exportBgMode)) {
         return true;
     }
-    const FigureSceneView effExportScene = (host == nullptr)
+    const FigureSceneView effExportScene = (!host.has_value())
         ? ApplyLocalFigureOverrides(rawScene, m_lastIdeDark)
         : rawScene;
     if (fmt == ExportFormat::Svg) {
@@ -1889,7 +1889,7 @@ void FigureCanvas::TriggerExportDialog(
     Context& ui,
     const FigureSceneView& rawScene,
     ExportFormat fmt,
-    IFigureHost* host,
+    keel::Optional<IFigureHost&> host,
     keel::StringRef defaultDir
 ) {
     keel::StringRef title = "Export Figure as PNG";
@@ -1969,7 +1969,7 @@ FigureCanvasResponse FigureCanvas::Render(
                                       (rawScene.axes.size() > 1u) &&
                                       (FindAxes(rawScene, m_frameFocusedId) != nullptr);
         const bool allowHostWholeFigureExport = !isFocusedSubplot || (exp.fmt != ExportFormat::Png && exp.fmt != ExportFormat::Svg);
-        if (opts.host != nullptr && allowHostWholeFigureExport) {
+        if (opts.host.has_value() && allowHostWholeFigureExport) {
             keel::Arc<bool> alive = m_alive;
             Context* uiPtr = &ui;
             const bool wantDl = exp.downloadToHost;
@@ -1992,7 +1992,7 @@ FigureCanvasResponse FigureCanvas::Render(
                 }
             );
             if (!started) {
-                const bool ok = ExportToFile(rawScene, exp.fmt, exp.path.as_ref(), nullptr);
+                const bool ok = ExportToFile(rawScene, exp.fmt, exp.path.as_ref(), keel::kNullOpt);
                 SyncVirtualFilesystem(ui);
                 if (ok && wantDl) {
                     keel::discard(DownloadVirtualFileToHost(ui, exp.path.as_ref()));
@@ -2041,7 +2041,7 @@ FigureCanvasResponse FigureCanvas::Render(
         m_dragPanAxisMask = 0u;
         m_prevDragMotionMouse = {};
         m_lastDragMotionSec = -100.0;
-        if (m_hostMotionNotified && opts.host != nullptr) {
+        if (m_hostMotionNotified && opts.host.has_value()) {
             opts.host->SetInteractiveViewportMotion(m_lastFigNodeId, false);
         }
         m_hostMotionNotified = false;
@@ -2105,7 +2105,7 @@ FigureCanvasResponse FigureCanvas::Render(
                 }
             }
         }
-        if (opts.host == nullptr) {
+        if (!opts.host.has_value()) {
             m_figStyle.ReconcileRawFigureChanges(rawScene);
         }
     }
@@ -2151,7 +2151,7 @@ FigureCanvasResponse FigureCanvas::Render(
     const keel::u32 approxW = m_resizeActive ? m_frozenFinalizeApproxW : rawApproxW;
     m_frameFinalizedBucket = approxW / 32u;
     const bool curIdeDark = ui.GetTheme().palette.background.IsDarkSurface();
-    if (rawScene.ok && rawScene.canvasTheme == FigureCanvasTheme::FollowIde && opts.host != nullptr) {
+    if (rawScene.ok && rawScene.canvasTheme == FigureCanvasTheme::FollowIde && opts.host.has_value()) {
         const Color expectedBg = curIdeDark ? Color(20u, 24u, 32u, 255u) : Color(255u, 255u, 255u, 255u);
         const bool hostBgMismatch = (rawScene.bgColor.r != expectedBg.r ||
                                      rawScene.bgColor.g != expectedBg.g ||
@@ -2168,7 +2168,7 @@ FigureCanvasResponse FigureCanvas::Render(
     m_hasLastIdeDark = true;
     m_lastIdeDark = curIdeDark;
     FigureSceneView effRaw = rawScene;
-    if (opts.host == nullptr) {
+    if (!opts.host.has_value()) {
         effRaw = ApplyLocalFigureOverrides(rawScene, curIdeDark);
     } else {
         effRaw.bgColor = ResolveEffectiveFigureBg(rawScene, curIdeDark);
@@ -2374,7 +2374,7 @@ FigureCanvasResponse FigureCanvas::Render(
                 st->history[st->historyPos] = st->CurrentSnapshot();
             }
         }
-        if (opts.host != nullptr && m_dragMode == DragMode::None && !m_wheelLodPending) {
+        if (opts.host.has_value() && m_dragMode == DragMode::None && !m_wheelLodPending) {
             AxesLimitsCommit ac;
             if ((st->autoFitMask & kAxisMaskY) != 0u) {
                 const keel::f64 tolY = 1e-6 * keel::max(1.0, keel::max(keel::abs(st->yHi - st->yLo), keel::abs(ax.yHi - ax.yLo)));
@@ -2405,7 +2405,7 @@ FigureCanvasResponse FigureCanvas::Render(
     }
 
     // Poll async exact hit-test refinements from remote host (if any)
-    if (opts.host != nullptr) {
+    if (opts.host.has_value()) {
         HitTestResult asyncHit;
         if (opts.host->PollAsyncHitTest(asyncHit) && asyncHit.found) {
             PlotDataTip tip;
@@ -2495,8 +2495,8 @@ FigureCanvasResponse FigureCanvas::Render(
         FigureToolbarOptions tOpts;
         tOpts.hostConnected = opts.hostConnected;
         tOpts.hasActiveFigure = (scene.figNodeId >= 0 || !scene.axes.empty());
-        tOpts.scene = &scene;
-        tOpts.activeAxes = activeAx;
+        tOpts.scene = scene;
+        tOpts.activeAxes = activeAx ? keel::Optional<const AxesSceneView&>(*activeAx) : keel::kNullOpt;
         tOpts.anyAxes3D = anyAxes3D;
         tOpts.activeTool = EffectiveToolForAxes(activeAx);
         if (isMultiSubplotOverview) {
@@ -2535,7 +2535,7 @@ FigureCanvasResponse FigureCanvas::Render(
         tOpts.showNewFigureButton = opts.showNewFigureButton;
         tOpts.showClearButton = opts.showClearButton;
         tOpts.showPopoutButton = opts.showPopoutButton;
-        tOpts.showVectorPrintExport = opts.showVectorPrintExport || (opts.host != nullptr && opts.host->SupportsVectorPrintExport());
+        tOpts.showVectorPrintExport = opts.showVectorPrintExport || (opts.host.has_value() && opts.host->SupportsVectorPrintExport());
         tOpts.border = Border{
             .width = (useSunkenWell && chrome.recessedRegions) ? 0.0f : 1.0f,
             .radius = 0.0f
@@ -2553,11 +2553,11 @@ FigureCanvasResponse FigureCanvas::Render(
         tCb.onSetExportBgMode = [&](ExportBackgroundMode mode) { m_exportBgMode = mode; };
         tCb.onNewFigure = [&]() {
             if (opts.onNewFigure) opts.onNewFigure();
-            else if (opts.host != nullptr) opts.host->CreateFigure();
+            else if (opts.host.has_value()) opts.host->CreateFigure();
         };
         tCb.onClearFigure = [&]() {
             if (opts.onClearFigure) opts.onClearFigure();
-            else if (opts.host != nullptr) opts.host->ClearFigure(scene.figNodeId);
+            else if (opts.host.has_value()) opts.host->ClearFigure(scene.figNodeId);
         };
         tCb.onApplyStylePatch = [&](const FigureStylePatch& rawPatch) {
             FigureStylePatch patch = rawPatch.clone();
@@ -2589,7 +2589,7 @@ FigureCanvasResponse FigureCanvas::Render(
                 if (patchTargetAxesId < 0) CancelPendingWheelCommit();
                 else CancelPendingWheelCommit(patchTargetAxesId);
             }
-            if (opts.host != nullptr) {
+            if (opts.host.has_value()) {
                 if (clearsLimits || clearsView || clearsZoom3D) {
                     for (keel::usize i = 0u; i < m_axesStates.size(); ++i) {
                         if (patchTargetAxesId >= 0 && m_axesStates[i].axesNodeId != patchTargetAxesId) continue;
@@ -2615,7 +2615,7 @@ FigureCanvasResponse FigureCanvas::Render(
                 opts.host->ApplyStylePatch(scene.figNodeId, patchTargetAxesId, patch);
             } else {
                 // Ensure raw baseline tracking is initialized before applying local overrides.
-                if (opts.host == nullptr) {
+                if (!opts.host.has_value()) {
                     m_figStyle.ReconcileRawFigureChanges(rawScene);
                 }
                 if (patch.op == FigurePatchOp::SetCanvasTheme) {
@@ -2867,7 +2867,7 @@ FigureCanvasResponse FigureCanvas::Render(
             ui.RequestRepaint(2);
         };
         tCb.onSetGrid = [&](bool maj, bool minOn) {
-            if (opts.host != nullptr) {
+            if (opts.host.has_value()) {
                 opts.host->SetAxesGrid(scene.figNodeId, m_activeAxesId, maj, minOn);
             } else if (activeAx != nullptr) {
                 if (AxesInteractiveState* st = FindOrCreateAxesState(*activeAx)) {
@@ -2882,7 +2882,7 @@ FigureCanvasResponse FigureCanvas::Render(
             ui.RequestRepaint(2);
         };
         tCb.onToggleLegend = [&]() {
-            if (opts.host != nullptr) {
+            if (opts.host.has_value()) {
                 opts.host->ToggleAxesLegend(scene.figNodeId, m_activeAxesId);
             } else if (activeAx != nullptr) {
                 if (AxesInteractiveState* st = FindOrCreateAxesState(*activeAx)) {
@@ -2894,7 +2894,7 @@ FigureCanvasResponse FigureCanvas::Render(
             ui.RequestRepaint(2);
         };
         tCb.onToggleColorbar = [&]() {
-            if (opts.host != nullptr) {
+            if (opts.host.has_value()) {
                 opts.host->ToggleAxesColorbar(scene.figNodeId, m_activeAxesId);
             } else if (activeAx != nullptr) {
                 if (AxesInteractiveState* st = FindOrCreateAxesState(*activeAx)) {
@@ -2906,7 +2906,7 @@ FigureCanvasResponse FigureCanvas::Render(
             ui.RequestRepaint(2);
         };
         tCb.onSelectColormap = [&](keel::StringRef cname) {
-            if (opts.host != nullptr) {
+            if (opts.host.has_value()) {
                 opts.host->SetFigureColormap(scene.figNodeId, m_activeAxesId, cname);
             } else if (activeAx != nullptr) {
                 if (AxesInteractiveState* st = FindOrCreateAxesState(*activeAx)) {
@@ -3190,7 +3190,7 @@ FigureCanvasResponse FigureCanvas::Render(
                                                 localRec.DrawRect(Rect(0.0f, 0.0f, tile.w, tile.h), fscene.bgColor);
                                             }
                                             FigurePainter::PaintSingleAxes(
-                                                localRec, fscene, ax, *stPtr, localBox, fscene.bgColor, false, accent, &self->m_surfaceCache
+                                                localRec, fscene, ax, *stPtr, localBox, fscene.bgColor, false, accent, self->m_surfaceCache
                                             );
                                             if (gpuLayer->BakeCachedLayer(axesLayerKey, axesContentHash, Vec2{tile.w, tile.h}, localList)) {
                                                 if (geom != nullptr) {
@@ -3201,19 +3201,19 @@ FigureCanvasResponse FigureCanvas::Render(
                                                 keel::discard(gpuLayer->DrawCachedLayer(axesLayerKey, axesContentHash, tile));
                                             } else {
                                                 FigurePainter::PaintSingleAxes(
-                                                    canvas, fscene, ax, *stPtr, box, fscene.bgColor, false, accent, &self->m_surfaceCache
+                                                    canvas, fscene, ax, *stPtr, box, fscene.bgColor, false, accent, self->m_surfaceCache
                                                 );
                                             }
                                         } else {
                                             FigurePainter::PaintSingleAxes(
-                                                canvas, fscene, ax, *stPtr, box, fscene.bgColor, false, accent, &self->m_surfaceCache
+                                                canvas, fscene, ax, *stPtr, box, fscene.bgColor, false, accent, self->m_surfaceCache
                                             );
                                         }
                                     }
                                 } else {
                                     // 2D Cartesian axes render razor-sharp chrome/text live while dense data layers blit scaled
                                     FigurePainter::PaintSingleAxes(
-                                        canvas, fscene, ax, *stPtr, box, fscene.bgColor, false, accent, &self->m_surfaceCache
+                                        canvas, fscene, ax, *stPtr, box, fscene.bgColor, false, accent, self->m_surfaceCache
                                     );
                                 }
                             } else if (canUseAxesLayer) {
@@ -3241,7 +3241,7 @@ FigureCanvasResponse FigureCanvas::Render(
                                     localRec.Begin(keel::as<keel::u32>(pw), keel::as<keel::u32>(ph), scale);
                                     localRec.DrawRect(Rect(0.0f, 0.0f, tile.w, tile.h), fscene.bgColor);
                                     FigurePainter::PaintSingleAxes(
-                                        localRec, fscene, ax, *stPtr, localBox, fscene.bgColor, false, accent, &self->m_surfaceCache
+                                        localRec, fscene, ax, *stPtr, localBox, fscene.bgColor, false, accent, self->m_surfaceCache
                                     );
                                     if (gpuLayer->BakeCachedLayer(axesLayerKey, axesContentHash, Vec2{tile.w, tile.h}, localList)) {
                                         if (geom != nullptr) {
@@ -3252,14 +3252,14 @@ FigureCanvasResponse FigureCanvas::Render(
                                         keel::discard(gpuLayer->DrawCachedLayer(axesLayerKey, axesContentHash, tile));
                                     } else {
                                         FigurePainter::PaintSingleAxes(
-                                            canvas, fscene, ax, *stPtr, box, fscene.bgColor, false, accent, &self->m_surfaceCache
+                                            canvas, fscene, ax, *stPtr, box, fscene.bgColor, false, accent, self->m_surfaceCache
                                         );
                                     }
                                     self->m_surfaceCache.allowScaledLayerReuse = allowScaledSeries;
                                 }
                             } else {
                                 FigurePainter::PaintSingleAxes(
-                                    canvas, fscene, ax, *stPtr, box, fscene.bgColor, false, accent, &self->m_surfaceCache
+                                    canvas, fscene, ax, *stPtr, box, fscene.bgColor, false, accent, self->m_surfaceCache
                                 );
                             }
                         }
@@ -3295,7 +3295,7 @@ FigureCanvasResponse FigureCanvas::Render(
                             );
                             FigurePainter::PaintBaseScene(
                                 localRec, localBounds, fscene, self->m_axesStates.as_ref(), localBoxes.as_ref(),
-                                localSuperTitle, self->m_activeAxesId, accent, &self->m_surfaceCache
+                                localSuperTitle, self->m_activeAxesId, accent, self->m_surfaceCache
                             );
                             if (gpuLayer->BakeCachedLayer(layerKey, curHash, Vec2{bounds.w, bounds.h}, localList)) {
                                 restored = gpuLayer->DrawCachedLayer(layerKey, curHash, bounds);
@@ -3321,7 +3321,7 @@ FigureCanvasResponse FigureCanvas::Render(
                             : 0u;
                     FigurePainter::PaintBaseScene(
                         canvas, bounds, fscene, self->m_axesStates.as_ref(), self->m_layoutBoxes.as_ref(),
-                        self->m_superTitleRect, self->m_activeAxesId, accent, &self->m_surfaceCache
+                        self->m_superTitleRect, self->m_activeAxesId, accent, self->m_surfaceCache
                     );
                     self->m_surfaceCache.activeDragMemoEpoch = 0u;
                     if (canUseCache) {
@@ -3483,7 +3483,7 @@ FigureCanvasResponse FigureCanvas::Render(
             );
         }
 
-        if (opts.host != nullptr && !scene.axes.empty()) {
+        if (opts.host.has_value() && !scene.axes.empty()) {
             const keel::u32 curVw = keel::as<keel::u32>(keel::max(320.0f, cres.rect.w));
             const keel::u32 curVh = keel::as<keel::u32>(keel::max(240.0f, cres.rect.h));
             if (m_lastNotifiedViewportW == 0u) {
@@ -3726,7 +3726,7 @@ FigureCanvasResponse FigureCanvas::Render(
                 } else {
                     m_hasHoverTip = false;
                 }
-                if (opts.host != nullptr) {
+                if (opts.host.has_value()) {
                     AsyncHitTestQuery hq;
                     hq.figNodeId = scene.figNodeId;
                     hq.axesNodeId = ax.nodeId;
@@ -3899,12 +3899,12 @@ FigureCanvasResponse FigureCanvas::Render(
                 const keel::i32 rowI = keel::as<keel::i32>(keel::floor((mouse.y - (box.legendRect.y + 5.0f)) / rowH));
                 if (rowI >= 0 && keel::as<keel::usize>(rowI) < ax.legendEntries.size()) {
                     const keel::i32 sid = ax.legendEntries[keel::as<keel::usize>(rowI)].seriesNodeId;
-                    if (opts.host != nullptr && sid > 0) {
+                    if (opts.host.has_value() && sid > 0) {
                         clickedLegend = true;
                         opts.host->ToggleSeriesVisible(scene.figNodeId, ax.nodeId, sid);
                         m_baseCache.Invalidate();
                         ui.RequestRepaint(2);
-                    } else if (opts.host == nullptr && sid >= 0) {
+                    } else if (!opts.host.has_value() && sid >= 0) {
                         clickedLegend = true;
                         st->ToggleSeriesHidden(sid);
                         m_baseCache.Invalidate();
@@ -3945,7 +3945,7 @@ FigureCanvasResponse FigureCanvas::Render(
                             ui.RequestRepaint(2);
                         }
                     }
-                    if (opts.host != nullptr && !ax.polar && !ax.is3D) {
+                    if (opts.host.has_value() && !ax.polar && !ax.is3D) {
                         m_pendingPinReplaceLast = pinnedLocally;
                         AsyncHitTestQuery hq;
                         hq.figNodeId = scene.figNodeId;
@@ -4128,7 +4128,7 @@ FigureCanvasResponse FigureCanvas::Render(
                     m_baseCache.Invalidate();
 
                     // Live streaming LOD refresh during sustained drag when a quantized tile boundary changes
-                    if (opts.host != nullptr &&
+                    if (opts.host.has_value() &&
                         AxesNeedsLiveHostViewportLod(scene, *dax, m_axesStates.as_ref()) &&
                         (ui.GetCurrentTimeSec() - m_lastPanLodSec) >= 0.08) {
                         const keel::u64 curLodHash = ComputeHostViewportLodHash(scene, m_axesStates.as_ref());
@@ -4242,7 +4242,7 @@ FigureCanvasResponse FigureCanvas::Render(
         }
     }
 
-    if (opts.host != nullptr) {
+    if (opts.host.has_value()) {
         const bool mouseStillHeld = ui.IsMouseDown(MouseButton::Left) || ui.IsMouseDown(MouseButton::Middle);
         const bool panMotionActive =
             (m_dragMode == DragMode::Pan && m_dragMoved && mouseStillHeld &&
@@ -4332,7 +4332,7 @@ FigureCanvasResponse FigureCanvas::Render(
             cmenu.Separator();
             if (cmenu.Item("Toggle Grid")) {
                 const bool gon = activeAx->xGrid || activeAx->yGrid;
-                if (opts.host != nullptr) {
+                if (opts.host.has_value()) {
                     opts.host->SetAxesGrid(scene.figNodeId, m_activeAxesId, !gon, false);
                 } else if (AxesInteractiveState* st = FindOrCreateAxesState(*activeAx)) {
                     st->hasGridOverride = true;
@@ -4345,7 +4345,7 @@ FigureCanvasResponse FigureCanvas::Render(
                 ui.RequestRepaint(2);
             }
             if (cmenu.Item("Toggle Legend")) {
-                if (opts.host != nullptr) {
+                if (opts.host.has_value()) {
                     opts.host->ToggleAxesLegend(scene.figNodeId, m_activeAxesId);
                 } else if (AxesInteractiveState* st = FindOrCreateAxesState(*activeAx)) {
                     st->hasLegendOverride = true;

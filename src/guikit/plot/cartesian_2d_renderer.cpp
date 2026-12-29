@@ -474,9 +474,10 @@ void Cartesian2DRenderer::DrawSignalSeries(
     const AxesInteractiveState& st,
     const ResolvedAxesBox& box,
     Color fig_bg,
-    PlotSurfaceCache* surfaceCache,
+    keel::Optional<PlotSurfaceCache&> surfaceCacheOpt,
     keel::u64 sceneGeneration
 ) {
+    PlotSurfaceCache* surfaceCache = surfaceCacheOpt ? &*surfaceCacheOpt : nullptr;
     const Rect pr = box.plotRect;
     if (pr.w <= 1.0f || pr.h <= 1.0f) return;
     canvas.PushClip(pr);

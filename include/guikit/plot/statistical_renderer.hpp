@@ -2,6 +2,7 @@
 
 #include "guikit/backend/i_canvas.hpp"
 #include "guikit/plot/plot_types.hpp"
+#include "keel/optional.h"
 
 namespace guikit::plot {
 
@@ -14,7 +15,7 @@ public:
         const AxesInteractiveState& state,
         const ResolvedAxesBox& box,
         Color figBg = Color::DefaultLightInk(),
-        PlotSurfaceCache* surfaceCache = nullptr,
+        keel::Optional<PlotSurfaceCache&> surfaceCache = keel::kNullOpt,
         keel::u64 sceneGeneration = 0u
     );
 };

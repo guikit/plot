@@ -3,6 +3,7 @@
 #include "guikit/plot/plot_types.hpp"
 #include "keel/arena.h"
 #include "keel/core.h"
+#include "keel/optional.h"
 
 namespace guikit::plot {
 
@@ -28,7 +29,7 @@ public:
         keel::Arena& arena,
         keel::u32 approxPlotWidthPx = 800u,
         bool runDecimation = true,
-        const AxesInteractiveState* interactiveState = nullptr,
+        keel::Optional<const AxesInteractiveState&> interactiveState = keel::kNullOpt,
         bool retainInArena = true
     );
 

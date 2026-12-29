@@ -253,9 +253,10 @@ void StatisticalRenderer::DrawStatisticalSeries(
     const AxesInteractiveState& state,
     const ResolvedAxesBox& box,
     Color fig_bg,
-    PlotSurfaceCache* surfaceCache,
+    keel::Optional<PlotSurfaceCache&> surfaceCacheOpt,
     keel::u64 sceneGeneration
 ) {
+    PlotSurfaceCache* surfaceCache = surfaceCacheOpt ? &*surfaceCacheOpt : nullptr;
     const Rect pr = box.plotRect;
     if (pr.w <= 2.0f || pr.h <= 2.0f) return;
     const Color baseline_col = ResolveFigureInk(fig_bg).WithAlpha(180u);

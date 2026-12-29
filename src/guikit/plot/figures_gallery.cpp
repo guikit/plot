@@ -906,7 +906,7 @@ void FiguresGallery::Render(
                                                         localRec,
                                                         Rect(0.0f, 0.0f, bounds.w, bounds.h),
                                                         pscene,
-                                                        &entry->surfaceCache
+                                                        entry->surfaceCache
                                                     );
                                                     if (gpuLayer->BakeCachedLayer(layerKey, cacheHash, Vec2{bounds.w, bounds.h}, localList)) {
                                                         restored = gpuLayer->DrawCachedLayer(layerKey, cacheHash, bounds);
@@ -923,7 +923,7 @@ void FiguresGallery::Render(
                                                 );
                                             }
                                             if (!restored) {
-                                                FigurePainter::PaintFinalizedPreview(canvas, bounds, pscene, &entry->surfaceCache);
+                                                FigurePainter::PaintFinalizedPreview(canvas, bounds, pscene, entry->surfaceCache);
                                                 if (canvas.UsesCpuFramebuffer()) {
                                                     keel::u32 cw = 0u, ch = 0u;
                                                     if (canvas.CaptureRegion(bounds, entry->pixelCache.pixels, cw, ch)) {

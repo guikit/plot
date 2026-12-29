@@ -29,7 +29,7 @@ struct TriBool {
 };
 
 [[nodiscard]] bool UseMultiSubplotScope(const FigureToolbarOptions& opts) noexcept {
-    return opts.isMultiSubplotOverview && opts.scene != nullptr && opts.scene->axes.size() > 1u;
+    return opts.isMultiSubplotOverview && opts.scene.has_value() && opts.scene->axes.size() > 1u;
 }
 
 [[nodiscard]] bool AxesHasColormapData(const AxesSceneView& ax) noexcept {
@@ -49,17 +49,17 @@ struct TriBool {
 }
 
 [[nodiscard]] const AxesSceneView* ResolveColormapReferenceAxes(const FigureToolbarOptions& opts) noexcept {
-    if (opts.activeAxes != nullptr && (!UseMultiSubplotScope(opts) || AxesHasColormapData(*opts.activeAxes))) {
-        return opts.activeAxes;
+    if (opts.activeAxes.has_value() && (!UseMultiSubplotScope(opts) || AxesHasColormapData(*opts.activeAxes))) {
+        return &*opts.activeAxes;
     }
-    if (opts.scene != nullptr) {
+    if (opts.scene.has_value()) {
         for (keel::usize i = 0u; i < opts.scene->axes.size(); ++i) {
             if (AxesHasColormapData(opts.scene->axes[i])) {
                 return &opts.scene->axes[i];
             }
         }
     }
-    return opts.activeAxes;
+    return opts.activeAxes ? &*opts.activeAxes : nullptr;
 }
 
 template <typename FilterFn, typename ValueFn>
@@ -77,7 +77,7 @@ template <typename FilterFn, typename ValueFn>
             ++total;
             if (getter(axes[i])) ++onCount;
         }
-    } else if (opts.activeAxes != nullptr && filter(*opts.activeAxes)) {
+    } else if (opts.activeAxes.has_value() && filter(*opts.activeAxes)) {
         total = 1u;
         onCount = getter(*opts.activeAxes) ? 1u : 0u;
     }
@@ -101,7 +101,7 @@ template <typename FilterFn, typename ValueFn>
             ++total;
             if (!pred(axes[i])) return false;
         }
-    } else if (opts.activeAxes != nullptr && filter(*opts.activeAxes)) {
+    } else if (opts.activeAxes.has_value() && filter(*opts.activeAxes)) {
         return pred(*opts.activeAxes);
     }
     return total > 0u;
@@ -179,7 +179,7 @@ void RenderToolGroup(
     const FigureToolbarCallbacks& cb,
     bool show3DOrbit
 ) {
-    const bool hasAxes = (opts.activeAxes != nullptr);
+    const bool hasAxes = opts.activeAxes.has_value();
     auto toolBtn = [&](Icon ic, PlotTool tool, keel::StringRef tip) {
         const bool active = hasAxes && (opts.activeTool == tool);
         if (Button(ui, {
@@ -231,7 +231,7 @@ void RenderFitMenu(
     const FigureToolbarOptions& opts,
     const FigureToolbarCallbacks& cb
 ) {
-    const AxesSceneView* ax = opts.activeAxes;
+    const AxesSceneView* ax = opts.activeAxes ? &*opts.activeAxes : nullptr;
     const bool hasAxes = (ax != nullptr);
     const bool is3D = hasAxes && (ax->is3D || ax->has3DContent);
     const bool isPolar = hasAxes && ax->polar;
@@ -324,7 +324,7 @@ void RenderView3DMenu(
     const FigureToolbarOptions& opts,
     const FigureToolbarCallbacks& cb
 ) {
-    const AxesSceneView* ax = opts.activeAxes;
+    const AxesSceneView* ax = opts.activeAxes ? &*opts.activeAxes : nullptr;
     const bool hasAxes = (ax != nullptr);
 
     struct ViewPreset {
@@ -375,7 +375,7 @@ void RenderAxesPopover(
     const FigureToolbarOptions& opts,
     const FigureToolbarCallbacks& cb
 ) {
-    const AxesSceneView* ax = opts.activeAxes;
+    const AxesSceneView* ax = opts.activeAxes ? &*opts.activeAxes : nullptr;
     const bool hasAxes = (ax != nullptr);
     const bool is3D = hasAxes && (ax->is3D || ax->has3DContent);
     const bool isPolar = hasAxes && ax->polar;
@@ -592,7 +592,7 @@ void RenderGridPopover(
     const FigureToolbarOptions& opts,
     const FigureToolbarCallbacks& cb
 ) {
-    const AxesSceneView* ax = opts.activeAxes;
+    const AxesSceneView* ax = opts.activeAxes ? &*opts.activeAxes : nullptr;
     const bool hasAxes = (ax != nullptr);
     const bool is3D = hasAxes && (ax->is3D || ax->has3DContent);
     const bool isPolar = hasAxes && ax->polar;
@@ -782,8 +782,8 @@ void RenderDecorationMenu(
     const FigureToolbarOptions& opts,
     const FigureToolbarCallbacks& cb
 ) {
-    const AxesSceneView* ax = opts.activeAxes;
-    const FigureSceneView* fig = opts.scene;
+    const AxesSceneView* ax = opts.activeAxes ? &*opts.activeAxes : nullptr;
+    const FigureSceneView* fig = opts.scene ? &*opts.scene : nullptr;
     const bool hasAxes = (ax != nullptr);
     const bool is3D = hasAxes && (ax->is3D || ax->has3DContent);
     const bool isPolar = hasAxes && ax->polar;
@@ -929,7 +929,7 @@ void RenderThemePopover(
     const FigureToolbarOptions& opts,
     const FigureToolbarCallbacks& cb
 ) {
-    const FigureSceneView* fig = opts.scene;
+    const FigureSceneView* fig = opts.scene ? &*opts.scene : nullptr;
     const bool hasFig = opts.hasActiveFigure && (fig != nullptr);
     const FigureCanvasTheme curCanvas = hasFig ? fig->canvasTheme : FigureCanvasTheme::Default;
     const SeriesPalette curPal = hasFig ? fig->seriesPalette : SeriesPalette::Classic;
@@ -1229,7 +1229,7 @@ void FigureToolbar::Render(
         .border = opts.border,
         .size = UiSize::Sm,
     })) {
-        const bool hasAxes = (opts.activeAxes != nullptr);
+        const bool hasAxes = opts.activeAxes.has_value();
         const bool show3D = opts.anyAxes3D || (hasAxes && (opts.activeAxes->is3D || opts.activeAxes->has3DContent));
 
         RenderToolGroup(ui, opts, cb, show3D);

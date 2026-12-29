@@ -195,9 +195,10 @@ AxesSceneView SceneFinalizer::FinalizeAxes(
     keel::Arena& arena,
     keel::u32 approxPlotWidthPx,
     bool runDecimation,
-    const AxesInteractiveState* interactiveState,
+    keel::Optional<const AxesInteractiveState&> interactiveStateOpt,
     bool retainInArena
 ) {
+    const AxesInteractiveState* interactiveState = interactiveStateOpt ? &*interactiveStateOpt : nullptr;
     AxesSceneView ax = raw;
     const bool legacyMinorAll = raw.gridMinor && !raw.xMinorGrid && !raw.yMinorGrid && !raw.zMinorGrid;
     if (legacyMinorAll) {
@@ -1211,7 +1212,14 @@ FigureSceneView SceneFinalizer::FinalizeFigure(
                     break;
                 }
             }
-            finalized[i] = FinalizeAxes(raw.axes[i], arena, approxPlotWidthPx, runDecimation, stPtr, retainInArena);
+            finalized[i] = FinalizeAxes(
+                raw.axes[i],
+                arena,
+                approxPlotWidthPx,
+                runDecimation,
+                stPtr ? keel::Optional<const AxesInteractiveState&>(*stPtr) : keel::kNullOpt,
+                retainInArena
+            );
             if (raw.hasCustomSeriesPalette) {
                 const bool darkBg = IsDarkFigureSurface(raw.bgColor);
                 const keel::ArrayRef<Color> palCols = SeriesPaletteColors(raw.seriesPalette, darkBg);

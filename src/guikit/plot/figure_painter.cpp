@@ -364,7 +364,7 @@ void FigurePainter::PaintSingleAxes(
     Color figBg,
     bool isActive,
     Color activeAccent,
-    PlotSurfaceCache* surfaceCache
+    keel::Optional<PlotSurfaceCache&> surfaceCache
 ) {
     if (box.plotRect.w < 4.0f || box.plotRect.h < 4.0f) return;
 
@@ -403,7 +403,7 @@ void FigurePainter::PaintBaseScene(
     Rect superTitleRect,
     keel::i32 activeAxesId,
     Color activeAccent,
-    PlotSurfaceCache* surfaceCache
+    keel::Optional<PlotSurfaceCache&> surfaceCache
 ) {
     const Color figBg = figData.bgColor;
 
@@ -437,7 +437,7 @@ void FigurePainter::PaintFinalizedPreview(
     ICanvas& canvas,
     Rect bounds,
     const FigureSceneView& figData,
-    PlotSurfaceCache* surfaceCache
+    keel::Optional<PlotSurfaceCache&> surfaceCache
 ) {
     if (bounds.w < 4.0f || bounds.h < 4.0f) return;
 
@@ -478,7 +478,7 @@ void FigurePainter::PaintPreview(
     ICanvas& canvas,
     Rect bounds,
     const FigureSceneView& rawScene,
-    PlotSurfaceCache* surfaceCache
+    keel::Optional<PlotSurfaceCache&> surfaceCache
 ) {
     if (bounds.w < 4.0f || bounds.h < 4.0f) return;
 

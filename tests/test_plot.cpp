@@ -313,7 +313,7 @@ void TestViewportResizeLodNotification() {
 
     FigureCanvasOptions opts;
     opts.showToolbar = false;
-    opts.host = &host;
+    opts.host = host;
 
     // Frame 1 at 800x600 initializes baseline viewport (no spurious refresh)
     ui.BeginFrame({800.0f, 600.0f});
@@ -1408,7 +1408,7 @@ void TestSubplotHoverHighlightAndDoubleClickDrillDown() {
         keel::Arena arena(64u * 1024u);
         FigureSceneView fview{};
         Check(host.TryGetFigureScene(f.figNodeId, f.generation, arena, fview), "TryGetFigureScene succeeds for leaf zoom reset");
-        explorer.Canvas().ApplyStepZoom(fview, 0.5, &host);
+        explorer.Canvas().ApplyStepZoom(fview, 0.5, host);
         pump(1u);
         bool hasLocalBefore = false;
         for (keel::usize i = 0u; i < explorer.Canvas().InteractiveStates().size(); ++i) {
@@ -1599,7 +1599,7 @@ void TestSubplotHoverHighlightAndDoubleClickDrillDown() {
         if (tmpDir.is_ok()) {
             const keel::String svgPath = keel::path_join(tmpDir.value().as_ref(), "sub1.svg");
             FigureCanvas freshCanvas; // never rendered -> m_frameFocusedId == -1
-            const bool exported = freshCanvas.ExportToFile(view, ExportFormat::Svg, svgPath.as_ref(), nullptr, 640u, 480u, ax1.nodeId);
+            const bool exported = freshCanvas.ExportToFile(view, ExportFormat::Svg, svgPath.as_ref(), keel::kNullOpt, 640u, 480u, ax1.nodeId);
             Check(exported, "ExportToFile with explicit focusedAxesId exports SVG before any UI frame");
             const auto svgRes = keel::fs_read_text(svgPath.as_ref());
             Check(svgRes.is_ok(), "Exported subplot SVG is readable");
@@ -1914,8 +1914,8 @@ void TestStylePatchBaselineToolbarAndPaperWhiteExport() {
             keel::Arena tArena(64u * 1024u);
             const FigureSceneView tv = tDoc.BuildView(tArena);
             FigureToolbarOptions opts{};
-            opts.scene = &tv;
-            opts.activeAxes = &tv.axes[0u];
+            opts.scene = tv;
+            opts.activeAxes = tv.axes[0u];
             opts.anyAxes3D = is3D;
             opts.activeTool = PlotTool::Pan;
             opts.isSubplotFocused = true;
@@ -1949,8 +1949,8 @@ void TestStylePatchBaselineToolbarAndPaperWhiteExport() {
         keel::Arena arena(32u * 1024u);
         const FigureSceneView view = doc.BuildView(arena);
         FigureToolbarOptions opts{};
-        opts.scene = &view;
-        opts.activeAxes = &view.axes[0u];
+        opts.scene = view;
+        opts.activeAxes = view.axes[0u];
         opts.activeTool = PlotTool::Pan;
         FigureToolbarCallbacks cbs{};
         guikit::TestDriver drv({960.0f, 120.0f});
@@ -2019,8 +2019,8 @@ void TestStylePatchBaselineToolbarAndPaperWhiteExport() {
         const FigureSceneView view = doc.BuildView(arena);
 
         FigureToolbarOptions opts{};
-        opts.scene = &view;
-        opts.activeAxes = &view.axes[0u];
+        opts.scene = view;
+        opts.activeAxes = view.axes[0u];
         opts.isMultiSubplotOverview = true;
         FigureStylePatch captured{};
         bool gotPatch = false;
@@ -2060,8 +2060,8 @@ void TestStylePatchBaselineToolbarAndPaperWhiteExport() {
         const FigureSceneView view = doc.BuildView(arena);
 
         FigureToolbarOptions opts{};
-        opts.scene = &view;
-        opts.activeAxes = &view.axes[0u];
+        opts.scene = view;
+        opts.activeAxes = view.axes[0u];
         opts.activeTool = PlotTool::Pan;
         FigureToolbarCallbacks cbs{};
 
@@ -2167,7 +2167,7 @@ void TestCurvilinearSurfaceRasterCacheColorbarAndConstantLine() {
 
         SpyPixelsCanvas spy;
         PlotSurfaceCache cache;
-        MatrixContourRenderer::DrawMatrixAndContourSeries(spy, ax, st, box, Color(255u, 255u, 255u, 255u), &cache);
+        MatrixContourRenderer::DrawMatrixAndContourSeries(spy, ax, st, box, Color(255u, 255u, 255u, 255u), cache);
         Check(spy.drawPixelsCalls == 1u && spy.drawPathCalls == 0u, "2D Surface renders with 1 DrawPixels and 0 DrawPath");
         Check(spy.lastW == 100u && spy.lastH == 100u, "2D Surface raster matches plotRect pixel size");
         Check(cache.entries.size() == 1u, "PlotSurfaceCache stores rasterized surface buffer");
@@ -2197,12 +2197,12 @@ void TestCurvilinearSurfaceRasterCacheColorbarAndConstantLine() {
 
         // Second render hits PlotSurfaceCache (no re-rasterization, identical buffer)
         const keel::u64 tickBefore = cache.tick;
-        MatrixContourRenderer::DrawMatrixAndContourSeries(spy, ax, st, box, Color(255u, 255u, 255u, 255u), &cache);
+        MatrixContourRenderer::DrawMatrixAndContourSeries(spy, ax, st, box, Color(255u, 255u, 255u, 255u), cache);
         Check(spy.drawPixelsCalls == 2u && cache.tick == tickBefore + 1u, "PlotSurfaceCache records cache hit on repeated paint");
 
         // Flat mode uses corner (0,0) = 0.0 (pure dark blue in jet) across cell (0,0)
         s.faceMode = ColorMode::Flat;
-        MatrixContourRenderer::DrawMatrixAndContourSeries(spy, ax, st, box, Color(255u, 255u, 255u, 255u), &cache);
+        MatrixContourRenderer::DrawMatrixAndContourSeries(spy, ax, st, box, Color(255u, 255u, 255u, 255u), cache);
         const keel::u32 flatMid = spy.lastPixels[70u * 100u + 32u];
         const Color c0 = ax.colormapLut[0u];
         const keel::u32 expectedFlat = (keel::as<keel::u32>(c0.a) << 24u) |
@@ -2424,11 +2424,11 @@ void TestDecimate2DSurfaceRowMajorAndDenseDashDot() {
         PlotSurfaceCache cache{};
         CapturePixelsCanvas cap;
 
-        MatrixContourRenderer::DrawMatrixAndContourSeries(cap, ax, st, box, Color::DefaultLightInk(), &cache, 1u);
+        MatrixContourRenderer::DrawMatrixAndContourSeries(cap, ax, st, box, Color::DefaultLightInk(), cache, 1u);
         const keel::Array<keel::u32> before = keel::move(cap.captured);
         // Mutate a single interior cell without changing nodeId or sceneGeneration
         gc[10u * cols + 10u] = 10.0;
-        MatrixContourRenderer::DrawMatrixAndContourSeries(cap, ax, st, box, Color::DefaultLightInk(), &cache, 1u);
+        MatrixContourRenderer::DrawMatrixAndContourSeries(cap, ax, st, box, Color::DefaultLightInk(), cache, 1u);
         bool diffFound = false;
         for (keel::usize i = 0u; i < before.size() && i < cap.captured.size(); ++i) {
             if (before[i] != cap.captured[i]) { diffFound = true; break; }
@@ -2481,7 +2481,7 @@ void TestDecimate2DSurfaceRowMajorAndDenseDashDot() {
         st.xLo = -0.1; st.xHi = 1.1; st.yLo = -0.1; st.yHi = 1.1;
         ResolvedAxesBox box{}; box.axesNodeId = 11; box.plotRect = Rect(0.0f, 0.0f, 800.0f, 600.0f);
         CaptureAlphaCanvas ac;
-        MatrixContourRenderer::DrawMatrixAndContourSeries(ac, ax, st, box, Color::DefaultLightInk(), nullptr, 1u);
+        MatrixContourRenderer::DrawMatrixAndContourSeries(ac, ax, st, box, Color::DefaultLightInk(), keel::kNullOpt, 1u);
         Check(ac.opaquePixels > 100000u && ac.partialAlpha > 100u,
               "Large diagonal 2x2 Surface produces anti-aliased boundary pixels");
     }
@@ -3171,7 +3171,7 @@ void TestSubplotGridEqualWidthAndProgressiveLodNoOverlap() {
 
         // 3. Render with TextBoundsSpyCanvas: zero pairwise ink overlap & zero canvas clipping
         spy.Clear();
-        FigurePainter::PaintFinalizedPreview(spy, bounds, view, nullptr);
+        FigurePainter::PaintFinalizedPreview(spy, bounds, view);
 
         keel::i32 overlaps = 0;
         keel::i32 clips = 0;
@@ -3271,7 +3271,7 @@ void TestSubplotPolishSciExpOutsideLegendTiledFallback() {
         for (keel::usize si = 0u; si < 3u; ++si) {
             const Rect bounds(0.0f, 0.0f, sizes[si][0], sizes[si][1]);
             spy.Clear();
-            FigurePainter::PaintFinalizedPreview(spy, bounds, view, nullptr);
+            FigurePainter::PaintFinalizedPreview(spy, bounds, view);
             keel::i32 overlaps = 0, clips = 0;
             countOverlapsAndClips(spy, bounds, overlaps, clips);
             Check(clips == 0, "Sci-exponent 2x2 grid has zero canvas clips");
@@ -3318,7 +3318,7 @@ void TestSubplotPolishSciExpOutsideLegendTiledFallback() {
         }
 
         spy.Clear();
-        FigurePainter::PaintFinalizedPreview(spy, fullBounds, view, nullptr);
+        FigurePainter::PaintFinalizedPreview(spy, fullBounds, view);
         keel::i32 overlaps = 0, clips = 0;
         countOverlapsAndClips(spy, fullBounds, overlaps, clips);
         Check(clips == 0 && overlaps == 0, "eastoutside legend 2x2 at 640x420 has zero text overlaps or clips");
@@ -3387,7 +3387,7 @@ void TestSubplotPolishSciExpOutsideLegendTiledFallback() {
         AxesLayout::ComputeFigureLayout(view, {}, medBounds, &spy, stRect, boxes);
         Check(!boxes[0u].showAxisLabels, "Non-grid 350x195 layout steps down LOD when neighbors lack label room");
         spy.Clear();
-        FigurePainter::PaintFinalizedPreview(spy, medBounds, view, nullptr);
+        FigurePainter::PaintFinalizedPreview(spy, medBounds, view);
         keel::i32 overlaps = 0, clips = 0;
         countOverlapsAndClips(spy, medBounds, overlaps, clips);
         Check(overlaps == 0, "Non-grid 350x195 layout has zero text overlaps");
@@ -3481,7 +3481,7 @@ void TestSubplotPolishSciExpOutsideLegendTiledFallback() {
         for (keel::usize si = 0u; si < 2u; ++si) {
             const Rect bounds(0.0f, 0.0f, sizes[si][0], sizes[si][1]);
             spy.Clear();
-            FigurePainter::PaintFinalizedPreview(spy, bounds, view, nullptr);
+            FigurePainter::PaintFinalizedPreview(spy, bounds, view);
 
             bool foundY1 = false, foundY2 = false, foundAmp = false, foundRightY = false, foundCbEast = false, foundCbWest = false;
             for (keel::usize i = 0u; i < spy.boxes.size(); ++i) {
@@ -3565,7 +3565,7 @@ void TestSubplotPolishSciExpOutsideLegendTiledFallback() {
             keel::Array<ResolvedAxesBox> boxes;
             AxesLayout::ComputeFigureLayout(view, {}, bounds, &spy, stRect, boxes);
             spy.Clear();
-            FigurePainter::PaintFinalizedPreview(spy, bounds, view, nullptr);
+            FigurePainter::PaintFinalizedPreview(spy, bounds, view);
             keel::i32 overlaps = 0, clips = 0;
             countOverlapsAndClips(spy, bounds, overlaps, clips);
             Check(clips == 0, "Rotated X ticks stay strictly inside canvas bounds");
@@ -3623,7 +3623,7 @@ void TestSubplotPolishSciExpOutsideLegendTiledFallback() {
         const Vec2 expectedAnchor = boxes[0u].plotRect.Center();
 
         spy.Clear();
-        FigurePainter::PaintFinalizedPreview(spy, bounds, view, nullptr);
+        FigurePainter::PaintFinalizedPreview(spy, bounds, view);
         bool foundPeak = false;
         for (keel::usize i = 0u; i < spy.boxes.size(); ++i) {
             if (spy.boxes[i].text.as_ref() == "PeakLabel") {
@@ -5075,7 +5075,7 @@ void TestImmediateModeFigureToolbarPopovers() {
         st.axesNodeId = ax.nodeId;
         st.hasFitTightOverride = true;
         st.fitTightAxisMask = kAxisMaskX;
-        const AxesSceneView finX = SceneFinalizer::FinalizeAxes(raw.axes[0u], arena, 400u, false, &st, false);
+        const AxesSceneView finX = SceneFinalizer::FinalizeAxes(raw.axes[0u], arena, 400u, false, st, false);
         Check(keel::abs(finX.xLo - 0.0) < 1e-6 && keel::abs(finX.xHi - 10.0) < 1e-6,
               "Per-axis Fit -> X tight-fits X limits to [0, 10]");
         Check(finX.yLo < 0.0 && finX.yHi > 100.0,
@@ -5096,7 +5096,7 @@ void TestImmediateModeFigureToolbarPopovers() {
         Check(fc.InteractiveStates()[0u].hasFitTightOverride &&
                   fc.InteractiveStates()[0u].fitTightAxisMask == kAxisMaskX,
               "Fit -> X sets fitTightAxisMask to kAxisMaskX");
-        fc.RestoreAxesAutoView(raw, ax.nodeId, nullptr);
+        fc.RestoreAxesAutoView(raw, ax.nodeId);
         Check(!fc.InteractiveStates()[0u].hasFitTightOverride &&
                   fc.InteractiveStates()[0u].fitTightAxisMask == 0u,
               "RestoreAxesAutoView clears fitTightAxisMask for immediate-mode Figure");
@@ -5568,16 +5568,16 @@ int main(int argc, char** argv) { // keel-lint: ignore
 
             const keel::f64 zoomedVal = fc.InteractiveStates()[0u].zoom3D;
             Check(fc.InteractiveStates()[0u].CanUndo(), "3D wheel zoom pushes undo history snapshot");
-            fc.ApplyHistoryStep(view, false, nullptr);
+            fc.ApplyHistoryStep(view, false);
             Check(keel::abs(fc.InteractiveStates()[0u].zoom3D - 1.0) < 1e-9 &&
                   keel::abs(fc.InteractiveStates()[0u].pan3DX) < 1e-9 &&
                   keel::abs(fc.InteractiveStates()[0u].pan3DY) < 1e-9,
                   "3D wheel zoom Undo restores zoom3D=1 and pan3D=0");
-            fc.ApplyHistoryStep(view, true, nullptr);
+            fc.ApplyHistoryStep(view, true);
             Check(keel::abs(fc.InteractiveStates()[0u].zoom3D - zoomedVal) < 1e-9,
                   "3D wheel zoom Redo restores zoomed camera scale");
 
-            fc.RestoreAxesAutoView(view, view.axes[0u].nodeId, nullptr);
+            fc.RestoreAxesAutoView(view, view.axes[0u].nodeId);
             Check(keel::abs(fc.InteractiveStates()[0u].zoom3D - 1.0) < 1e-9 &&
                   keel::abs(fc.InteractiveStates()[0u].pan3DX) < 1e-9 &&
                   keel::abs(fc.InteractiveStates()[0u].pan3DY) < 1e-9,
@@ -5672,7 +5672,7 @@ int main(int argc, char** argv) { // keel-lint: ignore
             ui.BeginFrame({480.0f, 360.0f});
             keel::discard(fc.Render(ui, view, opts));
             ui.EndFrame(nullCanvas);
-            fc.ApplyHistoryStep(view, false, nullptr);
+            fc.ApplyHistoryStep(view, false);
             Check(!fc.InteractiveStates()[0u].hasLocalLimits,
                   "3D camera zoom Undo keeps hasLocalLimits false");
 
@@ -5755,9 +5755,9 @@ int main(int argc, char** argv) { // keel-lint: ignore
             Context ui;
             NullCanvas nullCanvas;
             ui.BeginFrame({480.0f, 360.0f});
-            keel::discard(fc.Render(ui, v1, {.host = &host}));
+            keel::discard(fc.Render(ui, v1, {.host = host}));
             ui.EndFrame(nullCanvas);
-            fc.RestoreAxesAutoView(v1, ax.nodeId, &host);
+            fc.RestoreAxesAutoView(v1, ax.nodeId, host);
             Check(keel::abs(ax.viewAz - 36.0) < 1e-9 && keel::abs(ax.viewEl - 26.0) < 1e-9,
                   "RestoreAxesAutoView + InMemoryFigureHost restores custom SetView3D(36, 26) baseline");
         }
@@ -5774,7 +5774,7 @@ int main(int argc, char** argv) { // keel-lint: ignore
             FigureCanvas fc;
             FigureCanvasOptions opts;
             opts.showToolbar = true;
-            opts.host = nullptr;
+            opts.host = keel::kNullOpt;
 
             guikit::TestDriver drv({900.0f, 520.0f});
             drv.Mount([&](guikit::Context& ui) {
@@ -5782,7 +5782,7 @@ int main(int argc, char** argv) { // keel-lint: ignore
             });
             drv.Settle(2u);
 
-            fc.ApplyStepZoom(view, 0.5, nullptr);
+            fc.ApplyStepZoom(view, 0.5);
             const Vec2 c3d = fc.LayoutBoxes()[0u].plotRect.Center();
             drv.Drag(c3d, {c3d.x + 50.0f, c3d.y - 25.0f});
             drv.Settle(2u);
@@ -5951,7 +5951,7 @@ int main(int argc, char** argv) { // keel-lint: ignore
             axRaw.series = keel::ArrayRef<SeriesSceneView>(&sView, 1u);
 
             keel::Arena arena(4u * 1024u * 1024u);
-            const AxesSceneView axFin = SceneFinalizer::FinalizeAxes(axRaw, arena, 800u, true, nullptr);
+            const AxesSceneView axFin = SceneFinalizer::FinalizeAxes(axRaw, arena, 800u, true, keel::kNullOpt);
             Check(axFin.series.size() == 1u &&
                   axFin.series[0u].isPreDecimated &&
                   axFin.series[0u].rawPointCount == keel::as<keel::u64>(kScN) &&
@@ -5976,7 +5976,7 @@ int main(int argc, char** argv) { // keel-lint: ignore
             AxesSceneView paxRaw;
             paxRaw.polar = true;
             paxRaw.series = keel::ArrayRef<SeriesSceneView>(&pView, 1u);
-            const AxesSceneView paxFin = SceneFinalizer::FinalizeAxes(paxRaw, arena, 600u, true, nullptr);
+            const AxesSceneView paxFin = SceneFinalizer::FinalizeAxes(paxRaw, arena, 600u, true, keel::kNullOpt);
             Check(paxFin.series.size() == 1u &&
                   paxFin.series[0u].isPreDecimated &&
                   paxFin.series[0u].x.size() <= 4096u,
@@ -5992,7 +5992,7 @@ int main(int argc, char** argv) { // keel-lint: ignore
             AxesSceneView ax3Raw;
             ax3Raw.is3D = true;
             ax3Raw.series = keel::ArrayRef<SeriesSceneView>(&l3View, 1u);
-            const AxesSceneView ax3Fin = SceneFinalizer::FinalizeAxes(ax3Raw, arena, 600u, true, nullptr);
+            const AxesSceneView ax3Fin = SceneFinalizer::FinalizeAxes(ax3Raw, arena, 600u, true, keel::kNullOpt);
             Check(ax3Fin.series.size() == 1u &&
                   ax3Fin.series[0u].isPreDecimated &&
                   ax3Fin.series[0u].x.size() <= 16700u &&
@@ -6139,7 +6139,7 @@ int main(int argc, char** argv) { // keel-lint: ignore
             Context ui;
             FigureCanvas fc;
             FigureCanvasOptions opts;
-            opts.host = &host;
+            opts.host = host;
 
             pumpFrame(ui, fc, scene, opts, 0.0);
             const Rect pr = fc.LayoutBoxes()[0u].plotRect;
@@ -6189,7 +6189,7 @@ int main(int argc, char** argv) { // keel-lint: ignore
             Context ui;
             FigureCanvas fc;
             FigureCanvasOptions opts;
-            opts.host = &host;
+            opts.host = host;
 
             pumpFrame(ui, fc, scene, opts, 0.0);
             const Rect pr = fc.LayoutBoxes()[0u].plotRect;
@@ -6281,7 +6281,7 @@ int main(int argc, char** argv) { // keel-lint: ignore
             Context ui;
             FigureCanvas fc;
             FigureCanvasOptions opts;
-            opts.host = &host;
+            opts.host = host;
 
             pumpFrame(ui, fc, scene, opts, 0.0);
             const ResolvedAxesBox& bx = fc.LayoutBoxes()[0u];
@@ -6598,7 +6598,7 @@ int main(int argc, char** argv) { // keel-lint: ignore
             FigureSceneView scene{};
             keel::discard(host.TryGetFigureScene(f.figNodeId, f.generation, arena, scene));
 
-            Context ui; FigureCanvas fc; FigureCanvasOptions opts; opts.host = &host;
+            Context ui; FigureCanvas fc; FigureCanvasOptions opts; opts.host = host;
             pumpFrame(ui, fc, scene, opts, 0.0);
             const ResolvedAxesBox bx = fc.LayoutBoxes()[0u];
 
@@ -6743,7 +6743,7 @@ int main(int argc, char** argv) { // keel-lint: ignore
             FigureSceneView scene{};
             keel::discard(host.TryGetFigureScene(f.figNodeId, f.generation, arena, scene));
 
-            Context ui; FigureCanvas fc; FigureCanvasOptions opts; opts.host = &host;
+            Context ui; FigureCanvas fc; FigureCanvasOptions opts; opts.host = host;
             pumpFrame(ui, fc, scene, opts, 0.0);
             const Vec2 ctr = fc.LayoutBoxes()[0u].plotRect.Center();
 
@@ -6762,7 +6762,7 @@ int main(int argc, char** argv) { // keel-lint: ignore
                   "Releasing Ctrl before OnMouseUp preserves X-only pan commit mask");
 
             // Async pre-decimated M4 refinement syncs Auto-Fit Y to host exactly once
-            fc.ToggleAxesAutoFit(scene, ax.nodeId, kAxisMaskY, &host);
+            fc.ToggleAxesAutoFit(scene, ax.nodeId, kAxisMaskY, host);
             AxesSceneView& scAx = const_cast<AxesSceneView&>(scene.axes[0u]);
             scAx.yLo = fc.InteractiveStates()[0u].yLo;
             scAx.yHi = fc.InteractiveStates()[0u].yHi;
@@ -6961,7 +6961,7 @@ int main(int argc, char** argv) { // keel-lint: ignore
             rawAx.series = keel::ArrayRef<SeriesSceneView>(&s, 1u);
 
             keel::Arena arena(4u * 1024u * 1024u);
-            const AxesSceneView finAx = SceneFinalizer::FinalizeAxes(rawAx, arena, 960u, true, nullptr);
+            const AxesSceneView finAx = SceneFinalizer::FinalizeAxes(rawAx, arena, 960u, true, keel::kNullOpt);
             Check(finAx.series.size() == 1u, "FinalizeAxes retains decimated scatter series");
             if (finAx.series.size() == 1u) {
                 const SeriesSceneView& fs = finAx.series[0u];
@@ -7124,7 +7124,7 @@ int main(int argc, char** argv) { // keel-lint: ignore
         Context ui;
         FigureCanvas fc;
         const Vec2 winSize{800.0f, 600.0f};
-        const FigureCanvasOptions opts{.showToolbar = false, .host = &host};
+        const FigureCanvasOptions opts{.showToolbar = false, .host = host};
         auto step = [&](const FigureSceneView& sc, keel::f64 tSec) {
             ui.SetCurrentTime(tSec);
             ui.BeginFrame(winSize, 1.0f);
@@ -7140,7 +7140,7 @@ int main(int argc, char** argv) { // keel-lint: ignore
         ui.OnMouseMove(pTop);
         ui.OnMouseWheel(0.0f, 2.0f);
         step(s1, 0.01);
-        fc.RestoreAxesAutoView(s1, a1.nodeId, &host);
+        fc.RestoreAxesAutoView(s1, a1.nodeId, host);
         step(s1, 0.25);
         Check(host.commitCount == 0u, "RestoreAxesAutoView cancels pending debounced wheel commit");
 
@@ -7830,7 +7830,7 @@ int main(int argc, char** argv) { // keel-lint: ignore
 
             PlotSurfaceCache cache;
             SpyDragGpuCanvas spy;
-            MatrixContourRenderer::DrawMatrixAndContourSeries(spy, ax, st, box, Color(255u, 255u, 255u, 255u), &cache, 3u);
+            MatrixContourRenderer::DrawMatrixAndContourSeries(spy, ax, st, box, Color(255u, 255u, 255u, 255u), cache, 3u);
             Check(spy.bakeCount == 3u && spy.drawCachedCount == 3u && spy.drawPathCount == 0u,
                   "GPU pcolor (with edges), imagesc, and contourf bake retained layers with zero DrawPath");
 
@@ -7846,7 +7846,7 @@ int main(int argc, char** argv) { // keel-lint: ignore
                 st.xHi += 0.137 * keel::as<keel::f64>(p);
                 st.yLo += 0.089 * keel::as<keel::f64>(p);
                 st.yHi += 0.089 * keel::as<keel::f64>(p);
-                MatrixContourRenderer::DrawMatrixAndContourSeries(spy, ax, st, box, Color(255u, 255u, 255u, 255u), &cache, 3u);
+                MatrixContourRenderer::DrawMatrixAndContourSeries(spy, ax, st, box, Color(255u, 255u, 255u, 255u), cache, 3u);
             }
             Check(spy.bakeCount == 3u && spy.drawCachedCount == 18u &&
                   spy.drawTrianglesCount == 0u && spy.drawLineCount == 0u && spy.drawPathCount == 0u,
@@ -7857,7 +7857,7 @@ int main(int argc, char** argv) { // keel-lint: ignore
             st.xLo = 10.0; st.xHi = 11.0;
             st.yLo = 10.0; st.yHi = 11.0;
             spy.ResetCounts();
-            MatrixContourRenderer::DrawMatrixAndContourSeries(spy, ax, st, box, Color(255u, 255u, 255u, 255u), &cache, 3u);
+            MatrixContourRenderer::DrawMatrixAndContourSeries(spy, ax, st, box, Color(255u, 255u, 255u, 255u), cache, 3u);
             Check(spy.bakeCount == 4u && spy.drawCachedCount >= 2u && spy.drawTrianglesCount >= 2u && spy.drawPathCount == 0u,
                   "Deep-zoom pcolor+edges sub-windows GPU layer and contourf falls back to viewport-culled DrawTriangles");
 
@@ -7885,7 +7885,7 @@ int main(int argc, char** argv) { // keel-lint: ignore
                     [[nodiscard]] keel::f32 GetScale() const noexcept override { return scale; }
                     [[nodiscard]] IRetainedLayerCanvas* QueryRetainedLayerCanvas() noexcept override { return this; }
                     [[nodiscard]] bool IsCachedLayerValid(keel::u64, keel::u64, Vec2, keel::f32) const noexcept override { return false; }
-                    [[nodiscard]] bool IsCachedLayerValidScaled(keel::u64, keel::u64, keel::u32*, keel::u32*) const noexcept override { return false; }
+                    [[nodiscard]] bool IsCachedLayerValidScaled(keel::u64, keel::u64, keel::ValueSink<keel::u32>, keel::ValueSink<keel::u32>) const noexcept override { return false; }
                     [[nodiscard]] bool DrawCachedLayer(keel::u64, keel::u64, Rect) override { return false; }
                     [[nodiscard]] bool DrawCachedLayerScaled(keel::u64, keel::u64, Rect, keel::f32) override { return false; }
                     bool BakeCachedLayer(keel::u64, keel::u64, Vec2, const DrawList&) override { ++bakeCalls; return false; }
@@ -7977,7 +7977,7 @@ int main(int argc, char** argv) { // keel-lint: ignore
 
                 PlotSurfaceCache rCache;
                 CachedPixelSpyCanvas pSpy;
-                MatrixContourRenderer::DrawMatrixAndContourSeries(pSpy, rax, rst, box, Color(255u, 255u, 255u, 255u), &rCache, 1u);
+                MatrixContourRenderer::DrawMatrixAndContourSeries(pSpy, rax, rst, box, Color(255u, 255u, 255u, 255u), rCache, 1u);
                 Check(pSpy.uploads == 1u && pSpy.hits == 0u && pSpy.triCalls == 0u && pSpy.bakeCalls == 0u &&
                       pSpy.lastUploadW == 400u && pSpy.lastUploadH == 320u,
                       "Rectilinear log-Y pcolor uploads single cached GPU pixel texture with zero DrawTriangles");
@@ -7985,7 +7985,7 @@ int main(int argc, char** argv) { // keel-lint: ignore
                 // Pan + sceneGeneration bump must hit the exact same cached pixel texture with zero re-uploads
                 pSpy.ResetCounts();
                 rst.xLo = 0.5; rst.xHi = 31.5;
-                MatrixContourRenderer::DrawMatrixAndContourSeries(pSpy, rax, rst, box, Color(255u, 255u, 255u, 255u), &rCache, 99u);
+                MatrixContourRenderer::DrawMatrixAndContourSeries(pSpy, rax, rst, box, Color(255u, 255u, 255u, 255u), rCache, 99u);
                 Check(pSpy.uploads == 0u && pSpy.hits == 1u && pSpy.triCalls == 0u && pSpy.bakeCalls == 0u,
                       "Rectilinear pcolor hits cached pixel texture across pan and sceneGeneration bump");
 
@@ -7993,7 +7993,7 @@ int main(int argc, char** argv) { // keel-lint: ignore
                 pSpy.ResetCounts();
                 rst.xLo = 12.0; rst.xHi = 14.0;
                 rst.yLo = 10.0; rst.yHi = 18.0;
-                MatrixContourRenderer::DrawMatrixAndContourSeries(pSpy, rax, rst, box, Color(255u, 255u, 255u, 255u), &rCache, 100u);
+                MatrixContourRenderer::DrawMatrixAndContourSeries(pSpy, rax, rst, box, Color(255u, 255u, 255u, 255u), rCache, 100u);
                 Check(pSpy.uploads == 1u && pSpy.lastUploadW <= 3200u && pSpy.lastUploadH <= 3200u &&
                       pSpy.triCalls == 0u && pSpy.bakeCalls == 0u,
                       "Deep-zoom rectilinear pcolor sub-windows inside 3200px GPU pixel texture cap");
@@ -8003,7 +8003,7 @@ int main(int argc, char** argv) { // keel-lint: ignore
                 rSurf.faceMode = ColorMode::Interp;
                 rst.xLo = 0.0; rst.xHi = 31.0;
                 rst.yLo = 1.0; rst.yHi = 32.0;
-                MatrixContourRenderer::DrawMatrixAndContourSeries(pSpy, rax, rst, box, Color(255u, 255u, 255u, 255u), &rCache, 101u);
+                MatrixContourRenderer::DrawMatrixAndContourSeries(pSpy, rax, rst, box, Color(255u, 255u, 255u, 255u), rCache, 101u);
                 Check(pSpy.uploads == 1u && pSpy.triCalls == 0u && pSpy.bakeCalls == 0u,
                       "Rectilinear interp pcolor renders via cached GPU pixel texture with zero DrawTriangles");
 
@@ -8022,7 +8022,7 @@ int main(int argc, char** argv) { // keel-lint: ignore
                     hiSt.axesNodeId = 7200;
                     hiSt.xLo = 0.0; hiSt.xHi = 31.0;
                     hiSt.yLo = 1.0; hiSt.yHi = 32.0;
-                    MatrixContourRenderer::DrawMatrixAndContourSeries(hiSpy, hiAx, hiSt, hiBox, Color(255u, 255u, 255u, 255u), &hiCache, 1u);
+                    MatrixContourRenderer::DrawMatrixAndContourSeries(hiSpy, hiAx, hiSt, hiBox, Color(255u, 255u, 255u, 255u), hiCache, 1u);
                     Check(hiSpy.uploads == 1u && hiSpy.triCalls == 0u && hiSpy.bakeCalls == 0u &&
                           hiSpy.lastUploadW == 1600u && hiSpy.lastUploadH >= 1000u && hiSpy.lastUploadH <= 1600u,
                           "HiDPI 2800x1800 rectilinear pcolor caps texture to <=1600px viewport with zero DrawTriangles");
@@ -8030,7 +8030,7 @@ int main(int argc, char** argv) { // keel-lint: ignore
                     hiSpy.ResetCounts();
                     hiBox.plotRect = Rect(0.0f, 0.0f, 2200.0f, 1300.0f);
                     hiSt.xLo = 12.0; hiSt.xHi = 14.0;
-                    MatrixContourRenderer::DrawMatrixAndContourSeries(hiSpy, hiAx, hiSt, hiBox, Color(255u, 255u, 255u, 255u), &hiCache, 2u);
+                    MatrixContourRenderer::DrawMatrixAndContourSeries(hiSpy, hiAx, hiSt, hiBox, Color(255u, 255u, 255u, 255u), hiCache, 2u);
                     Check(hiSpy.uploads == 1u && hiSpy.triCalls == 0u && hiSpy.bakeCalls == 0u &&
                           hiSpy.lastUploadW <= 3200u && hiSpy.lastUploadH <= 3200u,
                           "4K/5K deep-zoom 4400x2600 rectilinear pcolor stays inside 3200px GPU pixel texture cap");
@@ -8076,19 +8076,19 @@ int main(int argc, char** argv) { // keel-lint: ignore
 
                     CachedPixelSpyCanvas gSpy;
                     PlotSurfaceCache gCache;
-                    MatrixContourRenderer::DrawMatrixAndContourSeries(gSpy, gAx, gSt, box, Color(255u, 255u, 255u, 255u), &gCache, 1u);
+                    MatrixContourRenderer::DrawMatrixAndContourSeries(gSpy, gAx, gSt, box, Color(255u, 255u, 255u, 255u), gCache, 1u);
                     Check(gSpy.uploads == 1u && gSpy.hits == 0u,
                           "362x362 rectilinear pcolor uploads initial cached GPU pixel texture");
 
                     gSpy.ResetCounts();
                     gSurf.z = bzClone.as_ref();
-                    MatrixContourRenderer::DrawMatrixAndContourSeries(gSpy, gAx, gSt, box, Color(255u, 255u, 255u, 255u), &gCache, 2u);
+                    MatrixContourRenderer::DrawMatrixAndContourSeries(gSpy, gAx, gSt, box, Color(255u, 255u, 255u, 255u), gCache, 2u);
                     Check(gSpy.uploads == 0u && gSpy.hits == 1u,
                           "Unchanged 362x362 rectilinear pcolor hits cache even with new heap buffer pointer and bumped sceneGen");
 
                     gSpy.ResetCounts();
                     bzClone[180u * gn + 180u] = 0.95;
-                    MatrixContourRenderer::DrawMatrixAndContourSeries(gSpy, gAx, gSt, box, Color(255u, 255u, 255u, 255u), &gCache, 2u);
+                    MatrixContourRenderer::DrawMatrixAndContourSeries(gSpy, gAx, gSt, box, Color(255u, 255u, 255u, 255u), gCache, 2u);
                     Check(gSpy.uploads == 1u && gSpy.hits == 0u,
                           "Single interior cell mutation on 362x362 (>32KB) pcolor invalidates cache even without bumping sceneGen");
                 }
@@ -8133,7 +8133,7 @@ int main(int argc, char** argv) { // keel-lint: ignore
 
                     CachedPixelSpyCanvas dSpy;
                     PlotSurfaceCache dCache;
-                    MatrixContourRenderer::DrawMatrixAndContourSeries(dSpy, dAx, dSt, thumbBox, Color(255u, 255u, 255u, 255u), &dCache, 1u);
+                    MatrixContourRenderer::DrawMatrixAndContourSeries(dSpy, dAx, dSt, thumbBox, Color(255u, 255u, 255u, 255u), dCache, 1u);
                     bool peakPreserved = false;
                     if (dSpy.lastUploadW == 80u && dSpy.lastUploadH == 40u && dSpy.lastPixels.size() == 80u * 40u) {
                         const keel::u32 bgPx = dSpy.lastPixels[40u];
@@ -8212,7 +8212,7 @@ int main(int argc, char** argv) { // keel-lint: ignore
                 FigureCanvas fc;
                 FigureCanvasOptions opts;
                 opts.showToolbar = false;
-                opts.host = &host;
+                opts.host = host;
                 const Vec2 sz{800.0f, 600.0f};
                 ui.SetCurrentTime(0.0);
                 ui.BeginFrame(sz, 1.0f);
@@ -8279,11 +8279,11 @@ int main(int argc, char** argv) { // keel-lint: ignore
                         }
                         return false;
                     }
-                    [[nodiscard]] bool IsCachedLayerValidScaled(keel::u64 k, keel::u64 h, keel::u32* outW, keel::u32* outH) const noexcept override {
+                    [[nodiscard]] bool IsCachedLayerValidScaled(keel::u64 k, keel::u64 h, keel::ValueSink<keel::u32> outW, keel::ValueSink<keel::u32> outH) const noexcept override {
                         for (const auto& r : layers) {
                             if (r.key == k && r.hash == h && r.size.x > 0.5f && r.size.y > 0.5f) {
-                                if (outW) *outW = keel::as<keel::u32>(keel::max(1, keel::round_i32(r.size.x)));
-                                if (outH) *outH = keel::as<keel::u32>(keel::max(1, keel::round_i32(r.size.y)));
+                                outW.set(keel::as<keel::u32>(keel::max(1, keel::round_i32(r.size.x))));
+                                outH.set(keel::as<keel::u32>(keel::max(1, keel::round_i32(r.size.y))));
                                 return true;
                             }
                         }
@@ -8407,7 +8407,7 @@ int main(int argc, char** argv) { // keel-lint: ignore
                 FigureCanvas fc;
                 FigureCanvasOptions opts;
                 opts.showToolbar = false;
-                opts.host = &host;
+                opts.host = host;
                 const Vec2 szWin{1000.0f, 700.0f};
                 ui.SetCurrentTime(0.0);
                 ui.BeginFrame(szWin, 1.0f);
@@ -8507,7 +8507,7 @@ int main(int argc, char** argv) { // keel-lint: ignore
                     keel::u32 hits = 0u;
                     [[nodiscard]] IRetainedLayerCanvas* QueryRetainedLayerCanvas() noexcept override { return this; }
                     [[nodiscard]] bool IsCachedLayerValid(keel::u64, keel::u64, Vec2, keel::f32) const noexcept override { return false; }
-                    [[nodiscard]] bool IsCachedLayerValidScaled(keel::u64, keel::u64, keel::u32*, keel::u32*) const noexcept override { return false; }
+                    [[nodiscard]] bool IsCachedLayerValidScaled(keel::u64, keel::u64, keel::ValueSink<keel::u32>, keel::ValueSink<keel::u32>) const noexcept override { return false; }
                     [[nodiscard]] bool DrawCachedLayer(keel::u64, keel::u64, Rect) override { return false; }
                     [[nodiscard]] bool DrawCachedLayerScaled(keel::u64, keel::u64, Rect, keel::f32) override { return false; }
                     bool BakeCachedLayer(keel::u64, keel::u64, Vec2, const DrawList&) override { return false; }
@@ -8522,7 +8522,7 @@ int main(int argc, char** argv) { // keel-lint: ignore
 
                 ZeroZPixSpy zSpy;
                 PlotSurfaceCache zCache;
-                MatrixContourRenderer::DrawMatrixAndContourSeries(zSpy, oAx, oSt, oBox, Color(255u, 255u, 255u, 255u), &zCache, 1u);
+                MatrixContourRenderer::DrawMatrixAndContourSeries(zSpy, oAx, oSt, oBox, Color(255u, 255u, 255u, 255u), zCache, 1u);
                 Check(zSpy.uploads == 1u, "Omitted-ZData 2D Surface renders cleanly via DrawCachedPixels");
 
                 const HitTestResult zHit = HitTester::FindNearestPoint(oAx, oSt, oPr, oPr.Center(), 16.0f);
@@ -8577,7 +8577,7 @@ int main(int argc, char** argv) { // keel-lint: ignore
                 FigureCanvas mFc;
                 FigureCanvasOptions mOpts;
                 mOpts.showToolbar = false;
-                mOpts.host = &mHost;
+                mOpts.host = mHost;
                 const Vec2 mSz{640.0f, 400.0f};
                 mUi.SetCurrentTime(0.0);
                 mUi.BeginFrame(mSz, 1.0f);
@@ -8990,12 +8990,12 @@ int main(int argc, char** argv) { // keel-lint: ignore
 
             PlotSurfaceCache cache{};
             SignalSpyCanvas gpuSpy;
-            Cartesian2DRenderer::DrawSignalSeries(gpuSpy, ax, st, box, Color(255u, 255u, 255u, 255u), &cache, 1u);
+            Cartesian2DRenderer::DrawSignalSeries(gpuSpy, ax, st, box, Color(255u, 255u, 255u, 255u), cache, 1u);
             // Pan with 1-ULP span jitter
             st.xLo = 2.3; st.xHi = 6.3 + 1e-13;
-            Cartesian2DRenderer::DrawSignalSeries(gpuSpy, ax, st, box, Color(255u, 255u, 255u, 255u), &cache, 1u);
+            Cartesian2DRenderer::DrawSignalSeries(gpuSpy, ax, st, box, Color(255u, 255u, 255u, 255u), cache, 1u);
             st.xLo = 2.7; st.xHi = 6.7 - 1e-13;
-            Cartesian2DRenderer::DrawSignalSeries(gpuSpy, ax, st, box, Color(255u, 255u, 255u, 255u), &cache, 1u);
+            Cartesian2DRenderer::DrawSignalSeries(gpuSpy, ax, st, box, Color(255u, 255u, 255u, 255u), cache, 1u);
             Check(gpuSpy.bakeCount == 1u && gpuSpy.drawCachedCount == 3u,
                   "Cartesian2DRenderer bakes dense 1D signal once and reuses GPU layer across pans with ULP jitter");
 
@@ -9003,9 +9003,9 @@ int main(int argc, char** argv) { // keel-lint: ignore
             SignalSpyCanvas deepSpy;
             PlotSurfaceCache deepCache{};
             st.xLo = 4.0; st.xHi = 4.2; // 10 / 0.2 * 600 = 30,000 px full span
-            Cartesian2DRenderer::DrawSignalSeries(deepSpy, ax, st, box, Color(255u, 255u, 255u, 255u), &deepCache, 2u);
+            Cartesian2DRenderer::DrawSignalSeries(deepSpy, ax, st, box, Color(255u, 255u, 255u, 255u), deepCache, 2u);
             st.xLo = 4.02; st.xHi = 4.22;
-            Cartesian2DRenderer::DrawSignalSeries(deepSpy, ax, st, box, Color(255u, 255u, 255u, 255u), &deepCache, 2u);
+            Cartesian2DRenderer::DrawSignalSeries(deepSpy, ax, st, box, Color(255u, 255u, 255u, 255u), deepCache, 2u);
             Check(deepSpy.bakeCount == 1u && deepSpy.drawCachedCount == 2u &&
                   deepSpy.lastBakeSize.x <= 4096.0f && deepSpy.lastBakeSize.y <= 4096.0f,
                   "Cartesian2DRenderer sub-windows deeply zoomed 1D signal inside 4096px GPU layer cap");
@@ -9014,7 +9014,7 @@ int main(int argc, char** argv) { // keel-lint: ignore
             SignalSpyCanvas cpuSpy;
             cpuSpy.allowRetained = false;
             st.xLo = 2.0; st.xHi = 6.0;
-            Cartesian2DRenderer::DrawSignalSeries(cpuSpy, ax, st, box, Color(255u, 255u, 255u, 255u), &cache, 3u);
+            Cartesian2DRenderer::DrawSignalSeries(cpuSpy, ax, st, box, Color(255u, 255u, 255u, 255u), cache, 3u);
             Check(cpuSpy.bakeCount == 0u && cpuSpy.drawCachedCount == 0u && cpuSpy.pathCount >= 1u,
                   "Cartesian2DRenderer falls back cleanly to direct CPU vector drawing without retained GPU layer");
 
@@ -9050,7 +9050,7 @@ int main(int argc, char** argv) { // keel-lint: ignore
                 SignalSpyCanvas monoSpy;
                 monoSpy.allowRetained = false;
                 PlotSurfaceCache monoCache{};
-                Cartesian2DRenderer::DrawSignalSeries(monoSpy, maxAx, mst, box, Color(255u, 255u, 255u, 255u), &monoCache, 4u);
+                Cartesian2DRenderer::DrawSignalSeries(monoSpy, maxAx, mst, box, Color(255u, 255u, 255u, 255u), monoCache, 4u);
                 Check(monoSpy.pathCount == 2u,
                       "Exact monotonicity check preserves both segments of NaN-separated >5000-pt curve");
             }
@@ -9085,10 +9085,10 @@ int main(int argc, char** argv) { // keel-lint: ignore
                 ast.yLo = 10.0; ast.yHi = 1000.0;
                 SignalSpyCanvas areaSpy;
                 PlotSurfaceCache areaCache{};
-                Cartesian2DRenderer::DrawSignalSeries(areaSpy, areaAx, ast, box, Color(255u, 255u, 255u, 255u), &areaCache, 5u);
+                Cartesian2DRenderer::DrawSignalSeries(areaSpy, areaAx, ast, box, Color(255u, 255u, 255u, 255u), areaCache, 5u);
                 const bool reachedFloor = (areaSpy.lastDrawDest.Bottom() >= box.plotRect.Bottom() - 0.5f);
                 ast.xLo = 1.0; ast.xHi = 11.0;
-                Cartesian2DRenderer::DrawSignalSeries(areaSpy, areaAx, ast, box, Color(255u, 255u, 255u, 255u), &areaCache, 5u);
+                Cartesian2DRenderer::DrawSignalSeries(areaSpy, areaAx, ast, box, Color(255u, 255u, 255u, 255u), areaCache, 5u);
                 Check(areaSpy.bakeCount == 1u && areaSpy.drawCachedCount == 2u && reachedFloor,
                       "Log-Y Area with baseValue=0 fills to st.yLo and reuses cached GPU layer on horizontal pan");
             }
@@ -9137,12 +9137,12 @@ int main(int argc, char** argv) { // keel-lint: ignore
                 cst.yLo = 1.0; cst.yHi = 5.0;
                 SignalSpyCanvas cSpy;
                 PlotSurfaceCache cCache{};
-                MatrixContourRenderer::DrawMatrixAndContourSeries(cSpy, cAx, cst, cBox, Color(255u, 255u, 255u, 255u), &cCache, 6u);
+                MatrixContourRenderer::DrawMatrixAndContourSeries(cSpy, cAx, cst, cBox, Color(255u, 255u, 255u, 255u), cCache, 6u);
                 cst.xLo = 1.3; cst.xHi = 5.3 + 1e-13;
-                MatrixContourRenderer::DrawMatrixAndContourSeries(cSpy, cAx, cst, cBox, Color(255u, 255u, 255u, 255u), &cCache, 6u);
+                MatrixContourRenderer::DrawMatrixAndContourSeries(cSpy, cAx, cst, cBox, Color(255u, 255u, 255u, 255u), cCache, 6u);
                 const keel::u32 pathsBeforeOffscreen = cSpy.pathCount;
                 cst.xLo = 50.0; cst.xHi = 54.0;
-                MatrixContourRenderer::DrawMatrixAndContourSeries(cSpy, cAx, cst, cBox, Color(255u, 255u, 255u, 255u), &cCache, 6u);
+                MatrixContourRenderer::DrawMatrixAndContourSeries(cSpy, cAx, cst, cBox, Color(255u, 255u, 255u, 255u), cCache, 6u);
                 Check(cSpy.bakeCount == 1u && cSpy.drawCachedCount == 2u && cSpy.pathCount == pathsBeforeOffscreen,
                       "drawContour2D reuses cached GPU layer across 1-ULP pan jitter and early-outs when offscreen");
             }
@@ -9196,7 +9196,7 @@ int main(int argc, char** argv) { // keel-lint: ignore
                 FigureCanvas fc;
                 FigureCanvasOptions opts;
                 opts.showToolbar = false;
-                opts.host = &host;
+                opts.host = host;
                 const Vec2 sz{800.0f, 600.0f};
                 ui.SetCurrentTime(0.0);
                 ui.BeginFrame(sz, 1.0f);
@@ -9293,11 +9293,11 @@ int main(int argc, char** argv) { // keel-lint: ignore
                 }
                 return false;
             }
-            bool IsCachedLayerValidScaled(keel::u64 k, keel::u64 h, keel::u32* outW, keel::u32* outH) const noexcept override {
+            bool IsCachedLayerValidScaled(keel::u64 k, keel::u64 h, keel::ValueSink<keel::u32> outW, keel::ValueSink<keel::u32> outH) const noexcept override {
                 for (const auto& r : layers) {
                     if (r.key == k && r.hash == h && r.size.x > 0.5f && r.size.y > 0.5f) {
-                        if (outW) *outW = keel::as<keel::u32>(keel::max(1, keel::round_i32(r.size.x)));
-                        if (outH) *outH = keel::as<keel::u32>(keel::max(1, keel::round_i32(r.size.y)));
+                        outW.set(keel::as<keel::u32>(keel::max(1, keel::round_i32(r.size.x))));
+                        outH.set(keel::as<keel::u32>(keel::max(1, keel::round_i32(r.size.y))));
                         return true;
                     }
                 }
@@ -9388,15 +9388,15 @@ int main(int argc, char** argv) { // keel-lint: ignore
 
             PlotSurfaceCache sCache{};
             ResizeGpuSpyCanvas sGpu;
-            MatrixContourRenderer::DrawScatterAndQuiverSeries(sGpu, sAx, sst, sBox, &sCache, 1u);
+            MatrixContourRenderer::DrawScatterAndQuiverSeries(sGpu, sAx, sst, sBox, sCache, 1u);
             sst.xLo = -45.0; sst.xHi = 55.0 + 1e-13;
-            MatrixContourRenderer::DrawScatterAndQuiverSeries(sGpu, sAx, sst, sBox, &sCache, 1u);
+            MatrixContourRenderer::DrawScatterAndQuiverSeries(sGpu, sAx, sst, sBox, sCache, 1u);
             Check(sGpu.bakeCount == 1u && sGpu.drawCachedCount == 2u,
                   "Dense 2D Scatter bakes retained GPU layer once and reuses across pan with ULP jitter");
 
             ResizeGpuSpyCanvas sCpu;
             sCpu.allowRetained = false;
-            MatrixContourRenderer::DrawScatterAndQuiverSeries(sCpu, sAx, sst, sBox, &sCache, 1u);
+            MatrixContourRenderer::DrawScatterAndQuiverSeries(sCpu, sAx, sst, sBox, sCache, 1u);
             Check(sCpu.bakeCount == 0u && sCpu.drawCachedCount == 0u && (sCpu.drawPathCount + sCpu.drawRoundRectCount) >= 100u,
                   "Dense 2D Scatter falls back cleanly to direct CPU marker drawing without retained GPU layer");
         }
@@ -9602,24 +9602,24 @@ int main(int argc, char** argv) { // keel-lint: ignore
 
             PlotSurfaceCache pCache{};
             ResizeGpuSpyCanvas pGpu;
-            MatrixContourRenderer::DrawMatrixAndContourSeries(pGpu, pAx, pst, pBox, Color(255u, 255u, 255u, 255u), &pCache, 1u);
+            MatrixContourRenderer::DrawMatrixAndContourSeries(pGpu, pAx, pst, pBox, Color(255u, 255u, 255u, 255u), pCache, 1u);
             pGpu.ResetCounts();
             pst.xLo = 0.5; pst.xHi = 20.5;
-            MatrixContourRenderer::DrawMatrixAndContourSeries(pGpu, pAx, pst, pBox, Color(255u, 255u, 255u, 255u), &pCache, 1u);
+            MatrixContourRenderer::DrawMatrixAndContourSeries(pGpu, pAx, pst, pBox, Color(255u, 255u, 255u, 255u), pCache, 1u);
             Check(pGpu.bakeCount == 0u && pGpu.drawCachedCount == 1u && pGpu.drawPathCount == 0u,
                   "Dense 2D Patch reuses retained GPU layer across pan with zero CPU DrawPath calls");
 
             pGpu.ResetCounts();
             pCache.allowScaledLayerReuse = true;
             pBox.plotRect = Rect(10.0f, 10.0f, 440.0f, 330.0f);
-            MatrixContourRenderer::DrawMatrixAndContourSeries(pGpu, pAx, pst, pBox, Color(255u, 255u, 255u, 255u), &pCache, 1u);
+            MatrixContourRenderer::DrawMatrixAndContourSeries(pGpu, pAx, pst, pBox, Color(255u, 255u, 255u, 255u), pCache, 1u);
             pCache.allowScaledLayerReuse = false;
             Check(pGpu.bakeCount == 0u && pGpu.drawScaledCount == 1u,
                   "Dense 2D Patch reuses scaled GPU layer during live resize");
 
             ResizeGpuSpyCanvas pCpu;
             pCpu.allowRetained = false;
-            MatrixContourRenderer::DrawMatrixAndContourSeries(pCpu, pAx, pst, pBox, Color(255u, 255u, 255u, 255u), &pCache, 1u);
+            MatrixContourRenderer::DrawMatrixAndContourSeries(pCpu, pAx, pst, pBox, Color(255u, 255u, 255u, 255u), pCache, 1u);
             Check(pCpu.bakeCount == 0u && pCpu.drawPathCount >= 100u,
                   "Dense 2D Patch falls back cleanly to CPU DrawPath without retained GPU layer");
 
@@ -9664,21 +9664,21 @@ int main(int argc, char** argv) { // keel-lint: ignore
 
             PlotSurfaceCache stCache{};
             ResizeGpuSpyCanvas stGpu;
-            StatisticalRenderer::DrawStatisticalSeries(stGpu, stAx, stState, stBox, Color(255u, 255u, 255u, 255u), &stCache, 1u);
+            StatisticalRenderer::DrawStatisticalSeries(stGpu, stAx, stState, stBox, Color(255u, 255u, 255u, 255u), stCache, 1u);
             Check(stGpu.bakeCount == 2u && stGpu.drawCachedCount == 2u,
                   "StatisticalRenderer bakes retained GPU layers for dense Histogram2 and Histogram");
 
             stGpu.ResetCounts();
             stCache.allowScaledLayerReuse = true;
             stBox.plotRect = Rect(10.0f, 10.0f, 450.0f, 330.0f);
-            StatisticalRenderer::DrawStatisticalSeries(stGpu, stAx, stState, stBox, Color(255u, 255u, 255u, 255u), &stCache, 1u);
+            StatisticalRenderer::DrawStatisticalSeries(stGpu, stAx, stState, stBox, Color(255u, 255u, 255u, 255u), stCache, 1u);
             stCache.allowScaledLayerReuse = false;
             Check(stGpu.bakeCount == 0u && stGpu.drawScaledCount == 2u,
                   "StatisticalRenderer reuses scaled GPU layers for Histogram2 and Histogram during live resize");
 
             ResizeGpuSpyCanvas stCpu;
             stCpu.allowRetained = false;
-            StatisticalRenderer::DrawStatisticalSeries(stCpu, stAx, stState, stBox, Color(255u, 255u, 255u, 255u), &stCache, 1u);
+            StatisticalRenderer::DrawStatisticalSeries(stCpu, stAx, stState, stBox, Color(255u, 255u, 255u, 255u), stCache, 1u);
             Check(stCpu.bakeCount == 0u && stCpu.drawRoundRectCount >= 200u,
                   "StatisticalRenderer falls back cleanly to CPU DrawRoundRect without retained GPU layer");
         }
@@ -9714,13 +9714,13 @@ int main(int argc, char** argv) { // keel-lint: ignore
 
             PlotSurfaceCache lCache{};
             ResizeGpuSpyCanvas lGpu;
-            Cartesian2DRenderer::DrawSignalSeries(lGpu, lAx, lst, lBox, Color(255u, 255u, 255u, 255u), &lCache, 1u);
+            Cartesian2DRenderer::DrawSignalSeries(lGpu, lAx, lst, lBox, Color(255u, 255u, 255u, 255u), lCache, 1u);
             lGpu.ResetCounts();
             lCache.allowScaledLayerReuse = true;
             lBox.plotRect = Rect(10.0f, 10.0f, 660.0f, 300.0f);
-            Cartesian2DRenderer::DrawSignalSeries(lGpu, lAx, lst, lBox, Color(255u, 255u, 255u, 255u), &lCache, 1u);
+            Cartesian2DRenderer::DrawSignalSeries(lGpu, lAx, lst, lBox, Color(255u, 255u, 255u, 255u), lCache, 1u);
             lBox.plotRect = Rect(10.0f, 10.0f, 720.0f, 300.0f);
-            Cartesian2DRenderer::DrawSignalSeries(lGpu, lAx, lst, lBox, Color(255u, 255u, 255u, 255u), &lCache, 1u);
+            Cartesian2DRenderer::DrawSignalSeries(lGpu, lAx, lst, lBox, Color(255u, 255u, 255u, 255u), lCache, 1u);
             lCache.allowScaledLayerReuse = false;
             Check(lGpu.bakeCount == 0u && lGpu.drawScaledCount == 2u,
                   "Sub-windowed deep-zoom 1D signal reuses scaled GPU layer during live resize with zero re-bakes");
@@ -9750,13 +9750,13 @@ int main(int argc, char** argv) { // keel-lint: ignore
 
             PlotSurfaceCache scCache{};
             ResizeGpuSpyCanvas scGpu;
-            MatrixContourRenderer::DrawScatterAndQuiverSeries(scGpu, scAx, scst, scBox, &scCache, 1u);
+            MatrixContourRenderer::DrawScatterAndQuiverSeries(scGpu, scAx, scst, scBox, scCache, 1u);
             scGpu.ResetCounts();
             scCache.allowScaledLayerReuse = true;
             scBox.plotRect = Rect(10.0f, 10.0f, 660.0f, 300.0f);
-            MatrixContourRenderer::DrawScatterAndQuiverSeries(scGpu, scAx, scst, scBox, &scCache, 1u);
+            MatrixContourRenderer::DrawScatterAndQuiverSeries(scGpu, scAx, scst, scBox, scCache, 1u);
             scBox.plotRect = Rect(10.0f, 10.0f, 720.0f, 300.0f);
-            MatrixContourRenderer::DrawScatterAndQuiverSeries(scGpu, scAx, scst, scBox, &scCache, 1u);
+            MatrixContourRenderer::DrawScatterAndQuiverSeries(scGpu, scAx, scst, scBox, scCache, 1u);
             scCache.allowScaledLayerReuse = false;
             Check(scGpu.bakeCount == 0u && scGpu.drawScaledCount == 2u,
                   "Sub-windowed deep-zoom 2D Scatter reuses scaled GPU layer during live resize with zero re-bakes");

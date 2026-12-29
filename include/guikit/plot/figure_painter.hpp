@@ -4,6 +4,7 @@
 #include "guikit/core/geometry.hpp"
 #include "guikit/plot/plot_types.hpp"
 #include "keel/core.h"
+#include "keel/optional.h"
 
 namespace guikit::plot {
 
@@ -26,7 +27,7 @@ public:
         Color figBg,
         bool isActive = false,
         Color activeAccent = Color(0u, 122u, 204u, 220u),
-        PlotSurfaceCache* surfaceCache = nullptr
+        keel::Optional<PlotSurfaceCache&> surfaceCache = keel::kNullOpt
     );
 
     static void PaintFigureAnnotations(
@@ -44,7 +45,7 @@ public:
         Rect superTitleRect,
         keel::i32 activeAxesId = -1,
         Color activeAccent = Color(0u, 122u, 204u, 220u),
-        PlotSurfaceCache* surfaceCache = nullptr
+        keel::Optional<PlotSurfaceCache&> surfaceCache = keel::kNullOpt
     );
 
     /// Renders a pre-finalized scene preview into `bounds` without re-running `SceneFinalizer`.
@@ -52,7 +53,7 @@ public:
         ICanvas& canvas,
         Rect bounds,
         const FigureSceneView& finalizedScene,
-        PlotSurfaceCache* surfaceCache = nullptr
+        keel::Optional<PlotSurfaceCache&> surfaceCache = keel::kNullOpt
     );
 
     /// Renders a static vector preview of `rawScene` into `bounds` (used by gallery thumbnails & tests).
@@ -60,7 +61,7 @@ public:
         ICanvas& canvas,
         Rect bounds,
         const FigureSceneView& rawScene,
-        PlotSurfaceCache* surfaceCache = nullptr
+        keel::Optional<PlotSurfaceCache&> surfaceCache = keel::kNullOpt
     );
 };
 

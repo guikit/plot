@@ -5,6 +5,7 @@
 #include "guikit/style/state_color.hpp"
 #include "keel/core.h"
 #include "keel/function.h"
+#include "keel/optional.h"
 #include "keel/string.h"
 
 namespace guikit::plot {
@@ -34,8 +35,8 @@ struct FigureToolbarCallbacks {
 struct FigureToolbarOptions {
     bool hostConnected = true;
     bool hasActiveFigure = true;
-    const FigureSceneView* scene = nullptr;
-    const AxesSceneView* activeAxes = nullptr;
+    keel::Optional<const FigureSceneView&> scene = keel::kNullOpt;
+    keel::Optional<const AxesSceneView&> activeAxes = keel::kNullOpt;
     bool anyAxes3D = false;
     PlotTool activeTool = PlotTool::Pan;
     bool hasActiveViewOverride = false;

@@ -12,6 +12,7 @@
 #include "keel/array.h"
 #include "keel/core.h"
 #include "keel/function.h"
+#include "keel/optional.h"
 #include "keel/smart_ptr.h"
 #include "keel/string.h"
 
@@ -30,7 +31,7 @@ struct FigureCanvasOptions {
     AxisSize width{SizeMode::Stretch};
     AxisSize height{SizeMode::Stretch};
     Border border{};
-    IFigureHost* host = nullptr;
+    keel::Optional<IFigureHost&> host = keel::kNullOpt;
 
     /// Optional extra context-menu / chrome callbacks injected by `FiguresExplorer` or callers.
     keel::Function<void()> onShowAllSubplots{};
@@ -96,19 +97,19 @@ public:
     [[nodiscard]] keel::ArrayRef<ResolvedAxesBox> LayoutBoxes() const noexcept { return m_layoutBoxes; }
     [[nodiscard]] keel::ArrayRef<PlotDataTip> PinnedDataTips() const noexcept { return m_pinnedTips; }
 
-    void RestoreAxesAutoView(const FigureSceneView& scene, keel::i32 axesId, IFigureHost* host = nullptr);
-    void RestoreSingleAxisAutoView(const FigureSceneView& scene, keel::i32 axesId, keel::u8 axisMask, IFigureHost* host = nullptr);
-    void SetAxesAutoFitMask(const FigureSceneView& scene, keel::i32 axesId, keel::u8 mask, IFigureHost* host = nullptr);
-    void ToggleAxesAutoFit(const FigureSceneView& scene, keel::i32 axesId, keel::u8 axisBit, IFigureHost* host = nullptr);
-    void ApplyHistoryStep(const FigureSceneView& scene, bool forward, IFigureHost* host = nullptr);
-    void ApplyStepZoom(const FigureSceneView& scene, keel::f64 factor, IFigureHost* host = nullptr);
-    void TriggerExportDialog(Context& ui, const FigureSceneView& rawScene, ExportFormat fmt, IFigureHost* host = nullptr, keel::StringRef defaultDir = {});
+    void RestoreAxesAutoView(const FigureSceneView& scene, keel::i32 axesId, keel::Optional<IFigureHost&> host = keel::kNullOpt);
+    void RestoreSingleAxisAutoView(const FigureSceneView& scene, keel::i32 axesId, keel::u8 axisMask, keel::Optional<IFigureHost&> host = keel::kNullOpt);
+    void SetAxesAutoFitMask(const FigureSceneView& scene, keel::i32 axesId, keel::u8 mask, keel::Optional<IFigureHost&> host = keel::kNullOpt);
+    void ToggleAxesAutoFit(const FigureSceneView& scene, keel::i32 axesId, keel::u8 axisBit, keel::Optional<IFigureHost&> host = keel::kNullOpt);
+    void ApplyHistoryStep(const FigureSceneView& scene, bool forward, keel::Optional<IFigureHost&> host = keel::kNullOpt);
+    void ApplyStepZoom(const FigureSceneView& scene, keel::f64 factor, keel::Optional<IFigureHost&> host = keel::kNullOpt);
+    void TriggerExportDialog(Context& ui, const FigureSceneView& rawScene, ExportFormat fmt, keel::Optional<IFigureHost&> host = keel::kNullOpt, keel::StringRef defaultDir = {});
 
     [[nodiscard]] bool ExportToFile(
         const FigureSceneView& rawScene,
         ExportFormat fmt,
         keel::StringRef filePath,
-        IFigureHost* host = nullptr,
+        keel::Optional<IFigureHost&> host = keel::kNullOpt,
         keel::u32 widthPx = 1400u,
         keel::u32 heightPx = 980u,
         keel::i32 focusedAxesId = -2
@@ -138,9 +139,9 @@ private:
     bool ApplyAutoFitToState(const AxesSceneView& ax, AxesInteractiveState& st) const noexcept;
     void SyncStatesFromScene(const FigureSceneView& scene);
     void PropagateLinkedAxes(const FigureSceneView& scene, const AxesSceneView& srcAx, const AxesInteractiveState& srcSt);
-    void EmitViewportOverrides(const FigureSceneView& scene, IFigureHost* host);
-    void CommitLimits(const FigureSceneView& scene, AxesInteractiveState& st, const AxesSceneView& ax, IFigureHost* host, keel::u8 axisMask = kAxisMaskAll);
-    void CommitView3D(const FigureSceneView& scene, AxesInteractiveState& st, IFigureHost* host);
+    void EmitViewportOverrides(const FigureSceneView& scene, keel::Optional<IFigureHost&> host);
+    void CommitLimits(const FigureSceneView& scene, AxesInteractiveState& st, const AxesSceneView& ax, keel::Optional<IFigureHost&> host, keel::u8 axisMask = kAxisMaskAll);
+    void CommitView3D(const FigureSceneView& scene, AxesInteractiveState& st, keel::Optional<IFigureHost&> host);
     void CancelPendingWheelCommit(keel::i32 axesId = -1) noexcept;
 
     struct FigureLocalStyleState {

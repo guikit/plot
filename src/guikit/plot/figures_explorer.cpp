@@ -840,7 +840,7 @@ void FiguresExplorer::Render(
             copts.width = SizeMode::Stretch;
             copts.height = SizeMode::Stretch;
             copts.border = Border{.width = 0.0f, .radius = 0.0f};
-            copts.host = &host;
+            copts.host = host;
             copts.onShowAllSubplots = [&]() { ClearFocusedSubplot(); };
             copts.onFocusSubplot = [&](keel::i32 aid) { FocusSubplot(aid); };
             copts.onOpenOverview = [&]() { OpenOverview(); };
