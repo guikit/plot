@@ -2673,7 +2673,8 @@ void TestFiguresGalleryResetMenuAndCardReset() {
     });
     drv.Settle(2u);
 
-    Check(drv.Exists("Reset"), "FiguresGallery renders unified Reset menu button");
+    Check(drv.Exists("Reset All"), "FiguresGallery renders right-aligned Reset All button");
+    Check(!drv.Exists("Reset"), "Legacy Reset dropdown removed from FiguresGallery");
     Check(gallery.IsLayoutAtDefaults(), "FiguresGallery starts at default layout");
 
     auto& f1 = host.AddFigure("Alpha");
@@ -2699,19 +2700,26 @@ void TestFiguresGalleryResetMenuAndCardReset() {
     drv.Settle(2u);
     Check(!gallery.IsLayoutAtDefaults(), "FiguresGallery reports non-default layout after changes");
 
-    // Reset Layout via Reset dropdown
-    Check(drv.Click("Reset"), "Clicking Reset opens dropdown menu");
-    drv.Settle(2u);
-    Check(drv.Exists("Reset Layout"), "Reset menu exposes Reset Layout");
-    Check(drv.Exists("Reset All Figures"), "Reset menu exposes Reset All Figures");
-    Check(drv.Click("Reset Layout"), "Clicking Reset Layout succeeds");
+    // Programmatic ResetLayout() restores default gallery layout
+    gallery.ResetLayout();
     drv.Settle(2u);
 
-    Check(gallery.Columns() == 2u, "Reset Layout restores default 2x columns");
-    Check(gallery.AspectRatio() == PreviewAspect::Widescreen16x9, "Reset Layout restores 16:9 aspect");
-    Check(gallery.FilterText().empty(), "Reset Layout clears filter query");
-    Check(gallery.IsFigureExpanded(f1.figNodeId), "Reset Layout expands collapsed cards");
-    Check(gallery.IsLayoutAtDefaults(), "FiguresGallery reports defaults after Reset Layout");
+    Check(gallery.Columns() == 2u, "ResetLayout restores default 2x columns");
+    Check(gallery.AspectRatio() == PreviewAspect::Widescreen16x9, "ResetLayout restores 16:9 aspect");
+    Check(gallery.FilterText().empty(), "ResetLayout clears filter query");
+    Check(gallery.IsFigureExpanded(f1.figNodeId), "ResetLayout expands collapsed cards");
+    Check(gallery.IsLayoutAtDefaults(), "FiguresGallery reports defaults after ResetLayout");
+
+    // Verify right-aligned toolbar positioning & uniform control height: Reset All sits to the right of left controls (16:9)
+    {
+        const guikit::Rect colR = drv.GetBounds("2x");
+        const guikit::Rect aspR = drv.GetBounds("16:9");
+        const guikit::Rect rstR = drv.GetBounds("Reset All");
+        Check(aspR.w > 1.0f && rstR.w > 1.0f && rstR.x > aspR.Right() + 40.0f,
+              "Reset All button is right-aligned past Spacer");
+        Check(keel::abs(aspR.h - rstR.h) <= 0.5f && keel::abs(colR.h - rstR.h) <= 0.5f,
+              "FiguresGallery Header toolbar controls share uniform theme height");
+    }
 
     // Apply style overrides to both figures
     FigureStylePatch tp;
@@ -2749,10 +2757,8 @@ void TestFiguresGalleryResetMenuAndCardReset() {
     Check(resetEvents.size() == 1u && resetEvents[0u] == f1.figNodeId,
           "onFigureReset fired with f1 nodeId for card reset");
 
-    // Reset All Figures via Reset dropdown
-    Check(drv.Click("Reset"), "Re-opening Reset menu succeeds");
-    drv.Settle(2u);
-    Check(drv.Click("Reset All Figures"), "Clicking Reset All Figures succeeds");
+    // Reset All Figures via direct right-aligned Reset All button
+    Check(drv.Click("Reset All"), "Clicking Reset All button succeeds");
     drv.Settle(2u);
 
     {
@@ -2764,6 +2770,36 @@ void TestFiguresGalleryResetMenuAndCardReset() {
     }
     Check(resetEvents.size() == 2u && resetEvents[1u] == kAllAxesScope,
           "onFigureReset fired with kAllAxesScope for Reset All Figures");
+
+    // Verify solver-driven Frame-0 AutoCompact in compactLayout: wide shows text, narrow collapses to compactIcon
+    {
+        FiguresGallery compactGal;
+        compactGal.SetColumns(1u);
+        FiguresGalleryOptions compactOpts;
+        compactOpts.compactLayout = true;
+        compactOpts.allowCloseFigure = true;
+
+        guikit::TestDriver wideDrv({360.0f, 400.0f});
+        wideDrv.Mount([&](guikit::Context& ui) {
+            compactGal.Render(ui, host, compactOpts);
+        });
+        wideDrv.Settle(1u);
+        Check(wideDrv.Exists("Reset All") && wideDrv.Exists("Close All"),
+              "Wide compact FiguresGallery shows full Reset All and Close All labels on Frame 0");
+        const guikit::Rect cAspR = wideDrv.GetBounds("16:9");
+        const guikit::Rect cRstR = wideDrv.GetBounds("Reset All");
+        const guikit::Rect cClsR = wideDrv.GetBounds("Close All");
+        Check(keel::abs(cAspR.h - cRstR.h) <= 0.5f && keel::abs(cRstR.h - cClsR.h) <= 0.5f,
+              "FiguresGallery Inline toolbar controls share uniform theme height");
+
+        guikit::TestDriver narrowDrv({230.0f, 400.0f});
+        narrowDrv.Mount([&](guikit::Context& ui) {
+            compactGal.Render(ui, host, compactOpts);
+        });
+        narrowDrv.Settle(1u);
+        Check(!narrowDrv.Exists("Reset All") && !narrowDrv.Exists("Close All"),
+              "Narrow compact FiguresGallery solver-compacts Reset All and Close All to icon-only on Frame 0");
+    }
 }
 
 void TestSunkenViewportWellInRecessedThemes() {

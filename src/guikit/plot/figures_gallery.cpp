@@ -1,7 +1,6 @@
 #include "guikit/plot/figures_gallery.hpp"
 
 #include "guikit/actions/button.hpp"
-#include "guikit/actions/menu_button.hpp"
 #include "guikit/display/canvas_widget.hpp"
 #include "guikit/display/empty_state.hpp"
 #include "guikit/graphics/draw_list.hpp"
@@ -357,7 +356,7 @@ void FiguresGallery::Render(
                ContainsIgnoreCase(fs.name.as_ref(), q);
     };
 
-    auto emitControls = [&]() {
+    auto emitControls = [&](ToolbarScope& tb) {
         Response filterRes{};
         if (!opts.compactLayout) {
             InputFieldOptions filterOpts;
@@ -365,7 +364,7 @@ void FiguresGallery::Render(
             filterOpts.prefix = Icon::Search();
             filterOpts.clearable = true;
             filterOpts.blurOnCancel = m_filter.empty();
-            filterOpts.size = UiSize::Xs;
+            filterOpts.size = UiSize::Sm;
             filterOpts.width = 200.0f;
             filterRes = InputField(ui, m_filter, filterOpts);
             if (m_clearFilterEditBuffer) {
@@ -381,37 +380,8 @@ void FiguresGallery::Render(
             }
         }
 
-        const bool layoutAtDefaults = IsLayoutAtDefaults();
         const bool hasOpenFigures = connected && !allFigs.empty();
-        const UiSize btnSize = opts.compactLayout ? UiSize::Xs : UiSize::Sm;
-        const AxisSize btnHeight = opts.compactLayout ? AxisSize(21.0f) : AxisSize{};
-        if (auto resetMenu = MenuButton(ui, {
-            .text = "Reset",
-            .tooltip = "Reset gallery layout or restore all figures to script defaults",
-            .disabled = layoutAtDefaults && !hasOpenFigures,
-            .size = btnSize,
-            .height = btnHeight,
-            .style = ButtonStyle::Default,
-        }, {.minWidth = 184.0f, .size = UiSize::Sm})) {
-            if (resetMenu.Item("Reset Layout", {.disabled = layoutAtDefaults})) {
-                ResetLayout();
-                if (filterRes.id.IsValid()) {
-                    ui.SetTextEditBuffer(filterRes.id, "");
-                    ui.SetTextEditCursor(filterRes.id, 0u, 0u);
-                    m_clearFilterEditBuffer = false;
-                }
-                ui.RequestRepaint(2);
-            }
-            if (resetMenu.Item("Reset All Figures", {.disabled = !hasOpenFigures})) {
-                for (keel::usize i = 0u; i < allFigs.size(); ++i) {
-                    resetFigureToBaseline(allFigs[i].nodeId);
-                }
-                if (opts.onFigureReset) {
-                    opts.onFigureReset(kAllAxesScope);
-                }
-                ui.RequestRepaint(2);
-            }
-        }
+        const UiSize ctrlSize = UiSize::Dp(theme.GetSelect(UiSize::Sm).defaultHeight);
 
         static constexpr keel::StringRef kColLabels[4] = {"1x", "2x", "3x", "4x"};
         keel::usize colIdx = keel::clamp<keel::usize>(keel::as<keel::usize>(m_columns - 1u), 0u, 3u);
@@ -449,13 +419,12 @@ void FiguresGallery::Render(
                 }
             }
 
-            const Response collapseRes = Button(ui, {
+            const Response collapseRes = tb.Action({
                 .icon = Icon::CollapseAll(),
                 .square = true,
                 .tooltip = "Collapse all figures",
                 .disabled = !connected || !hasMatchingFigures || !anyExpanded,
-                .size = btnSize,
-                .height = btnHeight,
+                .size = ctrlSize,
                 .style = ButtonStyle::Default
             });
             m_lastCollapseAllRect = collapseRes.rect;
@@ -468,13 +437,12 @@ void FiguresGallery::Render(
                 ui.RequestRepaint(2);
             }
 
-            const Response expandRes = Button(ui, {
+            const Response expandRes = tb.Action({
                 .icon = Icon::ExpandAll(),
                 .square = true,
                 .tooltip = "Expand all figures",
                 .disabled = !connected || !hasMatchingFigures || !anyCollapsed,
-                .size = btnSize,
-                .height = btnHeight,
+                .size = ctrlSize,
                 .style = ButtonStyle::Default
             });
             m_lastExpandAllRect = expandRes.rect;
@@ -491,16 +459,15 @@ void FiguresGallery::Render(
             m_lastExpandAllRect = {};
         }
 
-        Spacer(ui);
+        tb.Spacer();
 
         if (opts.showCreateButton) {
-            if (Button(ui, {
+            if (tb.Action({
                 .icon = Icon::Plus(),
                 .square = true,
                 .tooltip = "New figure",
                 .disabled = !connected,
-                .size = btnSize,
-                .height = btnHeight,
+                .size = ctrlSize,
                 .style = ButtonStyle::Ghost
             })) {
                 if (opts.onCreateFigure) opts.onCreateFigure();
@@ -508,17 +475,31 @@ void FiguresGallery::Render(
             }
         }
 
+        if (tb.Action({
+            .text = UiText("Reset All", TextRole::LabelMedium),
+            .tooltip = "Reset all figures to initial script defaults",
+            .disabled = !hasOpenFigures,
+            .size = ctrlSize,
+            .style = ButtonStyle::Default,
+            .compactIcon = Icon::Refresh()
+        })) {
+            for (keel::usize i = 0u; i < allFigs.size(); ++i) {
+                resetFigureToBaseline(allFigs[i].nodeId);
+            }
+            if (opts.onFigureReset) {
+                opts.onFigureReset(kAllAxesScope);
+            }
+            ui.RequestRepaint(2);
+        }
+
         if (opts.allowCloseFigure) {
-            const bool iconOnlyCloseAll = opts.compactLayout && effectiveContentW > 24.0f && effectiveContentW < 252.0f;
-            if (Button(ui, {
-                .text = iconOnlyCloseAll ? keel::StringRef{} : keel::StringRef("Close All"),
-                .icon = iconOnlyCloseAll ? Icon::Close() : Icon{},
-                .square = iconOnlyCloseAll,
+            if (tb.Action({
+                .text = UiText("Close All", TextRole::LabelMedium),
                 .tooltip = "Close all open figures",
                 .disabled = !hasOpenFigures,
-                .size = btnSize,
-                .height = btnHeight,
-                .style = ButtonStyle::Default
+                .size = ctrlSize,
+                .style = ButtonStyle::Default,
+                .compactIcon = Icon::Close()
             })) {
                 pendingCloseAll = true;
             }
@@ -541,25 +522,20 @@ void FiguresGallery::Render(
         .height = SizeMode::Stretch
     })) {
         // ── 1. Controls bar ────────────────────────────────────────────────
-        if (opts.compactLayout) {
-            if (auto barRow = Row(ui, {
-                .gap = 2.0f,
-                .align = Alignment::Center,
-                .width = SizeMode::Stretch
-            })) {
-                emitControls();
-            }
-        } else {
-            if (auto tb = Toolbar(ui, {
-                .style = ToolbarStyle::Header,
-                .overflow = ToolbarOverflow::Clip,
-                .gap = 6.0f,
-                .padding = Padding::Symmetric(10.0f, 0.0f),
-                .border = Border{.width = sunkenGalleryViewport ? 0.0f : 1.0f, .radius = 0.0f},
-                .size = UiSize::Sm
-            })) {
-                emitControls();
-            }
+        const UiSize inlineTbSize = UiSize::Dp(theme.GetSelect(UiSize::Sm).defaultHeight);
+        if (auto tb = Toolbar(ui, {
+            .style = opts.compactLayout ? ToolbarStyle::Inline : ToolbarStyle::Header,
+            .overflow = ToolbarOverflow::AutoCompact,
+            .gap = opts.compactLayout ? theme.GetMetrics(UiSize::Sm).lineGap : theme.GetGap(UiSize::Sm),
+            .padding = opts.compactLayout
+                ? keel::Optional<Padding>(keel::kNullOpt)
+                : keel::Optional<Padding>(Padding::Symmetric(10.0f, 0.0f)),
+            .border = opts.compactLayout
+                ? Border{.width = 0.0f, .radius = 0.0f}
+                : Border{.width = sunkenGalleryViewport ? 0.0f : 1.0f, .radius = 0.0f},
+            .size = opts.compactLayout ? inlineTbSize : UiSize::Sm
+        })) {
+            emitControls(tb);
         }
 
         // ── 2. Scrollable Multi-Column Live Thumbnail Grid ─────────────────
@@ -1014,11 +990,12 @@ void FiguresGallery::Render(
                                     });
                                 } else {
                                     Id headerFocusId{};
+                                    const keel::f32 cardHdrH = theme.GetMetrics(UiSize::Xs).defaultHeight;
                                     if (auto hdr = Row(ui, {
                                         .gap = 4.0f,
                                         .align = Alignment::Center,
                                         .width = SizeMode::Stretch,
-                                        .height = 22.0f
+                                        .height = cardHdrH
                                     })) {
                                         entry->lastHeaderRect = hdr.GetBounds();
                                         const keel::StringRef titleView = ui.AllocString(titleStr.as_ref());
@@ -1028,7 +1005,7 @@ void FiguresGallery::Render(
                                         const keel::f32 hdrFontEst = theme.ResolveFontSize(TextRole::LabelSmall, UiSize::Sm);
                                         const keel::f32 hdrBadgeFontEst = keel::max(9.5f, hdrFontEst - 0.5f);
                                         const keel::f32 estHdrW = (entry->lastHeaderRect.w > 8.0f) ? entry->lastHeaderRect.w : canvasW;
-                                        const keel::f32 closeReserve = opts.allowCloseFigure ? 24.0f : 0.0f;
+                                        const keel::f32 closeReserve = opts.allowCloseFigure ? (cardHdrH + 4.0f) : 0.0f;
                                         const keel::f32 badgeReserve = badgeView.empty()
                                             ? 0.0f
                                             : (TextUtil::MeasureWidth(badgeView, hdrBadgeFontEst) + 15.0f);
@@ -1040,7 +1017,7 @@ void FiguresGallery::Render(
                                         const Response hdrHitRes = CanvasWidget(
                                             ui,
                                             {
-                                                .intrinsicSize = {60.0f, 22.0f},
+                                                .intrinsicSize = {60.0f, cardHdrH},
                                                 .focusable = opts.selectable,
                                                 .clip = true,
                                                 .cursor = CursorType::Default,
@@ -1048,7 +1025,7 @@ void FiguresGallery::Render(
                                                 .tooltip = titleTruncated ? UiText(titleStr.as_ref()) : UiText{},
                                                 .size = UiSize::Sm,
                                                 .width = SizeMode::Stretch,
-                                                .height = 22.0f
+                                                .height = cardHdrH
                                             },
                                             [titleView, badgeView](ICanvas& canvas, Rect bounds, const Response& /*state*/, const UiTheme& th) {
                                                 const keel::f32 titleFont = th.ResolveFontSize(TextRole::LabelSmall, UiSize::Sm);
