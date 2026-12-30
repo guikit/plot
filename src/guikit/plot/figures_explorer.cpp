@@ -209,6 +209,7 @@ void FiguresExplorer::ResetNavigationSession() noexcept {
     m_sceneArena.reset();
     m_gallery.ClearTransientState();
     m_canvas.Reset();
+    m_uiPresenter.Reset();
 }
 
 void FiguresExplorer::Clear() noexcept {
@@ -228,6 +229,7 @@ void FiguresExplorer::Clear() noexcept {
     m_sceneArena.reset();
     m_gallery.Clear();
     m_canvas.Reset();
+    m_uiPresenter.Reset();
 }
 
 void FiguresExplorer::ResolvePendingSubplot(const FigureSceneView& scene, keel::ArrayRef<keel::usize> visualOrder) noexcept {
@@ -264,6 +266,7 @@ void FiguresExplorer::NotifyFigureReset(keel::i32 figId) noexcept {
     m_gallery.InvalidateFigureCache(figId);
     if (figId < 0 || figId == m_targetFigId || figId == m_canvas.LastFigureId()) {
         m_canvas.Reset();
+        m_uiPresenter.Reset();
     }
 }
 
@@ -822,6 +825,34 @@ void FiguresExplorer::Render(
             }
             if (auto sb = StatusBar(ui, {.size = UiSize::Sm})) {
                 sb.Segment({.text = "Ready", .dotColor = ui.GetTheme().GetSemanticAccent(UiVariant::Success), .priority = 10});
+                sb.Spacer();
+                if (!opts.windowMetricsText.empty()) {
+                    sb.Segment({.text = opts.windowMetricsText, .priority = -1});
+                }
+            }
+        } else if (figScene.isUiFigure || !figScene.uiNodes.empty()) {
+            UiFigurePresenterOptions uopts;
+            uopts.hostConnected = connected;
+            uopts.width = SizeMode::Stretch;
+            uopts.height = SizeMode::Stretch;
+            uopts.border = Border{.width = 0.0f, .radius = 0.0f};
+            uopts.host = host;
+            m_uiPresenter.Render(ui, figScene, uopts);
+
+            keel::String hostBanner = host.ConsumeStatusBanner();
+            if (!hostBanner.empty()) {
+                m_statusBanner = keel::move(hostBanner);
+            }
+            if (auto sb = StatusBar(ui, {.size = UiSize::Sm})) {
+                sb.Segment({
+                    .text = "UI App Ready",
+                    .dotColor = ui.GetTheme().GetSemanticAccent(UiVariant::Success),
+                    .priority = 10
+                });
+                if (!m_statusBanner.empty()) {
+                    sb.Separator();
+                    sb.Segment({.text = m_statusBanner.as_ref(), .priority = 9});
+                }
                 sb.Spacer();
                 if (!opts.windowMetricsText.empty()) {
                     sb.Segment({.text = opts.windowMetricsText, .priority = -1});

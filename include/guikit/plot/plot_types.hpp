@@ -452,9 +452,211 @@ struct AnnotationSceneView {
     bool fontItalic = false;
 };
 
+/// Widget taxonomy for modern App Designer UI figures hosted inside `FiguresExplorer` / `FigureExporter`.
+enum class UiWidgetKind : keel::u8 {
+    GridLayout = 0u,
+    Panel = 1u,
+    TabGroup = 2u,
+    Tab = 3u,
+    ButtonGroup = 4u,
+    Axes = 5u,
+    Button = 6u,
+    StateButton = 7u,
+    Label = 8u,
+    CheckBox = 9u,
+    RadioButton = 10u,
+    ToggleButton = 11u,
+    EditFieldText = 12u,
+    EditFieldNumeric = 13u,
+    TextArea = 14u,
+    DropDown = 15u,
+    ListBox = 16u,
+    Slider = 17u,
+    RangeSlider = 18u,
+    Spinner = 19u,
+    Switch = 20u,
+    ToggleSwitch = 21u,
+    RockerSwitch = 22u,
+    Lamp = 23u,
+    Hyperlink = 24u,
+    Html = 25u,
+    Table = 26u,
+    Tree = 27u,
+    CheckBoxTree = 28u,
+    TreeNode = 29u,
+    Image = 30u,
+    Menu = 31u,
+    ContextMenu = 32u,
+    Toolbar = 33u,
+    PushTool = 34u,
+    ToggleTool = 35u,
+};
+
+/// Track sizing mode for `UiGridLayout` rows and columns (fixed pixels, `'fit'`, `'Nx'` weight).
+enum class UiTrackMode : keel::u8 {
+    FixedPx = 0u,
+    Fit = 1u,
+    Weighted = 2u,
+};
+
+/// Single row or column track specification in a `UiGridLayout`.
+struct UiTrackView {
+    UiTrackMode mode = UiTrackMode::Weighted;
+    keel::f32 value = 1.0f;
+};
+
+/// Interactive widget / dialog event kind dispatched via `IFigureHost::DispatchUiEvent`.
+enum class UiEventKind : keel::u8 {
+    ButtonPush = 0u,
+    ToggleValue = 1u,
+    SetScalar = 2u,
+    ChangingScalar = 3u,
+    SetRange = 4u,
+    SetText = 5u,
+    ChangingText = 6u,
+    SelectIndex = 7u,
+    SelectTab = 8u,
+    SelectTreeNode = 9u,
+    ToggleTreeNodeCheck = 10u,
+    SetTreeNodeExpanded = 11u,
+    EditTableCell = 12u,
+    SelectTableCells = 13u,
+    MenuSelected = 14u,
+    ToolClicked = 15u,
+    ImageClicked = 16u,
+    DialogDismiss = 17u,
+    ProgressCancel = 18u,
+    CloseFigure = 19u,
+};
+
+/// Modal overlay kind attached to a UI figure (`uialert`, `uiconfirm`, `uiprogressdlg`).
+enum class UiDialogKind : keel::u8 {
+    Alert = 0u,
+    Confirm = 1u,
+    Progress = 2u,
+};
+
+/// Non-owning view of an active modal dialog overlay inside a UI figure.
+struct UiDialogView {
+    keel::u64 dialogId = 0u;
+    UiDialogKind kind = UiDialogKind::Alert;
+    keel::StringRef title{};
+    keel::StringRef message{};
+    keel::StringRef icon{};
+    keel::ArrayRef<keel::StringRef> options{};
+    keel::i32 defaultOption = 1;
+    keel::i32 cancelOption = 2;
+    keel::f64 progressValue = 0.0;
+    bool indeterminate = false;
+    bool cancelable = false;
+    keel::StringRef cancelText{};
+};
+
+/// Non-owning view of a single UI container, control, menu, tool, or embedded `uiaxes` slot.
+struct UiNodeView {
+    keel::i32 nodeId = -1;
+    keel::i32 parentId = -1;
+    UiWidgetKind kind = UiWidgetKind::Panel;
+    bool visible = true;
+    bool enabled = true;
+    bool editable = true;
+    bool borderOn = true;
+    bool scrollable = false;
+    bool multiselect = false;
+    bool wordWrap = true;
+    bool boolVal = false;
+    bool expanded = false;
+    bool checked = false;
+    bool separatorBefore = false;
+    bool fontBold = false;
+    bool fontItalic = false;
+    bool hasBgColor = false;
+    bool hasFgColor = false;
+    bool normalizedUnits = false;
+    keel::u8 hAlign = 0u;        // 0 = left, 1 = center, 2 = right
+    keel::u8 vAlign = 1u;        // 0 = top, 1 = center, 2 = bottom
+    keel::u8 orientation = 0u;   // 0 = horizontal, 1 = vertical
+    keel::u8 titlePosition = 0u; // 0 = lefttop, 1 = centertop, 2 = righttop
+
+    keel::f32 posLeft = 0.0f;    // 0-based px from parent client left (or [0..1] when normalizedUnits)
+    keel::f32 posBottom = 0.0f;  // 0-based px from parent client bottom (or [0..1] when normalizedUnits)
+    keel::f32 posWidth = 100.0f;
+    keel::f32 posHeight = 22.0f;
+
+    keel::i32 gridRowStart = 1;
+    keel::i32 gridRowEnd = 1;
+    keel::i32 gridColStart = 1;
+    keel::i32 gridColEnd = 1;
+    keel::f32 rowSpacing = 10.0f;
+    keel::f32 colSpacing = 10.0f;
+    keel::f32 padLeft = 10.0f;
+    keel::f32 padBottom = 10.0f;
+    keel::f32 padRight = 10.0f;
+    keel::f32 padTop = 10.0f;
+
+    keel::f32 fontSize = 12.0f;
+    keel::f64 scalarVal = 0.0;
+    keel::f64 scalarVal2 = 100.0;
+    keel::f64 minVal = 0.0;
+    keel::f64 maxVal = 100.0;
+    keel::f64 stepVal = 1.0;
+    keel::i32 selectedIndex1 = 1;
+    keel::i32 selectedNodeId = -1;
+    keel::i32 contextMenuId = -1;
+
+    Color bgColor{240u, 240u, 240u, 255u};
+    Color fgColor{38u, 38u, 38u, 255u};
+
+    keel::StringRef text{};
+    keel::StringRef title{};
+    keel::StringRef placeholder{};
+    keel::StringRef tooltip{};
+    keel::StringRef valueFormat{};
+    keel::StringRef url{};
+    keel::StringRef accelerator{};
+
+    keel::ArrayRef<UiTrackView> rowTracks{};
+    keel::ArrayRef<UiTrackView> colTracks{};
+    keel::ArrayRef<keel::StringRef> items{};
+    keel::ArrayRef<keel::i32> selectedIndices1{};
+
+    keel::u32 tableRows = 0u;
+    keel::u32 tableCols = 0u;
+    bool tableRowNumbered = true;
+    bool tableColumnSortable = false;
+    bool tableStriped = true;
+    keel::ArrayRef<keel::StringRef> tableColNames{};
+    keel::ArrayRef<keel::StringRef> tableRowNames{};
+    keel::ArrayRef<keel::f32> tableColWidths{};
+    keel::ArrayRef<keel::u8> tableColEditable{};
+    keel::ArrayRef<keel::StringRef> tableCells{};
+
+    keel::u32 imageWidth = 0u;
+    keel::u32 imageHeight = 0u;
+    keel::u8 imageScaleMethod = 0u; // 0 = fit, 1 = fill, 2 = stretch, 3 = none
+    keel::ArrayRef<keel::u32> imageAbgrPixels{};
+};
+
+/// Owning interactive UI event payload sent from `UiFigurePresenter` to `IFigureHost::DispatchUiEvent`.
+struct UiEventPayload {
+    UiEventKind kind = UiEventKind::ButtonPush;
+    keel::i32 figNodeId = -1;
+    keel::i32 nodeId = -1;
+    keel::u64 dialogId = 0u;
+    bool boolVal = false;
+    keel::i32 index1 = 1;
+    keel::i32 row1 = 1;
+    keel::i32 col1 = 1;
+    keel::f64 scalarVal = 0.0;
+    keel::f64 scalarVal2 = 0.0;
+    keel::String textVal{};
+    keel::Array<keel::i32> multiIndices1{};
+};
+
 /// Non-owning root view of a complete scientific figure scene (zero-copy over caller arrays or arena slices).
 struct FigureSceneView {
     bool ok = true;
+    bool isUiFigure = false;
     keel::StringRef errorMsg{};
     keel::i32 figNodeId = -1;
     keel::i32 figNumber = 1;
@@ -474,6 +676,8 @@ struct FigureSceneView {
     bool hasCustomSeriesPalette = false;
     keel::ArrayRef<AxesSceneView> axes{};
     keel::ArrayRef<AnnotationSceneView> annotations{};
+    keel::ArrayRef<UiNodeView> uiNodes{};
+    keel::ArrayRef<UiDialogView> uiDialogs{};
 };
 
 /// Lightweight metadata entry for a figure inside `FiguresGallery` and `FiguresExplorer`.

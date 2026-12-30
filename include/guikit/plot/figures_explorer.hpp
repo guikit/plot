@@ -8,6 +8,7 @@
 #include "guikit/plot/figures_gallery.hpp"
 #include "guikit/plot/i_figure_host.hpp"
 #include "guikit/plot/plot_types.hpp"
+#include "guikit/plot/ui_figure_presenter.hpp"
 #include "guikit/style/state_color.hpp"
 #include "keel/arena.h"
 #include "keel/array.h"
@@ -121,6 +122,7 @@ private:
 
     FiguresGallery m_gallery{2u};
     FigureCanvas m_canvas{};
+    UiFigurePresenter m_uiPresenter{};
     keel::Arena m_sceneArena{256u * 1024u};
 
     keel::Array<NavEntry> m_navStack{};

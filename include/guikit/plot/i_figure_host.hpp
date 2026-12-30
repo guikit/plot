@@ -99,6 +99,11 @@ public:
         keel::unused(figId, targetAxesId, patch);
     }
 
+    /// Dispatches an interactive UI component or modal dialog event from `UiFigurePresenter` to the engine host.
+    virtual void DispatchUiEvent(const UiEventPayload& ev) {
+        keel::unused(ev);
+    }
+
     virtual void SetActiveFigure(keel::i32 figId) {
         keel::unused(figId);
     }

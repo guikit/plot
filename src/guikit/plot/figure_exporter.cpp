@@ -5,6 +5,7 @@
 #include "guikit/plot/axes_layout.hpp"
 #include "guikit/plot/figure_painter.hpp"
 #include "guikit/plot/scene_finalizer.hpp"
+#include "guikit/plot/ui_figure_presenter.hpp"
 #include "keel/algo.h"
 #include "keel/arena.h"
 #include "keel/array.h"
@@ -106,21 +107,42 @@ public:
         m_scale = scale;
         m_defs.clear();
         m_body.clear();
-        m_clipStackDepth = 0u;
+        m_groupStack.clear();
         m_nextClipId = 1u;
     }
 
     void End() override {
-        while (m_clipStackDepth > 0u) {
-            m_body.append("</g>\n");
-            --m_clipStackDepth;
+        while (!m_groupStack.empty()) {
+            const keel::u8 tag = m_groupStack.back();
+            m_groupStack.pop_back();
+            if (tag != 0u) {
+                m_body.append("</g>\n");
+            }
         }
     }
 
     [[nodiscard]] keel::f32 GetScale() const noexcept override { return m_scale; }
     void SetScale(keel::f32 scale) override { m_scale = scale; }
-    void PushTransform(const Transform2D& /*transform*/) override {}
-    void PopTransform() override {}
+    void PushTransform(const Transform2D& transform) override {
+        if (transform.IsIdentity()) {
+            m_groupStack.push_back(0u);
+            return;
+        }
+        m_body.append(keel::format(
+            "<g transform=\"translate({:.3f},{:.3f}) scale({:.5f})\">\n",
+            transform.offset.x, transform.offset.y, transform.scale
+        ));
+        m_groupStack.push_back(1u);
+    }
+    void PopTransform() override {
+        if (!m_groupStack.empty()) {
+            const keel::u8 tag = m_groupStack.back();
+            m_groupStack.pop_back();
+            if (tag != 0u) {
+                m_body.append("</g>\n");
+            }
+        }
+    }
     [[nodiscard]] keel::StringRef GetBackendName() const noexcept override { return "GuiKit SVG Exporter"; }
 
     void Clear(Color color, keel::Optional<Rect> rect = keel::kNullOpt) override {
@@ -137,13 +159,16 @@ public:
             id, clipRect.x, clipRect.y, keel::max(0.0f, clipRect.w), keel::max(0.0f, clipRect.h)
         ));
         m_body.append(keel::format("<g clip-path=\"url(#c{})\">\n", id));
-        ++m_clipStackDepth;
+        m_groupStack.push_back(1u);
     }
 
     void PopClip() override {
-        if (m_clipStackDepth > 0u) {
-            m_body.append("</g>\n");
-            --m_clipStackDepth;
+        if (!m_groupStack.empty()) {
+            const keel::u8 tag = m_groupStack.back();
+            m_groupStack.pop_back();
+            if (tag != 0u) {
+                m_body.append("</g>\n");
+            }
         }
     }
 
@@ -387,7 +412,7 @@ private:
     keel::u32 m_width = 1200u;
     keel::u32 m_height = 800u;
     keel::f32 m_scale = 1.0f;
-    keel::u32 m_clipStackDepth = 0u;
+    keel::Array<keel::u8> m_groupStack{};
     keel::u32 m_nextClipId = 1u;
     keel::String m_defs{};
     keel::String m_body{};
@@ -1287,6 +1312,11 @@ void PaintExportScene(
     ExportBackgroundMode bgMode
 ) {
     FigureSceneView effRaw = rawScene;
+    if (effRaw.isUiFigure || !effRaw.uiNodes.empty()) {
+        const Rect bounds(0.0f, 0.0f, keel::as<keel::f32>(widthPx), keel::as<keel::f32>(heightPx));
+        UiFigurePresenter::PaintOffscreen(canvas, bounds, effRaw, true);
+        return;
+    }
     if (bgMode == ExportBackgroundMode::PaperWhite) {
         effRaw.bgColor = Color(255u, 255u, 255u, 255u);
         effRaw.canvasTheme = FigureCanvasTheme::PaperLight;

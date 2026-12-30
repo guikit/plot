@@ -43,6 +43,7 @@ set(GUIKIT_PLOT_SOURCES
     src/guikit/plot/figure_canvas.cpp
     src/guikit/plot/plot_scope.cpp
     src/guikit/plot/in_memory_figure_host.cpp
+    src/guikit/plot/ui_figure_presenter.cpp
     src/guikit/plot/figures_gallery.cpp
     src/guikit/plot/figures_explorer.cpp
 )

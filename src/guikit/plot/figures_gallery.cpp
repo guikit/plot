@@ -783,6 +783,8 @@ void FiguresGallery::Render(
                                 ph.add_int(keel::to_underlying(entry->previewScene.canvasTheme));
                                 ph.add_int(keel::to_underlying(entry->previewScene.seriesPalette));
                                 ph.add_int(entry->previewScene.hasCustomSeriesPalette ? 1 : 0);
+                                ph.add_int(keel::round_i64(entry->previewScene.figWidth));
+                                ph.add_int(keel::round_i64(entry->previewScene.figHeight));
                                 ph.add_int(keel::round_i64(canvasW));
                                 ph.add_int(keel::round_i64(canvasH));
                                 ph.add_int(m_resizeActive ? 1 : 0);
@@ -854,6 +856,8 @@ void FiguresGallery::Render(
                                             h.add_int(keel::to_underlying(pscene.canvasTheme));
                                             h.add_int(keel::to_underlying(pscene.seriesPalette));
                                             h.add_int(pscene.hasCustomSeriesPalette ? 1 : 0);
+                                            h.add_int(keel::round_i64(pscene.figWidth));
+                                            h.add_int(keel::round_i64(pscene.figHeight));
                                             h.add_int(keel::round_i64(keel::as<keel::f64>(canvas.GetScale()) * 100.0));
                                             const keel::u64 cacheHash = h.state;
 

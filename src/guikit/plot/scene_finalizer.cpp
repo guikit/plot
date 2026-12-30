@@ -1162,7 +1162,9 @@ bool SceneFinalizer::AliasesRawScene(const FigureSceneView& scene, const FigureS
         AliasesStr(scene.displayTitle, raw.displayTitle) ||
         AliasesStr(scene.superTitle, raw.superTitle) ||
         AliasesSlice(scene.axes, raw.axes) ||
-        AliasesSlice(scene.annotations, raw.annotations)) {
+        AliasesSlice(scene.annotations, raw.annotations) ||
+        AliasesSlice(scene.uiNodes, raw.uiNodes) ||
+        AliasesSlice(scene.uiDialogs, raw.uiDialogs)) {
         return true;
     }
 
@@ -1351,6 +1353,48 @@ FigureSceneView SceneFinalizer::FinalizeFigure(
             anns[i] = a;
         }
         out.annotations = keel::ArrayRef<AnnotationSceneView>(anns.data(), nAnn);
+    }
+
+    const keel::usize nUi = raw.uiNodes.size();
+    if (nUi > 0u) {
+        auto uis = arena.alloc_slice<UiNodeView>(nUi);
+        for (keel::usize i = 0u; i < nUi; ++i) {
+            UiNodeView u = raw.uiNodes[i];
+            u.text = CloneStr(arena, u.text);
+            u.title = CloneStr(arena, u.title);
+            u.placeholder = CloneStr(arena, u.placeholder);
+            u.tooltip = CloneStr(arena, u.tooltip);
+            u.valueFormat = CloneStr(arena, u.valueFormat);
+            u.url = CloneStr(arena, u.url);
+            u.accelerator = CloneStr(arena, u.accelerator);
+            u.rowTracks = CloneSlice(arena, u.rowTracks);
+            u.colTracks = CloneSlice(arena, u.colTracks);
+            u.items = CloneStringRefs(arena, u.items);
+            u.selectedIndices1 = CloneSlice(arena, u.selectedIndices1);
+            u.tableColNames = CloneStringRefs(arena, u.tableColNames);
+            u.tableRowNames = CloneStringRefs(arena, u.tableRowNames);
+            u.tableColWidths = CloneSlice(arena, u.tableColWidths);
+            u.tableColEditable = CloneSlice(arena, u.tableColEditable);
+            u.tableCells = CloneStringRefs(arena, u.tableCells);
+            u.imageAbgrPixels = CloneSlice(arena, u.imageAbgrPixels);
+            uis[i] = u;
+        }
+        out.uiNodes = keel::ArrayRef<UiNodeView>(uis.data(), nUi);
+    }
+
+    const keel::usize nDlgs = raw.uiDialogs.size();
+    if (nDlgs > 0u) {
+        auto dlgs = arena.alloc_slice<UiDialogView>(nDlgs);
+        for (keel::usize i = 0u; i < nDlgs; ++i) {
+            UiDialogView d = raw.uiDialogs[i];
+            d.title = CloneStr(arena, d.title);
+            d.message = CloneStr(arena, d.message);
+            d.icon = CloneStr(arena, d.icon);
+            d.options = CloneStringRefs(arena, d.options);
+            d.cancelText = CloneStr(arena, d.cancelText);
+            dlgs[i] = d;
+        }
+        out.uiDialogs = keel::ArrayRef<UiDialogView>(dlgs.data(), nDlgs);
     }
     if (retainInArena) {
         KEEL_ASSERT(!AliasesRawScene(out, raw));

@@ -9,6 +9,7 @@
 #include "guikit/plot/statistical_renderer.hpp"
 #include "guikit/plot/surface_3d_renderer.hpp"
 #include "guikit/plot/tick_engine.hpp"
+#include "guikit/plot/ui_figure_presenter.hpp"
 #include "guikit/text/text_util.hpp"
 #include "keel/arena.h"
 #include "keel/math.h"
@@ -440,6 +441,10 @@ void FigurePainter::PaintFinalizedPreview(
     keel::Optional<PlotSurfaceCache&> surfaceCache
 ) {
     if (bounds.w < 4.0f || bounds.h < 4.0f) return;
+    if (figData.isUiFigure || !figData.uiNodes.empty()) {
+        UiFigurePresenter::PaintOffscreen(canvas, bounds, figData);
+        return;
+    }
 
     keel::Array<AxesInteractiveState> states;
     states.reserve(figData.axes.size());
