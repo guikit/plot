@@ -2,6 +2,7 @@
 
 #include "guikit/actions/button.hpp"
 #include "guikit/actions/tab_bar.hpp"
+#include "guikit/backend/i_html_surface_provider.hpp"
 #include "guikit/controls/checkbox.hpp"
 #include "guikit/controls/radio.hpp"
 #include "guikit/controls/slider.hpp"
@@ -337,6 +338,8 @@ Vec2 EstimateUiNodeIntrinsicSize(
         case UiWidgetKind::ListBox:
         case UiWidgetKind::TextArea:
             return Vec2(140.0f, 84.0f);
+        case UiWidgetKind::Html:
+            return Vec2(260.0f, 240.0f);
         case UiWidgetKind::Table:
             return Vec2(240.0f, 140.0f);
         case UiWidgetKind::Tree:
@@ -811,6 +814,8 @@ private:
 
 void UiFigurePresenter::Reset() noexcept {
     m_lastFigNodeId = -1;
+    m_figMouseDragging = false;
+    m_lastFigMousePt = Vec2{-1.0f, -1.0f};
     m_axesCanvases.clear();
     m_controlStates.clear();
 }
@@ -849,6 +854,8 @@ void UiFigurePresenter::Render(
 ) {
     if (rawScene.figNodeId != m_lastFigNodeId) {
         m_lastFigNodeId = rawScene.figNodeId;
+        m_figMouseDragging = false;
+        m_lastFigMousePt = Vec2{-1.0f, -1.0f};
         m_axesCanvases.clear();
         m_controlStates.clear();
     }
@@ -873,6 +880,7 @@ void UiFigurePresenter::Render(
             ui.RequestRepaint(2);
         }
     };
+    bool anyHtmlPointerCaptured = false;
 
     auto renderTreeChildrenRecursive = [&](auto& self, TreeViewScope& treeScope, keel::i32 parentTreeId, bool isCheckboxTree, keel::i32 selectedTreeNodeId, keel::u32 depth) -> void {
         if (depth > 16u) return;
@@ -1178,6 +1186,7 @@ void UiFigurePresenter::Render(
 
                 if (opts.offscreenPreview) {
                     const FigureSceneView* scenePtr = ui.AllocPayload<FigureSceneView>(singleScene);
+                    const bool skipMeasurePaint = opts.measureOnly;
                     keel::discard(CanvasWidget(
                         ui,
                         {
@@ -1186,8 +1195,8 @@ void UiFigurePresenter::Render(
                             .width = SizeMode::Stretch,
                             .height = SizeMode::Stretch
                         },
-                        [scenePtr](ICanvas& canvas, Rect bounds, const Response&, const UiTheme&) {
-                            if (bounds.w < 8.0f || bounds.h < 8.0f) return;
+                        [scenePtr, skipMeasurePaint](ICanvas& canvas, Rect bounds, const Response&, const UiTheme&) {
+                            if (skipMeasurePaint || bounds.w < 8.0f || bounds.h < 8.0f) return;
                             keel::Arena localArena(256u * 1024u);
                             const FigureSceneView fin = SceneFinalizer::FinalizeFigure(
                                 *scenePtr,
@@ -1210,6 +1219,7 @@ void UiFigurePresenter::Render(
                     FigureCanvasOptions copts;
                     copts.showToolbar = false;
                     copts.hostConnected = opts.hostConnected;
+                    copts.disableDragInteraction = rawScene.hasWindowMouseCallbacks;
                     copts.width = SizeMode::Stretch;
                     copts.height = SizeMode::Stretch;
                     copts.border = Border{.width = 0.0f, .radius = 0.0f};
@@ -1661,8 +1671,7 @@ void UiFigurePresenter::Render(
                 break;
             }
 
-            case UiWidgetKind::TextArea:
-            case UiWidgetKind::Html: {
+            case UiWidgetKind::TextArea: {
                 ControlStateEntry& cst = GetOrCreateControlState(rawScene.figNodeId, node.nodeId);
                 if (!cst.initialized || (!cst.wasFocused && cst.lastSceneText.as_ref() != node.text)) {
                     cst.editText = keel::String::from(node.text);
@@ -1672,10 +1681,10 @@ void UiFigurePresenter::Render(
                 TextAreaOptions taOpts;
                 if (!node.placeholder.empty()) taOpts.placeholder = node.placeholder;
                 if (!node.tooltip.empty()) taOpts.tooltip = node.tooltip;
-                taOpts.readOnly = !node.editable || (node.kind == UiWidgetKind::Html);
+                taOpts.readOnly = !node.editable;
                 taOpts.showLineNumbers = false;
                 taOpts.showIndentGuides = false;
-                taOpts.monospace = false;
+                taOpts.monospace = node.fontMonospace;
                 taOpts.wordWrap = node.wordWrap;
                 taOpts.disabled = !node.enabled;
                 taOpts.size = UiSize::Sm;
@@ -1693,6 +1702,276 @@ void UiFigurePresenter::Render(
                     dispatch(ev);
                 }
                 cst.wasFocused = res.focused;
+                break;
+            }
+
+            case UiWidgetKind::Html: {
+                const keel::StringRef resolvedSrc = !node.htmlSource.empty() ? node.htmlSource : node.text;
+                IHtmlSurfaceProvider* htmlProv = GetDefaultHtmlSurfaceProvider();
+                if (htmlProv != nullptr && htmlProv->IsAvailable() && !resolvedSrc.empty()) {
+                    ControlStateEntry& cst = GetOrCreateControlState(rawScene.figNodeId, node.nodeId);
+                    const keel::u64 surfaceId =
+                        (keel::as<keel::u64>(keel::as<keel::u32>(rawScene.figNodeId)) << 32u) |
+                        keel::as<keel::u32>(node.nodeId);
+                    const keel::StringRef srcArena = ui.AllocString(resolvedSrc);
+                    const keel::StringRef dataArena = ui.AllocString(node.htmlDataJson);
+                    UiHtmlEventView* evArena = nullptr;
+                    const keel::usize evCount = node.htmlEvents.size();
+                    if (evCount > 0u) {
+                        evArena = ui.GetArena().alloc_array<UiHtmlEventView>(evCount);
+                        for (keel::usize ei = 0u; ei < evCount; ++ei) {
+                            evArena[ei].seq = node.htmlEvents[ei].seq;
+                            evArena[ei].name = ui.AllocString(node.htmlEvents[ei].name);
+                            evArena[ei].dataJson = ui.AllocString(node.htmlEvents[ei].dataJson);
+                        }
+                    }
+                    const keel::ArrayRef<UiHtmlEventView> evSlice(evArena, evCount);
+
+                    PixelRef latestPx{};
+                    keel::u64 latestGen = 0u;
+                    keel::discard(htmlProv->ReadPixelsAbgr(surfaceId, latestPx, latestGen));
+
+                    const keel::f32 effScale = (opts.offscreenPixelScale > 0.0f)
+                        ? keel::clamp(opts.offscreenPixelScale, 1.0f, 4.0f)
+                        : keel::max(1.0f, ui.GetPixelsPerDp() * ui.CurrentSpace().scale);
+                    CanvasWidgetOptions cwOpts;
+                    cwOpts.intrinsicSize = Vec2(260.0f, 240.0f);
+                    cwOpts.focusable = node.enabled && !opts.offscreenPreview;
+                    cwOpts.contentHash = keel::hash_args(
+                        node.nodeId, surfaceId, latestGen, srcArena, dataArena, evCount, nodeBg
+                    );
+                    cwOpts.width = SizeMode::Stretch;
+                    cwOpts.height = SizeMode::Stretch;
+                    cwOpts.disabled = !node.enabled;
+                    if (!node.tooltip.empty()) cwOpts.tooltip = node.tooltip;
+
+                    const bool isMeasurePass = opts.measureOnly;
+                    const bool isThumbPreview = opts.offscreenPreview && !opts.offscreenExport;
+                    const bool isExportPass = opts.offscreenPreview && opts.offscreenExport;
+                    bool* needFirstFrameSync = ui.AllocPayload<bool>(false);
+
+                    const Response res = CanvasWidget(
+                        ui,
+                        cwOpts,
+                        [htmlProv, surfaceId, srcArena, dataArena, evSlice, effScale, nodeBg,
+                         isMeasurePass, isThumbPreview, isExportPass, needFirstFrameSync](
+                            ICanvas& canvas, Rect bounds, const Response&, const UiTheme&
+                        ) {
+                            if (isMeasurePass || bounds.w < 4.0f || bounds.h < 4.0f) return;
+
+                            PixelRef px{};
+                            keel::u64 frameGen = 0u;
+                            const bool hasExistingFrame =
+                                htmlProv->ReadPixelsAbgr(surfaceId, px, frameGen) &&
+                                !px.Empty() && frameGen > 0u;
+
+                            // Never resize/fight an existing live interactive WebView2 surface from a background gallery preview!
+                            const bool shouldSyncHere =
+                                isExportPass ||
+                                (isThumbPreview && !hasExistingFrame) ||
+                                (*needFirstFrameSync);
+
+                            if (shouldSyncHere) {
+                                const keel::u32 physW = keel::clamp<keel::u32>(
+                                    keel::as<keel::u32>(keel::round(bounds.w * effScale)), 16u, 4096u
+                                );
+                                const keel::u32 physH = keel::clamp<keel::u32>(
+                                    keel::as<keel::u32>(keel::round(bounds.h * effScale)), 16u, 4096u
+                                );
+                                htmlProv->SyncSurface(surfaceId, srcArena, physW, physH, effScale);
+                                if (!dataArena.empty()) {
+                                    htmlProv->SetDataJson(surfaceId, dataArena);
+                                }
+                                for (keel::usize ei = 0u; ei < evSlice.size(); ++ei) {
+                                    htmlProv->PostEventToHtml(
+                                        surfaceId,
+                                        evSlice[ei].seq,
+                                        evSlice[ei].name,
+                                        evSlice[ei].dataJson
+                                    );
+                                }
+                            }
+
+                            if (htmlProv->ReadPixelsAbgr(surfaceId, px, frameGen) &&
+                                !px.Empty() && frameGen > 0u) {
+                                keel::discard(canvas.DrawCachedPixels(surfaceId, frameGen, px, bounds));
+                            } else {
+                                canvas.DrawRect(bounds, nodeBg);
+                            }
+                        }
+                    );
+
+                    if (!opts.offscreenPreview) {
+                        const Rect prevBounds = ui.GetPrevFrameBounds(res.id);
+                        if (prevBounds.w >= 4.0f && prevBounds.h >= 4.0f) {
+                            const bool activeDragInHtml = cst.wasActive && ui.IsMouseDown(MouseButton::Left);
+                            if (!activeDragInHtml) {
+                                const keel::u32 physW = keel::clamp<keel::u32>(
+                                    keel::as<keel::u32>(keel::round(prevBounds.w * effScale)), 16u, 4096u
+                                );
+                                const keel::u32 physH = keel::clamp<keel::u32>(
+                                    keel::as<keel::u32>(keel::round(prevBounds.h * effScale)), 16u, 4096u
+                                );
+                                htmlProv->SyncSurface(surfaceId, srcArena, physW, physH, effScale);
+                            }
+                            if (!dataArena.empty()) {
+                                htmlProv->SetDataJson(surfaceId, dataArena);
+                            }
+                            for (keel::usize ei = 0u; ei < evSlice.size(); ++ei) {
+                                if (evSlice[ei].seq == 0u || evSlice[ei].seq > cst.lastPostedHtmlSeq) {
+                                    htmlProv->PostEventToHtml(
+                                        surfaceId,
+                                        evSlice[ei].seq,
+                                        evSlice[ei].name,
+                                        evSlice[ei].dataJson
+                                    );
+                                    if (evSlice[ei].seq > cst.lastPostedHtmlSeq) {
+                                        cst.lastPostedHtmlSeq = evSlice[ei].seq;
+                                    }
+                                }
+                            }
+
+                            if (node.enabled) {
+                                const Vec2 mouseDp = ui.GetMousePos();
+                                const Vec2 localPx(
+                                    (mouseDp.x - prevBounds.x) * effScale,
+                                    (mouseDp.y - prevBounds.y) * effScale
+                                );
+                                if (res.hovered) {
+                                    if (ui.IsMouseClicked(MouseButton::Left)) {
+                                        const Vec2 pressDp = ui.GetMousePressPos();
+                                        const Vec2 pressPx(
+                                            (pressDp.x - prevBounds.x) * effScale,
+                                            (pressDp.y - prevBounds.y) * effScale
+                                        );
+                                        ui.RequestFocus(res.id);
+                                        cst.wasActive = true;
+                                        htmlProv->SendPointer(surfaceId, HtmlPointerAction::Move, pressPx, MouseButton::Left);
+                                        htmlProv->SendPointer(surfaceId, HtmlPointerAction::Down, pressPx, MouseButton::Left);
+                                        if (keel::abs(localPx.x - pressPx.x) > 0.25f ||
+                                            keel::abs(localPx.y - pressPx.y) > 0.25f) {
+                                            htmlProv->SendPointer(surfaceId, HtmlPointerAction::Move, localPx, MouseButton::Left);
+                                        }
+                                        cst.lastHtmlMousePx = localPx;
+                                    } else if (!cst.htmlWasHovered ||
+                                               keel::abs(localPx.x - cst.lastHtmlMousePx.x) > 0.25f ||
+                                               keel::abs(localPx.y - cst.lastHtmlMousePx.y) > 0.25f) {
+                                        htmlProv->SendPointer(surfaceId, HtmlPointerAction::Move, localPx, MouseButton::Left);
+                                        cst.lastHtmlMousePx = localPx;
+                                    }
+                                    if (ui.IsMouseClicked(MouseButton::Right)) {
+                                        htmlProv->SendPointer(surfaceId, HtmlPointerAction::Down, localPx, MouseButton::Right);
+                                    }
+                                    const Vec2 wheel = ui.GetMouseWheel();
+                                    if (keel::abs(wheel.x) > 1e-4f || keel::abs(wheel.y) > 1e-4f) {
+                                        htmlProv->SendWheel(surfaceId, localPx, wheel);
+                                        ui.ConsumeMouseWheel();
+                                    }
+                                } else if (cst.wasActive && ui.IsMouseDown(MouseButton::Left)) {
+                                    if (keel::abs(localPx.x - cst.lastHtmlMousePx.x) > 0.25f ||
+                                        keel::abs(localPx.y - cst.lastHtmlMousePx.y) > 0.25f) {
+                                        htmlProv->SendPointer(surfaceId, HtmlPointerAction::Move, localPx, MouseButton::Left);
+                                        cst.lastHtmlMousePx = localPx;
+                                    }
+                                } else if (cst.htmlWasHovered && !cst.wasActive) {
+                                    htmlProv->SendPointer(surfaceId, HtmlPointerAction::Leave, localPx, MouseButton::Left);
+                                }
+                                if (cst.wasActive && (ui.IsMouseReleased(MouseButton::Left) || !ui.IsMouseDown(MouseButton::Left))) {
+                                    htmlProv->SendPointer(surfaceId, HtmlPointerAction::Up, localPx, MouseButton::Left);
+                                    if (!res.hovered) {
+                                        htmlProv->SendPointer(surfaceId, HtmlPointerAction::Leave, localPx, MouseButton::Left);
+                                    }
+                                    cst.wasActive = false;
+                                }
+                                if (res.hovered && ui.IsMouseReleased(MouseButton::Right)) {
+                                    htmlProv->SendPointer(surfaceId, HtmlPointerAction::Up, localPx, MouseButton::Right);
+                                }
+                                cst.htmlWasHovered = res.hovered;
+                                if (res.hovered || cst.wasActive) {
+                                    anyHtmlPointerCaptured = true;
+                                }
+
+                                if (res.focused) {
+                                    ui.RegisterCustomTextEdit(res.id, true, false);
+                                    ui.ProcessPendingKeys([&](Key k, KeyModifiers mods) -> bool {
+                                        htmlProv->SendKey(surfaceId, k, mods, true);
+                                        htmlProv->SendKey(surfaceId, k, mods, false);
+                                        return true;
+                                    });
+                                    const keel::Array<keel::String> txtChunks = ui.ConsumePendingTextInput();
+                                    for (keel::usize ti = 0u; ti < txtChunks.size(); ++ti) {
+                                        htmlProv->SendText(surfaceId, txtChunks[ti].as_ref());
+                                    }
+                                }
+                            }
+                        } else {
+                            *needFirstFrameSync = true;
+                        }
+                    }
+
+                    if (!opts.offscreenPreview) {
+                        keel::Array<HtmlIncomingEvent> incoming;
+                        htmlProv->DrainIncomingEvents(surfaceId, incoming);
+                        for (keel::usize ii = 0u; ii < incoming.size(); ++ii) {
+                            UiEventPayload ev;
+                            ev.figNodeId = rawScene.figNodeId;
+                            ev.nodeId = node.nodeId;
+                            if (incoming[ii].kind == HtmlIncomingEventKind::DataChanged) {
+                                ev.kind = UiEventKind::HtmlDataChanged;
+                                ev.jsonVal = incoming[ii].dataJson.clone();
+                            } else {
+                                ev.kind = UiEventKind::HtmlEvent;
+                                ev.textVal = incoming[ii].name.clone();
+                                ev.jsonVal = incoming[ii].dataJson.clone();
+                            }
+                            dispatch(ev);
+                        }
+                        if (latestGen == 0u || htmlProv->HasPendingFrames()) {
+                            ui.RequestRepaint(2);
+                        }
+                    }
+                    AttachNodeContextMenuIfAny(ui, res, node, rawScene.uiNodes, rawScene.figNodeId, opts.host);
+                } else {
+                    if (auto fbCard = Box(ui, {
+                        .direction = FlexDirection::Column,
+                        .gap = 8.0f,
+                        .padding = Padding::All(12.0f),
+                        .align = Alignment::Center,
+                        .justify = Justify::Center,
+                        .width = SizeMode::Stretch,
+                        .height = SizeMode::Stretch,
+                        .background = StateColor{nodeBg},
+                        .border = Border::Solid(1.0f, StateColor{panelBorderCol}, 3.0f)
+                    })) {
+                        keel::StringRef labelText = node.text.empty() ? resolvedSrc : node.text;
+                        for (keel::usize si = labelText.size(); si > 0u; --si) {
+                            if (labelText[si - 1u] == '/' || labelText[si - 1u] == '\\') {
+                                labelText = labelText.substr(si);
+                                break;
+                            }
+                        }
+                        keel::discard(Text(ui, UiText(
+                            labelText.empty() ? keel::StringRef("uihtml") : labelText,
+                            TextRole::TitleSmall
+                        )));
+                        keel::discard(Text(ui, UiText(
+                            "System WebView unavailable — open interactive panel in browser",
+                            TextRole::BodySmall,
+                            UiVariant::Muted
+                        )));
+                        const keel::StringRef openTarget = !node.url.empty() ? node.url : resolvedSrc;
+                        if (!openTarget.empty()) {
+                            ButtonOptions bopts;
+                            bopts.text = "Open in Browser";
+                            bopts.size = UiSize::Sm;
+                            bopts.variant = UiVariant::Primary;
+                            bopts.disabled = !node.enabled;
+                            if (Button(ui, bopts).clicked) {
+                                ui.OpenUrl(openTarget);
+                            }
+                        }
+                    }
+                }
                 break;
             }
 
@@ -2172,6 +2451,56 @@ void UiFigurePresenter::Render(
         rootDummy.bgColor = figBg;
         renderWidgetOrContainer(renderWidgetOrContainer, rootDummy, figBg, 0u);
 
+        // 3b. Optional Figure-Level WindowButton*Fcn Pointer Dispatch (e.g. 3D camera orbit)
+        if (!opts.offscreenPreview && rawScene.hasWindowMouseCallbacks && figShell.GetNode() != nullptr) {
+            const Rect figRect = ui.GetPrevFrameBounds(figShell.GetNode()->id);
+            if (figRect.w > 16.0f && figRect.h > 16.0f) {
+                const Vec2 mp = ui.GetMousePos();
+                const keel::f64 refW = (rawScene.figWidth > 32.0) ? rawScene.figWidth : keel::as<keel::f64>(figRect.w);
+                const keel::f64 refH = (rawScene.figHeight > 32.0) ? rawScene.figHeight : keel::as<keel::f64>(figRect.h);
+                const keel::f64 fx = keel::as<keel::f64>(mp.x - figRect.x) * (refW / keel::as<keel::f64>(figRect.w)) + 1.0;
+                const keel::f64 fy = keel::as<keel::f64>(figRect.Bottom() - mp.y) * (refH / keel::as<keel::f64>(figRect.h)) + 1.0;
+
+                if (!anyHtmlPointerCaptured &&
+                    !ui.GetActiveId().IsValid() &&
+                    ui.IsMouseClicked(MouseButton::Left) &&
+                    figRect.Contains(mp) &&
+                    rawScene.uiDialogs.empty() &&
+                    !ui.IsPointInOpenPopup(ui.CurrentSpace().Apply(mp))) {
+                    m_figMouseDragging = true;
+                    m_lastFigMousePt = mp;
+                    UiEventPayload ev;
+                    ev.kind = UiEventKind::FigureMouseDown;
+                    ev.figNodeId = rawScene.figNodeId;
+                    ev.nodeId = rawScene.figNodeId;
+                    ev.scalarVal = fx;
+                    ev.scalarVal2 = fy;
+                    dispatch(ev);
+                } else if (m_figMouseDragging && ui.IsMouseDown(MouseButton::Left)) {
+                    if (keel::abs(mp.x - m_lastFigMousePt.x) > 0.5f ||
+                        keel::abs(mp.y - m_lastFigMousePt.y) > 0.5f) {
+                        m_lastFigMousePt = mp;
+                        UiEventPayload ev;
+                        ev.kind = UiEventKind::FigureMouseMove;
+                        ev.figNodeId = rawScene.figNodeId;
+                        ev.nodeId = rawScene.figNodeId;
+                        ev.scalarVal = fx;
+                        ev.scalarVal2 = fy;
+                        dispatch(ev);
+                    }
+                } else if (m_figMouseDragging && !ui.IsMouseDown(MouseButton::Left)) {
+                    m_figMouseDragging = false;
+                    UiEventPayload ev;
+                    ev.kind = UiEventKind::FigureMouseUp;
+                    ev.figNodeId = rawScene.figNodeId;
+                    ev.nodeId = rawScene.figNodeId;
+                    ev.scalarVal = fx;
+                    ev.scalarVal2 = fy;
+                    dispatch(ev);
+                }
+            }
+        }
+
         // 4. Active Modal Dialog Overlays (uialert, uiconfirm, uiprogressdlg)
         if (!rawScene.uiDialogs.empty()) {
             const UiDialogView& dlg = rawScene.uiDialogs.back();
@@ -2318,6 +2647,13 @@ void UiFigurePresenter::PaintOffscreen(
     UiFigurePresenterOptions popts;
     popts.hostConnected = false;
     popts.offscreenPreview = true;
+    popts.offscreenExport = allowUpscale;
+    popts.measureOnly = true;
+    popts.offscreenPixelScale = keel::clamp(
+        keel::max(1.0f, fitScale * keel::max(1.0f, canvas.GetScale())),
+        1.0f,
+        4.0f
+    );
     popts.width = SizeMode::Stretch;
     popts.height = SizeMode::Stretch;
 
@@ -2325,6 +2661,7 @@ void UiFigurePresenter::PaintOffscreen(
     presenter.Render(offCtx, rawScene, popts);
     offCtx.EndFrame(measureCanvas);
 
+    popts.measureOnly = false;
     offCtx.BindCanvas(&paintCanvas);
     offCtx.BeginFrame(Vec2(refW, refH), 1.0f, 1.0f);
     presenter.Render(offCtx, rawScene, popts);

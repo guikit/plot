@@ -21,6 +21,9 @@ namespace guikit::plot {
 struct UiFigurePresenterOptions {
     bool hostConnected = true;
     bool offscreenPreview = false;
+    bool offscreenExport = false;
+    bool measureOnly = false;
+    keel::f32 offscreenPixelScale = 0.0f;
     AxisSize width{SizeMode::Stretch};
     AxisSize height{SizeMode::Stretch};
     Border border{.width = 0.0f, .radius = 0.0f};
@@ -64,6 +67,9 @@ private:
         bool initialized = false;
         bool wasActive = false;
         bool wasFocused = false;
+        bool htmlWasHovered = false;
+        keel::u64 lastPostedHtmlSeq = 0u;
+        Vec2 lastHtmlMousePx{-1.0f, -1.0f};
         keel::f64 liveScalar = 0.0;
         keel::f64 liveScalar2 = 100.0;
         keel::f64 lastSceneScalar = 0.0;
@@ -81,6 +87,8 @@ private:
     [[nodiscard]] ControlStateEntry& GetOrCreateControlState(keel::i32 figNodeId, keel::i32 nodeId);
 
     keel::i32 m_lastFigNodeId = -1;
+    bool m_figMouseDragging = false;
+    Vec2 m_lastFigMousePt{-1.0f, -1.0f};
     keel::Array<EmbeddedAxesSlot> m_axesCanvases{};
     keel::Array<ControlStateEntry> m_controlStates{};
 };

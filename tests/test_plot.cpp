@@ -9961,6 +9961,132 @@ int main(int argc, char** argv) { // keel-lint: ignore
               "Collapse All and Expand All buttons are hidden in 2x multi-column mode");
     }
 
+    // Multi-figure UiHtml htmlSource / htmlDataJson / htmlEvents deep arena finalization in SceneFinalizer & FiguresGallery
+    {
+        using namespace guikit;
+        using namespace guikit::plot;
+
+        struct MultiUiHtmlHost final : IFigureHost {
+            struct Entry {
+                keel::i32 id = 1;
+                keel::u64 gen = 1u;
+                keel::String title;
+                keel::String evName;
+            };
+            keel::Array<Entry> figs{};
+
+            keel::usize FigureCount() const noexcept override { return figs.size(); }
+            FigureSummary FigureSummaryAt(keel::usize index) const override {
+                FigureSummary s{};
+                s.nodeId = figs[index].id;
+                s.number = keel::as<keel::i32>(index + 1u);
+                s.generation = figs[index].gen;
+                s.name = figs[index].title.clone();
+                s.displayTitle = figs[index].title.clone();
+                return s;
+            }
+            bool TryGetFigureScene(keel::i32 figNodeId,
+                                   keel::u64,
+                                   keel::Arena& scratchArena,
+                                   FigureSceneView& outScene) override {
+                const Entry* found = nullptr;
+                for (const auto& f : figs) {
+                    if (f.id == figNodeId) { found = &f; break; }
+                }
+                if (found == nullptr) return false;
+
+                auto CloneS = [&](keel::StringRef s) -> keel::StringRef {
+                    auto sl = scratchArena.alloc_slice<char>(s.size());
+                    for (keel::usize i = 0u; i < s.size(); ++i) sl[i] = s[i];
+                    return keel::StringRef(sl.data(), s.size());
+                };
+
+                auto tracks = scratchArena.alloc_slice<UiTrackView>(2u);
+                tracks[0u] = UiTrackView{UiTrackMode::Weighted, 1.0f};
+                tracks[1u] = UiTrackView{UiTrackMode::Weighted, 1.0f};
+
+                auto evs = scratchArena.alloc_slice<UiHtmlEventView>(2u);
+                evs[0u] = UiHtmlEventView{1u, CloneS(found->evName.as_ref()), CloneS("{\"v\":1}")};
+                evs[1u] = UiHtmlEventView{2u, CloneS("SyncTree"), CloneS("{\"ok\":true}")};
+
+                auto nodes = scratchArena.alloc_slice<UiNodeView>(2u);
+                UiNodeView grid{};
+                grid.nodeId = found->id * 10 + 1;
+                grid.parentId = found->id;
+                grid.kind = UiWidgetKind::GridLayout;
+                grid.rowTracks = keel::ArrayRef<UiTrackView>(tracks.data(), 1u);
+                grid.colTracks = keel::ArrayRef<UiTrackView>(tracks.data(), 2u);
+                nodes[0u] = grid;
+
+                UiNodeView html{};
+                html.nodeId = found->id * 10 + 2;
+                html.parentId = grid.nodeId;
+                html.kind = UiWidgetKind::Html;
+                html.gridRowStart = 1;
+                html.gridRowEnd = 1;
+                html.gridColStart = 1;
+                html.gridColEnd = 1;
+                html.htmlSource = CloneS("<html><body>zmas</body></html>");
+                html.htmlDataJson = CloneS("{\"title\":\"Ymas Tree\"}");
+                html.htmlEvents = keel::ArrayRef<UiHtmlEventView>(evs.data(), 2u);
+                nodes[1u] = html;
+
+                outScene = FigureSceneView{};
+                outScene.figNodeId = found->id;
+                outScene.sceneGeneration = found->gen;
+                outScene.isUiFigure = true;
+                outScene.name = CloneS(found->title.as_ref());
+                outScene.displayTitle = CloneS(found->title.as_ref());
+                outScene.uiNodes = keel::ArrayRef<UiNodeView>(nodes.data(), 2u);
+                return true;
+            }
+        };
+
+        MultiUiHtmlHost host;
+        host.figs.push_back(MultiUiHtmlHost::Entry{10, 1u, keel::String::from("Zmas1"), keel::String::from("InitState1")});
+        host.figs.push_back(MultiUiHtmlHost::Entry{20, 1u, keel::String::from("Zmas2"), keel::String::from("InitState2")});
+
+        // 1. Direct SceneFinalizer check: overwriting scratchArena after FinalizeFigure must not alias or corrupt htmlEvents
+        {
+            keel::Arena scratch(16u * 1024u);
+            keel::Arena target(16u * 1024u);
+            FigureSceneView raw{};
+            Check(host.TryGetFigureScene(10, 1u, scratch, raw), "MultiUiHtmlHost builds raw UiHtml scene");
+            const FigureSceneView fin = SceneFinalizer::FinalizeFigure(raw, target, 640u, true, {}, true);
+            Check(!SceneFinalizer::AliasesRawScene(fin, raw),
+                  "SceneFinalizer::FinalizeFigure deep-clones UiHtml htmlSource, htmlDataJson, and htmlEvents");
+            scratch.reset();
+            auto poison = scratch.alloc_slice<UiTrackView>(64u);
+            for (keel::usize i = 0u; i < poison.size(); ++i) {
+                poison[i] = UiTrackView{UiTrackMode::Weighted, 1.0f};
+            }
+            Check(fin.uiNodes.size() == 2u &&
+                      fin.uiNodes[1u].htmlSource == "<html><body>zmas</body></html>" &&
+                      fin.uiNodes[1u].htmlDataJson == "{\"title\":\"Ymas Tree\"}" &&
+                      fin.uiNodes[1u].htmlEvents.size() == 2u &&
+                      fin.uiNodes[1u].htmlEvents[0u].name == "InitState1" &&
+                      fin.uiNodes[1u].htmlEvents[1u].dataJson == "{\"ok\":true}",
+                  "Finalized UiHtml strings and htmlEvents remain intact after scratch arena reset and UiTrackView overwrite");
+        }
+
+        // 2. Multi-figure FiguresGallery render with shared scratch arena reset across two UiHtml figures
+        {
+            FiguresGallery gal(1u);
+            FiguresGalleryOptions opts;
+            opts.compactLayout = true;
+            TestDriver drv({360.0f, 700.0f});
+            drv.Mount([&](Context& ui) {
+                gal.Render(ui, host, opts);
+            });
+            drv.Settle(4u);
+            host.figs[1u].gen = 2u;
+            host.figs[1u].evName = keel::String::from("UpdatedState2");
+            drv.Settle(3u);
+            Check(gal.PreviewRect(10).h > 40.0f && gal.PreviewRect(20).h > 40.0f,
+                  "FiguresGallery renders multiple UiHtml cards across scratch arena resets without corruption");
+        }
+    }
+
     TestImmediateModeFigureToolbarPopovers();
     TestPlotHighwaySimdAndCpuCache();
 

@@ -3,6 +3,8 @@
 
 #include "keel/algo.h"
 #include "keel/arena.h"
+#include "keel/hash.h"
+#include "keel/hash_map.h"
 #include "keel/math.h"
 #include "keel/static_array.h"
 #include "guikit/plot/cartesian_2d_renderer.hpp"
@@ -61,6 +63,102 @@ struct Vec3 {
     );
 }
 
+struct PreparedLight3D {
+    bool infinite = true;
+    Vec3 dir_or_pos{}; // Unit direction if infinite, world position if local
+    Vec3 half_vec{};   // Precomputed normalize3(dir + view_dir) if infinite
+    keel::f64 r = 1.0;
+    keel::f64 g = 1.0;
+    keel::f64 b = 1.0;
+};
+
+[[nodiscard]] keel::f64 fastSpecPow(keel::f64 base, keel::f64 expVal, keel::u32 intExp, bool isIntExp) noexcept {
+    if (base <= 0.002) return 0.0;
+    if (isIntExp) {
+        keel::f64 res = 1.0;
+        keel::f64 cur = base;
+        keel::u32 e = intExp;
+        while (e > 0u) {
+            if ((e & 1u) != 0u) res *= cur;
+            cur *= cur;
+            e >>= 1u;
+        }
+        return res;
+    }
+    return keel::pow(base, expVal);
+}
+
+[[nodiscard]] Color applyMultiLightPhong(
+    Color base,
+    Vec3 normal,
+    Vec3 world_pt,
+    Vec3 view_dir,
+    keel::ArrayRef<PreparedLight3D> lights,
+    const SeriesSceneView& ser,
+    keel::u32 intSpExp,
+    bool isIntSpExp
+) noexcept {
+    if (ser.faceLightingNone) return base;
+    const keel::f64 nl2 = dot3(normal, normal);
+    if (nl2 <= 1e-24) return base;
+    const keel::f64 invNl = 1.0 / keel::sqrt(nl2);
+    Vec3 fn{normal.x * invNl, normal.y * invNl, normal.z * invNl};
+    if (dot3(fn, view_dir) < 0.0) {
+        fn = {-fn.x, -fn.y, -fn.z};
+    }
+    const keel::f64 br = keel::as<keel::f64>(base.r) * (1.0 / 255.0);
+    const keel::f64 bg = keel::as<keel::f64>(base.g) * (1.0 / 255.0);
+    const keel::f64 bb = keel::as<keel::f64>(base.b) * (1.0 / 255.0);
+    const keel::f64 ka = keel::as<keel::f64>(ser.ambientStrength);
+    const keel::f64 kd = keel::as<keel::f64>(ser.diffuseStrength);
+    const keel::f64 ks = keel::as<keel::f64>(ser.specularStrength);
+    const keel::f64 spExp = keel::max(1.0, keel::as<keel::f64>(ser.specularExponent));
+    keel::f64 accR = br * ka, accG = bg * ka, accB = bb * ka;
+    for (keel::usize i = 0u; i < lights.size(); ++i) {
+        const PreparedLight3D& lt = lights[i];
+        Vec3 ld = lt.dir_or_pos;
+        if (!lt.infinite) {
+            const Vec3 lraw{lt.dir_or_pos.x - world_pt.x, lt.dir_or_pos.y - world_pt.y, lt.dir_or_pos.z - world_pt.z};
+            const keel::f64 ll2 = dot3(lraw, lraw);
+            if (ll2 <= 1e-24) continue;
+            const keel::f64 invLl = 1.0 / keel::sqrt(ll2);
+            ld = {lraw.x * invLl, lraw.y * invLl, lraw.z * invLl};
+        }
+        const keel::f64 ndotl = dot3(fn, ld);
+        if (ndotl > 0.0) {
+            const keel::f64 diff = kd * ndotl;
+            accR += br * lt.r * diff;
+            accG += bg * lt.g * diff;
+            accB += bb * lt.b * diff;
+            if (ks > 0.0) {
+                const Vec3 h = lt.infinite ? lt.half_vec : normalize3(add3(ld, view_dir));
+                const keel::f64 ndoth = dot3(fn, h);
+                if (ndoth > 0.002) {
+                    const keel::f64 sp = ks * fastSpecPow(ndoth, spExp, intSpExp, isIntSpExp) * 0.55;
+                    accR += lt.r * sp;
+                    accG += lt.g * sp;
+                    accB += lt.b * sp;
+                }
+            }
+        }
+    }
+    return Color(
+        keel::as<keel::u8>(keel::clamp(keel::round_i64(accR * 255.0), keel::i64(0), keel::i64(255))),
+        keel::as<keel::u8>(keel::clamp(keel::round_i64(accG * 255.0), keel::i64(0), keel::i64(255))),
+        keel::as<keel::u8>(keel::clamp(keel::round_i64(accB * 255.0), keel::i64(0), keel::i64(255))),
+        base.a
+    );
+}
+
+[[nodiscard]] Color rgb01ToColor(keel::f64 r, keel::f64 g, keel::f64 b, keel::u8 a) noexcept {
+    return Color(
+        keel::as<keel::u8>(keel::clamp(keel::round_i64(r * 255.0), keel::i64(0), keel::i64(255))),
+        keel::as<keel::u8>(keel::clamp(keel::round_i64(g * 255.0), keel::i64(0), keel::i64(255))),
+        keel::as<keel::u8>(keel::clamp(keel::round_i64(b * 255.0), keel::i64(0), keel::i64(255))),
+        a
+    );
+}
+
 [[nodiscard]] Color shadeColorSimple(Color c, keel::f64 factor) noexcept {
     if (factor <= 0.0) return Color(0u, 0u, 0u, c.a);
     if (factor <= 1.0) return Color::Lerp(Color(0u, 0u, 0u, c.a), c, keel::as<keel::f32>(factor));
@@ -83,6 +181,11 @@ struct Camera3D {
     keel::f64 zLo = 0.0, zHi = 1.0;
     bool xLog = false, yLog = false, zLog = false;
     bool x_rev = false, y_rev = false, z_rev = false;
+    bool direct_world = false;
+    bool perspective = false;
+    keel::f64 cam_dist = 0.0;
+    Vec3 cam_target{};
+    Vec3 inv_dar{1.0, 1.0, 1.0};
 
     [[nodiscard]] static keel::f64 normCoord(keel::f64 v, keel::f64 lo, keel::f64 hi, bool is_log, bool is_rev, keel::f64 half_ext) noexcept {
         keel::f64 t = 0.5;
@@ -99,6 +202,13 @@ struct Camera3D {
     }
 
     [[nodiscard]] Vec3 dataToCube(keel::f64 dx, keel::f64 dy, keel::f64 dz) const noexcept {
+        if (direct_world) {
+            return {
+                (dx - cam_target.x) * inv_dar.x,
+                (dy - cam_target.y) * inv_dar.y,
+                (dz - cam_target.z) * inv_dar.z
+            };
+        }
         return {
             normCoord(dx, xLo, xHi, xLog, x_rev, box_half.x),
             normCoord(dy, yLo, yHi, yLog, y_rev, box_half.y),
@@ -114,12 +224,17 @@ struct Camera3D {
     [[nodiscard]] Vec2 projectCube(Vec3 p, keel::f32* out_norm_depth = nullptr) const noexcept {
         const keel::f64 sx = dot3(p, right_u);
         const keel::f64 sy = dot3(p, up_v);
+        const keel::f64 raw_d = dot3(p, view_dir);
         if (out_norm_depth != nullptr) {
-            *out_norm_depth = normDepth(dot3(p, view_dir));
+            *out_norm_depth = normDepth(raw_d);
+        }
+        keel::f64 persp = 1.0;
+        if (perspective && cam_dist > 1e-6) {
+            persp = cam_dist / keel::max(cam_dist * 0.05, cam_dist - raw_d);
         }
         return {
-            center_px.x + keel::as<keel::f32>(sx) * scale_px,
-            center_px.y - keel::as<keel::f32>(sy) * scale_px
+            center_px.x + keel::as<keel::f32>(sx * persp) * scale_px,
+            center_px.y - keel::as<keel::f32>(sy * persp) * scale_px
         };
     }
 };
@@ -135,6 +250,71 @@ struct Camera3D {
     cam.zLo = st.zLo; cam.zHi = st.zHi;
     cam.xLog = ax.xLog; cam.yLog = ax.yLog; cam.zLog = ax.zLog;
     cam.x_rev = ax.xReverse; cam.y_rev = ax.yReverse; cam.z_rev = ax.zReverse;
+
+    if (ax.hasExplicitCamera &&
+        keel::abs(st.viewAz - ax.viewAz) < 1e-5 &&
+        keel::abs(st.viewEl - ax.viewEl) < 1e-5) {
+        cam.direct_world = true;
+        const keel::f64 darX = (ax.hasDataAspect && ax.darX > 0.0) ? ax.darX : 1.0;
+        const keel::f64 darY = (ax.hasDataAspect && ax.darY > 0.0) ? ax.darY : 1.0;
+        const keel::f64 darZ = (ax.hasDataAspect && ax.darZ > 0.0) ? ax.darZ : 1.0;
+        cam.inv_dar = {1.0 / darX, 1.0 / darY, 1.0 / darZ};
+        cam.cam_target = {ax.camTarget[0], ax.camTarget[1], ax.camTarget[2]};
+        const Vec3 dv{
+            (ax.camPos[0] - ax.camTarget[0]) * cam.inv_dar.x,
+            (ax.camPos[1] - ax.camTarget[1]) * cam.inv_dar.y,
+            (ax.camPos[2] - ax.camTarget[2]) * cam.inv_dar.z
+        };
+        const keel::f64 dist = keel::max(1e-9, keel::sqrt(dot3(dv, dv)));
+        cam.perspective = ax.perspective;
+        cam.cam_dist = dist;
+        cam.view_dir = {dv.x / dist, dv.y / dist, dv.z / dist};
+        Vec3 upRaw{ax.camUp[0] * cam.inv_dar.x, ax.camUp[1] * cam.inv_dar.y, ax.camUp[2] * cam.inv_dar.z};
+        Vec3 rRaw = cross3(upRaw, cam.view_dir);
+        if (dot3(rRaw, rRaw) <= 1e-12) {
+            rRaw = cross3({0.0, 0.0, 1.0}, cam.view_dir);
+        }
+        cam.right_u = normalize3(rRaw);
+        cam.up_v = normalize3(cross3(cam.view_dir, cam.right_u));
+
+        keel::f64 d_min = 1e12, d_max = -1e12;
+        for (keel::i32 c = 0; c < 8; ++c) {
+            const Vec3 p = cam.dataToCube(
+                (c & 1) ? cam.xHi : cam.xLo,
+                (c & 2) ? cam.yHi : cam.yLo,
+                (c & 4) ? cam.zHi : cam.zLo
+            );
+            const keel::f64 d = dot3(p, cam.view_dir);
+            d_min = keel::min(d_min, d);
+            d_max = keel::max(d_max, d);
+        }
+        const keel::f64 d_pad = keel::max(1.0, (d_max - d_min) * 0.65);
+        cam.depth_min = d_min - d_pad;
+        cam.depth_max = d_max + d_pad;
+        cam.depth_inv_span = 1.0 / keel::max(1e-6, cam.depth_max - cam.depth_min);
+        cam.box_half = ax.clip3D
+            ? Vec3{
+                keel::max(0.5, 0.5 * (cam.xHi - cam.xLo) * cam.inv_dar.x),
+                keel::max(0.5, 0.5 * (cam.yHi - cam.yLo) * cam.inv_dar.y),
+                keel::max(0.5, 0.5 * (cam.zHi - cam.zLo) * cam.inv_dar.z)
+            }
+            : Vec3{1e12, 1e12, 1e12};
+
+        const keel::f64 vaRad = keel::deg_to_rad(keel::clamp(ax.camViewAngle, 0.1, 175.0));
+        const keel::f64 span = keel::max(1e-6, 2.0 * dist * keel::tan(0.5 * vaRad));
+        const keel::f32 pad_x = ax.visible ? keel::min(48.0f, pr.w * 0.08f) : 0.0f;
+        const keel::f32 pad_y = ax.visible ? keel::min(38.0f, pr.h * 0.08f) : 0.0f;
+        const keel::f32 avail_w = keel::max(16.0f, pr.w - 2.0f * pad_x);
+        const keel::f32 avail_h = keel::max(16.0f, pr.h - 2.0f * pad_y);
+        const keel::f32 base_scale = keel::min(avail_w, avail_h) / keel::as<keel::f32>(span);
+        const keel::f32 zoom_f = keel::clamp(keel::as<keel::f32>(st.zoom3D), 0.25f, 16.0f);
+        cam.scale_px = base_scale * zoom_f;
+        cam.center_px = {
+            pr.x + pr.w * 0.5f + keel::as<keel::f32>(st.pan3DX) * pr.w,
+            pr.y + pr.h * 0.5f + keel::as<keel::f32>(st.pan3DY) * pr.h
+        };
+        return cam;
+    }
 
     if (ax.hasPba) {
         const keel::f64 m = keel::max(1e-9, keel::max(ax.pbaX, keel::max(ax.pbaY, ax.pbaZ)));
@@ -175,6 +355,32 @@ struct Camera3D {
     cam.depth_min = d_min;
     cam.depth_max = d_max;
     cam.depth_inv_span = 1.0 / keel::max(1e-6, d_max - d_min);
+
+    if (ax.perspective) {
+        const keel::f64 vaRad = keel::deg_to_rad(keel::clamp(ax.camViewAngle, 1.0, 150.0));
+        const keel::f64 baseSpan = keel::max(0.25, keel::max(u_max - u_min, v_max - v_min));
+        cam.perspective = true;
+        cam.cam_dist = keel::max(d_max * 1.45 + 0.35, 0.5 * baseSpan / keel::tan(0.5 * vaRad));
+        u_min = 1e9; u_max = -1e9;
+        v_min = 1e9; v_max = -1e9;
+        for (keel::i32 ix = -1; ix <= 1; ix += 2) {
+            for (keel::i32 iy = -1; iy <= 1; iy += 2) {
+                for (keel::i32 iz = -1; iz <= 1; iz += 2) {
+                    const Vec3 c{
+                        keel::as<keel::f64>(ix) * cam.box_half.x,
+                        keel::as<keel::f64>(iy) * cam.box_half.y,
+                        keel::as<keel::f64>(iz) * cam.box_half.z
+                    };
+                    const keel::f64 d = dot3(c, cam.view_dir);
+                    const keel::f64 persp = cam.cam_dist / keel::max(cam.cam_dist * 0.05, cam.cam_dist - d);
+                    const keel::f64 u = dot3(c, cam.right_u) * persp;
+                    const keel::f64 v = dot3(c, cam.up_v) * persp;
+                    u_min = keel::min(u_min, u); u_max = keel::max(u_max, u);
+                    v_min = keel::min(v_min, v); v_max = keel::max(v_max, v);
+                }
+            }
+        }
+    }
 
     const keel::f64 span_u = keel::max(0.25, u_max - u_min);
     const keel::f64 span_v = keel::max(0.25, v_max - v_min);
@@ -1048,6 +1254,68 @@ void Surface3DRenderer::DrawAxes3D(
         cam.view_dir.y + 0.35 * cam.right_u.y + 0.45 * cam.up_v.y,
         cam.view_dir.z + 0.35 * cam.right_u.z + 0.45 * cam.up_v.z
     });
+    keel::Array<PreparedLight3D> prep_lights(scratchAlloc);
+    bool any_local_light = false;
+    if (!ax.lights.empty()) {
+        prep_lights.reserve(ax.lights.size());
+        for (keel::usize li = 0u; li < ax.lights.size(); ++li) {
+            const Light3DView& lt = ax.lights[li];
+            PreparedLight3D pl;
+            pl.infinite = lt.infinite;
+            pl.r = lt.color[0];
+            pl.g = lt.color[1];
+            pl.b = lt.color[2];
+            if (lt.infinite) {
+                const Vec3 lraw{lt.dir[0], lt.dir[1], lt.dir[2]};
+                const keel::f64 ll = keel::sqrt(dot3(lraw, lraw));
+                if (ll <= 1e-12) continue;
+                pl.dir_or_pos = {lraw.x / ll, lraw.y / ll, lraw.z / ll};
+                pl.half_vec = normalize3(add3(pl.dir_or_pos, cam.view_dir));
+            } else {
+                pl.dir_or_pos = {lt.dir[0], lt.dir[1], lt.dir[2]};
+                any_local_light = true;
+            }
+            prep_lights.push_back(pl);
+        }
+    }
+    const Vec3 world_scale = cam.direct_world
+        ? Vec3{
+            1.0 / keel::max(1e-12, cam.inv_dar.x),
+            1.0 / keel::max(1e-12, cam.inv_dar.y),
+            1.0 / keel::max(1e-12, cam.inv_dar.z)
+        }
+        : Vec3{1.0, 1.0, 1.0};
+
+    keel::u32 cur_int_sp_exp = 10u;
+    bool cur_is_int_sp_exp = true;
+    auto updateSeriesSpecExp = [&](const SeriesSceneView& ser) noexcept {
+        const keel::f64 spExp = keel::max(1.0, keel::as<keel::f64>(ser.specularExponent));
+        const keel::i64 rounded = keel::round_i64(spExp);
+        if (rounded >= 1 && rounded <= 128 && keel::abs(spExp - keel::as<keel::f64>(rounded)) < 1e-4) {
+            cur_int_sp_exp = keel::as<keel::u32>(rounded);
+            cur_is_int_sp_exp = true;
+        } else {
+            cur_int_sp_exp = 0u;
+            cur_is_int_sp_exp = false;
+        }
+    };
+
+    auto shade3DFace = [&](Color baseCol, Vec3 nrm, Vec3 cubePt, const SeriesSceneView& ser) noexcept -> Color {
+        if (ser.faceLightingNone) return baseCol;
+        if (!prep_lights.empty()) {
+            const Vec3 worldPt = (cam.direct_world && any_local_light)
+                ? Vec3{
+                    cubePt.x * world_scale.x + cam.cam_target.x,
+                    cubePt.y * world_scale.y + cam.cam_target.y,
+                    cubePt.z * world_scale.z + cam.cam_target.z
+                }
+                : cubePt;
+            return applyMultiLightPhong(
+                baseCol, nrm, worldPt, cam.view_dir, prep_lights.as_ref(), ser, cur_int_sp_exp, cur_is_int_sp_exp
+            );
+        }
+        return applyBlinnPhong(baseCol, nrm, light_dir, cam.view_dir);
+    };
 
     const keel::f64 clo = ax.cLo;
     const keel::f64 chi = (ax.cHi > ax.cLo) ? ax.cHi : (clo + 1.0);
@@ -1071,6 +1339,7 @@ void Surface3DRenderer::DrawAxes3D(
     for (keel::usize si = 0u; si < ax.series.size(); ++si) {
         const SeriesSceneView& s = ax.series[si];
         if (!s.visible) continue;
+        updateSeriesSpecExp(s);
 
         const keel::u8 alpha = keel::as<keel::u8>(
             keel::clamp(keel::round_i64(keel::as<keel::f64>(s.faceAlpha) * 255.0), keel::i64(0), keel::i64(255))
@@ -1082,8 +1351,9 @@ void Surface3DRenderer::DrawAxes3D(
             const keel::usize cols = keel::as<keel::usize>(s.gridCols);
             const keel::usize total = rows * cols;
             const bool has_z = (s.z.size() >= total);
-            const bool has_cdata = (!s.cdata.empty() && s.cdata.size() >= total);
-            if (rows < 2u || cols < 2u || (!has_z && !has_cdata)) break;
+            const bool has_rgb_cdata = (s.cdataCols == 3u && s.cdata.size() >= total * 3u);
+            const bool has_cdata = !has_rgb_cdata && (!s.cdata.empty() && s.cdata.size() >= total);
+            if (rows < 2u || cols < 2u || (!has_z && !has_cdata && !has_rgb_cdata)) break;
             auto zAt = [&](keel::usize idx) noexcept -> keel::f64 {
                 return has_z ? s.z[idx] : 0.0;
             };
@@ -1091,7 +1361,8 @@ void Surface3DRenderer::DrawAxes3D(
             const bool has_fill = (s.faceMode != ColorMode::None) && (alpha > 0u);
             const bool has_edge = (s.edgeMode != ColorMode::None) && (s.lineStyle != LineStyle::None);
             const bool is_interp = (s.faceMode == ColorMode::Interp);
-            const bool is_shaded = (s.faceMode == ColorMode::Flat || s.faceMode == ColorMode::Interp);
+            const bool is_shaded = !s.faceLightingNone &&
+                                   (s.faceMode == ColorMode::Flat || s.faceMode == ColorMode::Interp || !ax.lights.empty());
 
             grid_cube.resize(total);
             grid_px.resize(total);
@@ -1100,12 +1371,51 @@ void Surface3DRenderer::DrawAxes3D(
             grid_outcode.resize(total);
             keel::u8 any_outcode = 0u;
 
+            if (cam.direct_world && has_z && !ax.clip3D && s.x.size() >= total && s.y.size() >= total) {
+                keel::mem_zero(grid_outcode.data(), total);
+                const keel::f64 tx = cam.cam_target.x, ty = cam.cam_target.y, tz = cam.cam_target.z;
+                const keel::f64 idxX = cam.inv_dar.x, idxY = cam.inv_dar.y, idxZ = cam.inv_dar.z;
+                const keel::f64 rux = cam.right_u.x, ruy = cam.right_u.y, ruz = cam.right_u.z;
+                const keel::f64 uvx = cam.up_v.x, uvy = cam.up_v.y, uvz = cam.up_v.z;
+                const keel::f64 vdx = cam.view_dir.x, vdy = cam.view_dir.y, vdz = cam.view_dir.z;
+                const keel::f64 dMin = cam.depth_min, dInv = cam.depth_inv_span;
+                const keel::f32 cpx = cam.center_px.x, cpy = cam.center_px.y, sc = cam.scale_px;
+                const bool isPersp = cam.perspective && (cam.cam_dist > 1e-6);
+                const keel::f64 camDist = cam.cam_dist;
+                const keel::f64 minDist = camDist * 0.05;
+                const keel::f64* xp = s.x.data();
+                const keel::f64* yp = s.y.data();
+                const keel::f64* zp = s.z.data();
+                for (keel::usize idx = 0u; idx < total; ++idx) {
+                    const keel::f64 xv = xp[idx];
+                    const keel::f64 yv = yp[idx];
+                    const keel::f64 zv = zp[idx];
+                    if (!keel::is_finite(xv) || !keel::is_finite(yv) || !keel::is_finite(zv)) {
+                        grid_valid[idx] = 0u;
+                        continue;
+                    }
+                    const keel::f64 cx = (xv - tx) * idxX;
+                    const keel::f64 cy = (yv - ty) * idxY;
+                    const keel::f64 cz = (zv - tz) * idxZ;
+                    grid_cube[idx] = Vec3{cx, cy, cz};
+                    const keel::f64 sx = cx * rux + cy * ruy + cz * ruz;
+                    const keel::f64 sy = cx * uvx + cy * uvy + cz * uvz;
+                    const keel::f64 rawD = cx * vdx + cy * vdy + cz * vdz;
+                    const keel::f64 dt = (rawD - dMin) * dInv;
+                    grid_depth[idx] = keel::as<keel::f32>(keel::clamp(-0.92 + dt * 1.84, -0.96, 0.96));
+                    const keel::f64 persp = isPersp ? (camDist / keel::max(minDist, camDist - rawD)) : 1.0;
+                    grid_px[idx] = Vec2{
+                        cpx + keel::as<keel::f32>(sx * persp) * sc,
+                        cpy - keel::as<keel::f32>(sy * persp) * sc
+                    };
+                    grid_valid[idx] = 1u;
+                }
+            } else
 #if defined(GUIKIT_PLOT_WITH_HIGHWAY) && GUIKIT_PLOT_WITH_HIGHWAY
-            const bool canUseLinear3DHwy = !cam.xLog && !cam.yLog && !cam.zLog && has_z &&
-                                           (cam.xHi > cam.xLo) && (cam.yHi > cam.yLo) && (cam.zHi > cam.zLo) &&
-                                           (s.x.size() >= total || s.x.size() >= cols) &&
-                                           (s.y.size() >= total || s.y.size() >= rows);
-            if (canUseLinear3DHwy) {
+            if (!cam.direct_world && !cam.perspective && !cam.xLog && !cam.yLog && !cam.zLog && has_z &&
+                (cam.xHi > cam.xLo) && (cam.yHi > cam.yLo) && (cam.zHi > cam.zLo) &&
+                (s.x.size() >= total || s.x.size() >= cols) &&
+                (s.y.size() >= total || s.y.size() >= rows)) {
                 keel::ArenaTemp p3Scratch = keel::get_scratch();
                 keel::Array<keel::f64> rCubeX(p3Scratch.allocator());
                 keel::Array<keel::f64> rCubeY(p3Scratch.allocator());
@@ -1159,7 +1469,7 @@ void Surface3DRenderer::DrawAxes3D(
                             grid_cube[idx] = cp;
                             grid_px[idx] = cam.projectCube(cp, &grid_depth[idx]);
                             grid_valid[idx] = 1u;
-                            const keel::u8 oc = cubeOutcode(cp, cam.box_half);
+                            const keel::u8 oc = ax.clip3D ? cubeOutcode(cp, cam.box_half) : 0u;
                             grid_outcode[idx] = oc;
                             any_outcode |= oc;
                         }
@@ -1186,7 +1496,7 @@ void Surface3DRenderer::DrawAxes3D(
                         grid_cube[idx] = cp;
                         grid_px[idx] = cam.projectCube(cp, &grid_depth[idx]);
                         grid_valid[idx] = 1u;
-                        const keel::u8 oc = cubeOutcode(cp, cam.box_half);
+                        const keel::u8 oc = ax.clip3D ? cubeOutcode(cp, cam.box_half) : 0u;
                         grid_outcode[idx] = oc;
                         any_outcode |= oc;
                     }
@@ -1194,14 +1504,68 @@ void Surface3DRenderer::DrawAxes3D(
             }
 
             if (has_fill) {
-                if (is_interp && alpha >= 250u) {
-                    // Smooth central-difference vertex normals + shared-vertex Gouraud mesh (zero seams!)
-                    grid_nrm.resize(total);
+                const bool use_gouraud_mesh =
+                    (is_interp || (s.faceMode == ColorMode::Fixed && is_shaded && s.faceLightingGouraud)) &&
+                    (alpha >= 250u);
+                if (use_gouraud_mesh) {
+                    // Area-weighted quad diagonal vertex normals + periodic seam/apex welding + shared-vertex Gouraud mesh
+                    grid_nrm.assign(total, Vec3{0.0, 0.0, 0.0});
                     grid_vert_map.resize(total);
                     if (any_outcode != 0u) grid_vcol.resize(total);
                     opaque_verts.reserve(opaque_verts.size() + total);
                     opaque_idx.reserve(opaque_idx.size() + (rows - 1u) * (cols - 1u) * 6u);
 
+                    for (keel::usize r = 0u; r + 1u < rows; ++r) {
+                        for (keel::usize c = 0u; c + 1u < cols; ++c) {
+                            const keel::usize i00 = r * cols + c;
+                            const keel::usize i01 = r * cols + (c + 1u);
+                            const keel::usize i11 = (r + 1u) * cols + (c + 1u);
+                            const keel::usize i10 = (r + 1u) * cols + c;
+                            if (!grid_valid[i00] || !grid_valid[i01] || !grid_valid[i11] || !grid_valid[i10]) continue;
+                            const Vec3 fn = cross3(
+                                sub3(grid_cube[i11], grid_cube[i00]),
+                                sub3(grid_cube[i10], grid_cube[i01])
+                            );
+                            grid_nrm[i00] = add3(grid_nrm[i00], fn);
+                            grid_nrm[i01] = add3(grid_nrm[i01], fn);
+                            grid_nrm[i11] = add3(grid_nrm[i11], fn);
+                            grid_nrm[i10] = add3(grid_nrm[i10], fn);
+                        }
+                    }
+
+                    if (cols >= 3u) {
+                        for (keel::usize r = 0u; r < rows; ++r) {
+                            const keel::usize iFirst = r * cols;
+                            const keel::usize iLast = r * cols + (cols - 1u);
+                            if (!grid_valid[iFirst] || !grid_valid[iLast]) continue;
+                            const Vec3 dSeam = sub3(grid_cube[iFirst], grid_cube[iLast]);
+                            if (dot3(dSeam, dSeam) <= 1e-16) {
+                                bool entireRowCollapsed = (r == 0u || r + 1u == rows);
+                                if (entireRowCollapsed) {
+                                    for (keel::usize c = 1u; c + 1u < cols; ++c) {
+                                        if (!grid_valid[r * cols + c]) { entireRowCollapsed = false; break; }
+                                        const Vec3 dp = sub3(grid_cube[r * cols + c], grid_cube[iFirst]);
+                                        if (dot3(dp, dp) > 1e-16) { entireRowCollapsed = false; break; }
+                                    }
+                                }
+                                if (entireRowCollapsed) {
+                                    Vec3 poleSum{0.0, 0.0, 0.0};
+                                    for (keel::usize c = 0u; c < cols; ++c) {
+                                        poleSum = add3(poleSum, grid_nrm[r * cols + c]);
+                                    }
+                                    for (keel::usize c = 0u; c < cols; ++c) {
+                                        grid_nrm[r * cols + c] = poleSum;
+                                    }
+                                } else {
+                                    const Vec3 merged = add3(grid_nrm[iFirst], grid_nrm[iLast]);
+                                    grid_nrm[iFirst] = merged;
+                                    grid_nrm[iLast] = merged;
+                                }
+                            }
+                        }
+                    }
+
+                    const Color fixedBaseCol = resolveFixed3DFaceColor(s, alpha);
                     for (keel::usize r = 0u; r < rows; ++r) {
                         for (keel::usize c = 0u; c < cols; ++c) {
                             const keel::usize idx = r * cols + c;
@@ -1209,19 +1573,14 @@ void Surface3DRenderer::DrawAxes3D(
                                 grid_vert_map[idx] = 0u;
                                 continue;
                             }
-                            const keel::usize cl = (c > 0u && grid_valid[r * cols + (c - 1u)]) ? (c - 1u) : c;
-                            const keel::usize cr = (c + 1u < cols && grid_valid[r * cols + (c + 1u)]) ? (c + 1u) : c;
-                            const keel::usize rd = (r > 0u && grid_valid[(r - 1u) * cols + c]) ? (r - 1u) : r;
-                            const keel::usize ru = (r + 1u < rows && grid_valid[(r + 1u) * cols + c]) ? (r + 1u) : r;
-                            const Vec3 du = sub3(grid_cube[r * cols + cr], grid_cube[r * cols + cl]);
-                            const Vec3 dv = sub3(grid_cube[ru * cols + c], grid_cube[rd * cols + c]);
-                            const Vec3 nrm = cross3(du, dv);
-                            grid_nrm[idx] = nrm;
-
-                            const keel::f64 cv = has_cdata ? s.cdata[idx] : zAt(idx);
-                            Color vc = SampleColormapLut(ax.colormapLut, cv, clo, chi, alpha);
+                            const Vec3 nrm = grid_nrm[idx];
+                            Color vc = !is_interp
+                                ? fixedBaseCol
+                                : (has_rgb_cdata
+                                    ? rgb01ToColor(s.cdata[idx * 3u], s.cdata[idx * 3u + 1u], s.cdata[idx * 3u + 2u], alpha)
+                                    : SampleColormapLut(ax.colormapLut, has_cdata ? s.cdata[idx] : zAt(idx), clo, chi, alpha));
                             if (is_shaded) {
-                                vc = applyBlinnPhong(vc, nrm, light_dir, cam.view_dir);
+                                vc = shade3DFace(vc, nrm, grid_cube[idx], s);
                             }
                             if (any_outcode != 0u) grid_vcol[idx] = vc;
                             grid_vert_map[idx] = keel::as<keel::u32>(opaque_verts.size());
@@ -1294,12 +1653,14 @@ void Surface3DRenderer::DrawAxes3D(
                             if (ocAnd != 0u) continue;
                             const keel::u8 ocOr = grid_outcode[i00] | grid_outcode[i01] | grid_outcode[i11] | grid_outcode[i10];
 
-                            const Vec3 nrm = cross3(sub3(grid_cube[i01], grid_cube[i00]), sub3(grid_cube[i10], grid_cube[i00]));
+                            // Diagonal cross product handles degenerate cone apex quads where i01 == i00!
+                            const Vec3 nrm = cross3(sub3(grid_cube[i11], grid_cube[i00]), sub3(grid_cube[i10], grid_cube[i01]));
                             if (is_interp) {
                                 auto vColor = [&](keel::usize idx) -> Color {
-                                    const keel::f64 cv = has_cdata ? s.cdata[idx] : zAt(idx);
-                                    Color vc = SampleColormapLut(ax.colormapLut, cv, clo, chi, alpha);
-                                    return is_shaded ? applyBlinnPhong(vc, nrm, light_dir, cam.view_dir) : vc;
+                                    Color vc = has_rgb_cdata
+                                        ? rgb01ToColor(s.cdata[idx * 3u], s.cdata[idx * 3u + 1u], s.cdata[idx * 3u + 2u], alpha)
+                                        : SampleColormapLut(ax.colormapLut, has_cdata ? s.cdata[idx] : zAt(idx), clo, chi, alpha);
+                                    return is_shaded ? shade3DFace(vc, nrm, grid_cube[idx], s) : vc;
                                 };
                                 const Color c00 = vColor(i00), c01 = vColor(i01), c11 = vColor(i11), c10 = vColor(i10);
                                 if (ocOr == 0u) {
@@ -1321,12 +1682,17 @@ void Surface3DRenderer::DrawAxes3D(
                                     if (nClip >= 3u) emitClippedCubePoly(cam, clipped.data(), nClip, opaque_verts, opaque_idx, trans_tris);
                                 }
                             } else {
-                                const keel::f64 cv = has_cdata ? s.cdata[i00] : (0.25 * (zAt(i00) + zAt(i01) + zAt(i11) + zAt(i10)));
-                                Color fc = (s.faceMode == ColorMode::Fixed)
-                                    ? resolveFixed3DFaceColor(s, alpha)
-                                    : SampleColormapLut(ax.colormapLut, cv, clo, chi, alpha);
+                                Color fc;
+                                if (s.faceMode == ColorMode::Fixed) {
+                                    fc = resolveFixed3DFaceColor(s, alpha);
+                                } else if (has_rgb_cdata) {
+                                    fc = rgb01ToColor(s.cdata[i00 * 3u], s.cdata[i00 * 3u + 1u], s.cdata[i00 * 3u + 2u], alpha);
+                                } else {
+                                    const keel::f64 cv = has_cdata ? s.cdata[i00] : (0.25 * (zAt(i00) + zAt(i01) + zAt(i11) + zAt(i10)));
+                                    fc = SampleColormapLut(ax.colormapLut, cv, clo, chi, alpha);
+                                }
                                 if (is_shaded) {
-                                    fc = applyBlinnPhong(fc, nrm, light_dir, cam.view_dir);
+                                    fc = shade3DFace(fc, nrm, grid_cube[i00], s);
                                 }
                                 if (ocOr == 0u) {
                                     emitQuad3D(
@@ -1498,11 +1864,231 @@ void Surface3DRenderer::DrawAxes3D(
             const keel::usize nf = (s.gridCols > 0u) ? keel::as<keel::usize>(s.gridCols) : (s.x.size() / vpf);
             const bool has_fill = (s.faceMode != ColorMode::None) && (alpha > 0u);
             const bool has_edge = (s.edgeMode != ColorMode::None) && (s.lineStyle != LineStyle::None);
-            const bool per_vertex_c = (s.cdataCols <= 1u && !s.cdata.empty() && s.cdata.size() == s.x.size());
-            const bool per_face_c = (!per_vertex_c && !s.cdata.empty() && s.cdata.size() >= nf);
+            const bool per_vertex_rgb = (s.cdataCols == 3u && !s.cdata.empty() && s.cdata.size() >= s.x.size() * 3u);
+            const bool per_face_rgb = (!per_vertex_rgb && s.cdataCols == 3u && s.cdata.size() >= nf * 3u);
+            const bool per_vertex_c = (!per_vertex_rgb && s.cdataCols <= 1u && !s.cdata.empty() && s.cdata.size() == s.x.size());
+            const bool per_face_c = (!per_vertex_rgb && !per_face_rgb && !per_vertex_c && !s.cdata.empty() && s.cdata.size() >= nf);
             const bool color_face_by_data = (s.faceMode == ColorMode::Interp || s.faceMode == ColorMode::Flat);
             const bool flat_edge = (s.edgeMode == ColorMode::Flat || s.edgeMode == ColorMode::Interp);
+            const bool use_smooth_patch_nrm =
+                has_fill && !s.faceLightingNone && s.faceLightingGouraud &&
+                (color_face_by_data || !ax.lights.empty()) &&
+                vpf >= 3u && vpf <= 4u && nf >= 4u;
 
+            const keel::usize nCoord = keel::min(s.x.size(), s.y.size());
+            keel::Array<Vec3> patch_all_cube(scratchAlloc);
+            keel::Array<keel::u8> patch_all_valid(scratchAlloc);
+            patch_all_cube.resize(nCoord);
+            patch_all_valid.resize(nCoord);
+            keel::f64 maxAbs = 0.0;
+            for (keel::usize i = 0u; i < nCoord; ++i) {
+                const keel::f64 xv = s.x[i];
+                const keel::f64 yv = s.y[i];
+                const keel::f64 zv = (i < s.z.size()) ? s.z[i] : 0.0;
+                if (!keel::is_finite(xv) || !keel::is_finite(yv) || !keel::is_finite(zv)) {
+                    patch_all_valid[i] = 0u;
+                    continue;
+                }
+                const Vec3 cp = cam.dataToCube(xv, yv, zv);
+                if (!keel::is_finite(cp.x) || !keel::is_finite(cp.y) || !keel::is_finite(cp.z)) {
+                    patch_all_valid[i] = 0u;
+                    continue;
+                }
+                patch_all_cube[i] = cp;
+                patch_all_valid[i] = 1u;
+                if (use_smooth_patch_nrm) {
+                    maxAbs = keel::max(maxAbs, keel::max(keel::abs(cp.x), keel::max(keel::abs(cp.y), keel::abs(cp.z))));
+                }
+            }
+
+            const Color fixedPatchCol = resolveFixed3DFaceColor(s, alpha);
+            const bool can_use_indexed_gouraud_patch =
+                use_smooth_patch_nrm && !has_edge && !ax.clip3D && (alpha >= 250u) &&
+                (!color_face_by_data || per_vertex_rgb || per_vertex_c || (!per_face_rgb && !per_face_c));
+
+            if (can_use_indexed_gouraud_patch && nCoord > 0u) {
+                const keel::f64 patch_quant_scale = (maxAbs > 1e-18) ? (1.0e6 / maxAbs) : 1.0e6;
+                keel::HashMap<keel::u64, keel::u32> vert_to_slot(scratchAlloc);
+                keel::Array<Vec3> slot_cube(scratchAlloc);
+                keel::Array<Color> slot_col(scratchAlloc);
+                keel::Array<Vec3> slot_nrm(scratchAlloc);
+                keel::Array<keel::u32> vert_slot(scratchAlloc);
+                const keel::usize estUnique = keel::max<keel::usize>(16u, nf);
+                vert_to_slot.reserve(estUnique);
+                slot_cube.reserve(estUnique);
+                slot_col.reserve(estUnique);
+                slot_nrm.reserve(estUnique);
+                vert_slot.assign(nCoord, 0xFFFF'FFFFu);
+
+                for (keel::usize i = 0u; i < nCoord; ++i) {
+                    if (!patch_all_valid[i]) continue;
+                    const Vec3 cp = patch_all_cube[i];
+                    Color vc = fixedPatchCol;
+                    if (color_face_by_data) {
+                        const keel::f64 zv = (i < s.z.size()) ? s.z[i] : 0.0;
+                        if (per_vertex_rgb) {
+                            const keel::usize ci = i * 3u;
+                            vc = rgb01ToColor(s.cdata[ci], s.cdata[ci + 1u], s.cdata[ci + 2u], alpha);
+                        } else if (per_vertex_c) {
+                            const keel::f64 cv = keel::is_finite(s.cdata[i]) ? s.cdata[i] : zv;
+                            vc = SampleColormapLut(ax.colormapLut, cv, clo, chi, alpha);
+                        } else if (!s.z.empty()) {
+                            vc = SampleColormapLut(ax.colormapLut, zv, clo, chi, alpha);
+                        } else if (!s.cdata.empty()) {
+                            vc = SampleColormapLut(ax.colormapLut, s.cdata[0u], clo, chi, alpha);
+                        }
+                    }
+                    const keel::u64 cpack = (keel::as<keel::u64>(vc.r) << 24u) |
+                                            (keel::as<keel::u64>(vc.g) << 16u) |
+                                            (keel::as<keel::u64>(vc.b) << 8u) |
+                                            keel::as<keel::u64>(vc.a);
+                    const keel::u64 key = keel::hash_args(
+                        keel::round_i64(cp.x * patch_quant_scale),
+                        keel::round_i64(cp.y * patch_quant_scale),
+                        keel::round_i64(cp.z * patch_quant_scale),
+                        cpack
+                    );
+                    const keel::u32 nextSlot = keel::as<keel::u32>(slot_nrm.size());
+                    auto ins = vert_to_slot.try_insert(key, nextSlot);
+                    if (ins.inserted) {
+                        slot_cube.push_back(cp);
+                        slot_col.push_back(vc);
+                        slot_nrm.push_back(Vec3{0.0, 0.0, 0.0});
+                        vert_slot[i] = nextSlot;
+                    } else if (ins.value != nullptr) {
+                        vert_slot[i] = *ins.value;
+                    }
+                }
+
+                Vec3 fpts[4]{};
+                keel::u32 fslots[4]{};
+                for (keel::usize f = 0u; f < nf; ++f) {
+                    const keel::usize base = f * vpf;
+                    keel::usize vc_cnt = 0u;
+                    for (keel::usize k = 0u; k < vpf && (base + k) < nCoord; ++k) {
+                        const keel::usize idx = base + k;
+                        if (!patch_all_valid[idx]) continue;
+                        fpts[vc_cnt] = patch_all_cube[idx];
+                        fslots[vc_cnt] = vert_slot[idx];
+                        ++vc_cnt;
+                    }
+                    if (vc_cnt < 3u) continue;
+                    const Vec3 fn = (vc_cnt >= 4u)
+                        ? cross3(sub3(fpts[2u], fpts[0u]), sub3(fpts[3u], fpts[1u]))
+                        : cross3(sub3(fpts[1u], fpts[0u]), sub3(fpts[2u], fpts[0u]));
+                    for (keel::usize k = 0u; k < vc_cnt; ++k) {
+                        const keel::u32 sl = fslots[k];
+                        if (sl >= slot_nrm.size()) continue;
+                        bool dupInFace = false;
+                        for (keel::usize j = 0u; j < k; ++j) {
+                            if (fslots[j] == sl) { dupInFace = true; break; }
+                        }
+                        if (!dupInFace) {
+                            slot_nrm[sl] = add3(slot_nrm[sl], fn);
+                        }
+                    }
+                }
+
+                const keel::usize nSlots = slot_nrm.size();
+                const keel::u32 baseGpuVert = keel::as<keel::u32>(opaque_verts.size());
+                opaque_verts.reserve(opaque_verts.size() + nSlots);
+                opaque_idx.reserve(opaque_idx.size() + nf * ((vpf >= 4u) ? 6u : 3u));
+                const bool doShade = !s.faceLightingNone && (color_face_by_data || !prep_lights.empty());
+                for (keel::usize sl = 0u; sl < nSlots; ++sl) {
+                    Color shaded = slot_col[sl];
+                    if (doShade && dot3(slot_nrm[sl], slot_nrm[sl]) > 1e-24) {
+                        shaded = shade3DFace(shaded, slot_nrm[sl], slot_cube[sl], s);
+                    }
+                    keel::f32 dp = 0.0f;
+                    const Vec2 sp = cam.projectCube(slot_cube[sl], &dp);
+                    opaque_verts.push_back(Vertex3D{sp, dp, shaded});
+                }
+
+                keel::u32 gIdx[4]{};
+                for (keel::usize f = 0u; f < nf; ++f) {
+                    const keel::usize base = f * vpf;
+                    keel::usize vc_cnt = 0u;
+                    for (keel::usize k = 0u; k < vpf && (base + k) < nCoord; ++k) {
+                        const keel::usize idx = base + k;
+                        if (!patch_all_valid[idx]) continue;
+                        const keel::u32 sl = vert_slot[idx];
+                        if (sl >= nSlots) continue;
+                        gIdx[vc_cnt++] = baseGpuVert + sl;
+                    }
+                    if (vc_cnt == 3u) {
+                        opaque_idx.push_back(gIdx[0u]);
+                        opaque_idx.push_back(gIdx[1u]);
+                        opaque_idx.push_back(gIdx[2u]);
+                    } else if (vc_cnt >= 4u) {
+                        opaque_idx.push_back(gIdx[0u]);
+                        opaque_idx.push_back(gIdx[1u]);
+                        opaque_idx.push_back(gIdx[2u]);
+                        opaque_idx.push_back(gIdx[0u]);
+                        opaque_idx.push_back(gIdx[2u]);
+                        opaque_idx.push_back(gIdx[3u]);
+                    }
+                }
+                break;
+            }
+
+            keel::Array<Vec3> smooth_patch_nrms(scratchAlloc);
+            keel::Array<keel::u32> patch_nrm_slot(scratchAlloc);
+            if (use_smooth_patch_nrm && nCoord > 0u) {
+                const keel::f64 patch_quant_scale = (maxAbs > 1e-18) ? (1.0e6 / maxAbs) : 1.0e6;
+                keel::HashMap<keel::u64, keel::u32> vert_to_slot(scratchAlloc);
+                vert_to_slot.reserve(nf * 2u);
+                smooth_patch_nrms.reserve(nf * 2u);
+                patch_nrm_slot.assign(nCoord, 0xFFFF'FFFFu);
+
+                for (keel::usize i = 0u; i < nCoord; ++i) {
+                    if (!patch_all_valid[i]) continue;
+                    const Vec3 cp = patch_all_cube[i];
+                    const keel::u64 key = keel::hash_args(
+                        keel::round_i64(cp.x * patch_quant_scale),
+                        keel::round_i64(cp.y * patch_quant_scale),
+                        keel::round_i64(cp.z * patch_quant_scale)
+                    );
+                    const keel::u32 nextSlot = keel::as<keel::u32>(smooth_patch_nrms.size());
+                    auto ins = vert_to_slot.try_insert(key, nextSlot);
+                    if (ins.inserted) {
+                        smooth_patch_nrms.push_back(Vec3{0.0, 0.0, 0.0});
+                        patch_nrm_slot[i] = nextSlot;
+                    } else if (ins.value != nullptr) {
+                        patch_nrm_slot[i] = *ins.value;
+                    }
+                }
+
+                Vec3 fpts[4]{};
+                keel::u32 fslots[4]{};
+                for (keel::usize f = 0u; f < nf; ++f) {
+                    const keel::usize base = f * vpf;
+                    keel::usize vc_cnt = 0u;
+                    for (keel::usize k = 0u; k < vpf && (base + k) < nCoord; ++k) {
+                        const keel::usize idx = base + k;
+                        if (!patch_all_valid[idx]) continue;
+                        fpts[vc_cnt] = patch_all_cube[idx];
+                        fslots[vc_cnt] = patch_nrm_slot[idx];
+                        ++vc_cnt;
+                    }
+                    if (vc_cnt < 3u) continue;
+                    const Vec3 fn = (vc_cnt >= 4u)
+                        ? cross3(sub3(fpts[2u], fpts[0u]), sub3(fpts[3u], fpts[1u]))
+                        : cross3(sub3(fpts[1u], fpts[0u]), sub3(fpts[2u], fpts[0u]));
+                    for (keel::usize k = 0u; k < vc_cnt; ++k) {
+                        const keel::u32 sl = fslots[k];
+                        if (sl >= smooth_patch_nrms.size()) continue;
+                        bool dupInFace = false;
+                        for (keel::usize j = 0u; j < k; ++j) {
+                            if (fslots[j] == sl) { dupInFace = true; break; }
+                        }
+                        if (!dupInFace) {
+                            smooth_patch_nrms[sl] = add3(smooth_patch_nrms[sl], fn);
+                        }
+                    }
+                }
+            }
+
+            keel::u32 face_slots[4]{};
             for (keel::usize f = 0u; f < nf; ++f) {
                 patch_ring.clear();
                 patch_cube.clear();
@@ -1514,26 +2100,33 @@ void Surface3DRenderer::DrawAxes3D(
                 keel::usize valid_cnt = 0u;
                 keel::u8 faceOcOr = 0u;
                 keel::u8 faceOcAnd = 0x3Fu;
-                for (keel::usize k = 0u; k < vpf && (base + k) < s.x.size() && (base + k) < s.y.size(); ++k) {
-                    const keel::f64 xv = s.x[base + k];
-                    const keel::f64 yv = s.y[base + k];
-                    const keel::f64 zv = (base + k < s.z.size()) ? s.z[base + k] : 0.0;
-                    if (!keel::is_finite(xv) || !keel::is_finite(yv) || !keel::is_finite(zv)) continue;
-                    const Vec3 cp = cam.dataToCube(xv, yv, zv);
-                    if (!keel::is_finite(cp.x) || !keel::is_finite(cp.y) || !keel::is_finite(cp.z)) continue;
+                for (keel::usize k = 0u; k < vpf && (base + k) < nCoord; ++k) {
+                    const keel::usize idx = base + k;
+                    if (!patch_all_valid[idx]) continue;
+                    const keel::f64 zv = (idx < s.z.size()) ? s.z[idx] : 0.0;
+                    const Vec3 cp = patch_all_cube[idx];
                     if (valid_cnt == 0u) face_p0 = cp;
                     else if (valid_cnt == 1u) face_p1 = cp;
                     else if (valid_cnt == 2u) face_p2 = cp;
+                    if (use_smooth_patch_nrm && valid_cnt < 4u) {
+                        face_slots[valid_cnt] = patch_nrm_slot[idx];
+                    }
                     ++valid_cnt;
 
-                    const keel::u8 oc = cubeOutcode(cp, cam.box_half);
+                    const keel::u8 oc = ax.clip3D ? cubeOutcode(cp, cam.box_half) : 0u;
                     faceOcOr |= oc;
                     faceOcAnd &= oc;
 
-                    Color vc = resolveFixed3DFaceColor(s, alpha);
+                    Color vc = fixedPatchCol;
                     if (color_face_by_data) {
-                        if (per_vertex_c) {
-                            const keel::f64 cv = keel::is_finite(s.cdata[base + k]) ? s.cdata[base + k] : zv;
+                        if (per_vertex_rgb) {
+                            const keel::usize ci = idx * 3u;
+                            vc = rgb01ToColor(s.cdata[ci], s.cdata[ci + 1u], s.cdata[ci + 2u], alpha);
+                        } else if (per_face_rgb) {
+                            const keel::usize ci = f * 3u;
+                            vc = rgb01ToColor(s.cdata[ci], s.cdata[ci + 1u], s.cdata[ci + 2u], alpha);
+                        } else if (per_vertex_c) {
+                            const keel::f64 cv = keel::is_finite(s.cdata[idx]) ? s.cdata[idx] : zv;
                             vc = SampleColormapLut(ax.colormapLut, cv, clo, chi, alpha);
                         } else if (per_face_c) {
                             vc = SampleColormapLut(ax.colormapLut, s.cdata[f], clo, chi, alpha);
@@ -1545,7 +2138,7 @@ void Surface3DRenderer::DrawAxes3D(
                     }
                     keel::f64 ev = zv;
                     if (per_vertex_c) {
-                        ev = s.cdata[base + k];
+                        ev = s.cdata[idx];
                     } else if (per_face_c) {
                         ev = s.cdata[f];
                     }
@@ -1556,11 +2149,22 @@ void Surface3DRenderer::DrawAxes3D(
                 }
                 if (patch_cube.size() < 3u || faceOcAnd != 0u) continue;
 
-                // Subtle face shading only for data-colored 3D patch faces (never tint hidden-line curtains)
-                if (has_fill && color_face_by_data && valid_cnt >= 3u && vpf <= 4u) {
-                    const Vec3 nrm = cross3(sub3(face_p1, face_p0), sub3(face_p2, face_p0));
+                if (has_fill && !s.faceLightingNone && (color_face_by_data || !prep_lights.empty()) && valid_cnt >= 3u && vpf <= 4u) {
+                    const Vec3 nrm = (patch_cube.size() >= 4u)
+                        ? cross3(sub3(patch_cube[2u], patch_cube[0u]), sub3(patch_cube[3u], patch_cube[1u]))
+                        : cross3(sub3(face_p1, face_p0), sub3(face_p2, face_p0));
                     for (keel::usize k = 0u; k < patch_col.size(); ++k) {
-                        patch_col[k] = applyBlinnPhong(patch_col[k], nrm, light_dir, cam.view_dir);
+                        Vec3 use_nrm = nrm;
+                        if (use_smooth_patch_nrm && k < 4u) {
+                            const keel::u32 sl = face_slots[k];
+                            if (sl < smooth_patch_nrms.size()) {
+                                const Vec3 sn = smooth_patch_nrms[sl];
+                                if (dot3(sn, sn) > 1e-24) {
+                                    use_nrm = sn;
+                                }
+                            }
+                        }
+                        patch_col[k] = shade3DFace(patch_col[k], use_nrm, patch_cube[k], s);
                     }
                 }
 

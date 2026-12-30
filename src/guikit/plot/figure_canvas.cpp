@@ -3234,28 +3234,44 @@ FigureCanvasResponse FigureCanvas::Render(
                                     geom->contentHash == axesContentHash &&
                                     keel::abs(geom->localPlotRect.w - localBox.plotRect.w) < 0.5f &&
                                     keel::abs(geom->localPlotRect.h - localBox.plotRect.h) < 0.5f);
-                                if (!(plotRectMatches && gpuLayer->DrawCachedLayer(axesLayerKey, axesContentHash, tile))) {
-                                    self->m_surfaceCache.allowScaledLayerReuse = false;
-                                    DrawList localList;
-                                    DrawListRecorder localRec(localList, &canvas);
-                                    localRec.Begin(keel::as<keel::u32>(pw), keel::as<keel::u32>(ph), scale);
-                                    localRec.DrawRect(Rect(0.0f, 0.0f, tile.w, tile.h), fscene.bgColor);
-                                    FigurePainter::PaintSingleAxes(
-                                        localRec, fscene, ax, *stPtr, localBox, fscene.bgColor, false, accent, self->m_surfaceCache
-                                    );
-                                    if (gpuLayer->BakeCachedLayer(axesLayerKey, axesContentHash, Vec2{tile.w, tile.h}, localList)) {
-                                        if (geom != nullptr) {
-                                            geom->contentHash = axesContentHash;
-                                            geom->tileSize = Vec2{tile.w, tile.h};
-                                            geom->localPlotRect = localBox.plotRect;
-                                        }
-                                        keel::discard(gpuLayer->DrawCachedLayer(axesLayerKey, axesContentHash, tile));
-                                    } else {
+                                if (plotRectMatches && gpuLayer->DrawCachedLayer(axesLayerKey, axesContentHash, tile)) {
+                                    geom->consecutiveHashMisses = 0u;
+                                } else {
+                                    if (geom != nullptr && geom->consecutiveHashMisses < 1000u) {
+                                        ++geom->consecutiveHashMisses;
+                                    }
+                                    const bool streaming3DAnim =
+                                        ax.is3D && geom != nullptr && geom->consecutiveHashMisses >= 2u;
+                                    if (streaming3DAnim) {
+                                        geom->contentHash = axesContentHash;
+                                        geom->tileSize = Vec2{tile.w, tile.h};
+                                        geom->localPlotRect = localBox.plotRect;
                                         FigurePainter::PaintSingleAxes(
                                             canvas, fscene, ax, *stPtr, box, fscene.bgColor, false, accent, self->m_surfaceCache
                                         );
+                                    } else {
+                                        self->m_surfaceCache.allowScaledLayerReuse = false;
+                                        DrawList localList;
+                                        DrawListRecorder localRec(localList, &canvas);
+                                        localRec.Begin(keel::as<keel::u32>(pw), keel::as<keel::u32>(ph), scale);
+                                        localRec.DrawRect(Rect(0.0f, 0.0f, tile.w, tile.h), fscene.bgColor);
+                                        FigurePainter::PaintSingleAxes(
+                                            localRec, fscene, ax, *stPtr, localBox, fscene.bgColor, false, accent, self->m_surfaceCache
+                                        );
+                                        if (gpuLayer->BakeCachedLayer(axesLayerKey, axesContentHash, Vec2{tile.w, tile.h}, localList)) {
+                                            if (geom != nullptr) {
+                                                geom->contentHash = axesContentHash;
+                                                geom->tileSize = Vec2{tile.w, tile.h};
+                                                geom->localPlotRect = localBox.plotRect;
+                                            }
+                                            keel::discard(gpuLayer->DrawCachedLayer(axesLayerKey, axesContentHash, tile));
+                                        } else {
+                                            FigurePainter::PaintSingleAxes(
+                                                canvas, fscene, ax, *stPtr, box, fscene.bgColor, false, accent, self->m_surfaceCache
+                                            );
+                                        }
+                                        self->m_surfaceCache.allowScaledLayerReuse = allowScaledSeries;
                                     }
-                                    self->m_surfaceCache.allowScaledLayerReuse = allowScaledSeries;
                                 }
                             } else {
                                 FigurePainter::PaintSingleAxes(
@@ -3913,7 +3929,7 @@ FigureCanvasResponse FigureCanvas::Render(
                 }
             }
 
-            if (!clickedLegend && box.plotRect.Contains(mouse)) {
+            if (!clickedLegend && !opts.disableDragInteraction && box.plotRect.Contains(mouse)) {
                 const bool shift = ui.GetKeyModifiers().shift;
                 const PlotTool effTool = EffectiveToolForAxes(&ax);
                 if (effTool == PlotTool::DataCursor) {
@@ -4021,7 +4037,7 @@ FigureCanvasResponse FigureCanvas::Render(
                     m_lastPanLodSec = ui.GetCurrentTimeSec();
                 }
             }
-        } else if (ui.IsMouseClicked(MouseButton::Middle) && box.plotRect.Contains(mouse)) {
+        } else if (!opts.disableDragInteraction && ui.IsMouseClicked(MouseButton::Middle) && box.plotRect.Contains(mouse)) {
             m_activeAxesId = ax.nodeId;
             m_dragMode = DragMode::Pan;
             m_dragRuler = RulerZone::None;

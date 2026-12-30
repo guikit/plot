@@ -476,14 +476,24 @@ public:
         m_scale = scale;
         m_pixels.resize(keel::as<keel::usize>(m_width) * keel::as<keel::usize>(m_height), 0xFFFFFFFFu);
         for (keel::usize i = 0u; i < m_pixels.size(); ++i) m_pixels[i] = 0xFFFFFFFFu;
+        m_transformStack.clear();
         ResetClip();
     }
 
     void End() override {}
     [[nodiscard]] keel::f32 GetScale() const noexcept override { return m_scale; }
+    [[nodiscard]] Transform2D GetPixelTransform() const noexcept override {
+        return Transform2D{m_scale, Vec2{0.0f, 0.0f}}.Then(CurrentTransform());
+    }
     void SetScale(keel::f32 scale) override { m_scale = scale; }
-    void PushTransform(const Transform2D& /*transform*/) override {}
-    void PopTransform() override {}
+    void PushTransform(const Transform2D& transform) override {
+        m_transformStack.push_back(CurrentTransform().Then(transform));
+    }
+    void PopTransform() override {
+        if (!m_transformStack.empty()) {
+            m_transformStack.pop_back();
+        }
+    }
     [[nodiscard]] keel::StringRef GetBackendName() const noexcept override { return "GuiKit Software PNG Exporter"; }
 
     void Clear(Color color, keel::Optional<Rect> rect = keel::kNullOpt) override {
@@ -494,11 +504,12 @@ public:
     }
 
     void PushClip(Rect clipRect) override {
+        const Rect xClip = CurrentTransform().Apply(clipRect);
         const Rect prev = m_clipStack.empty() ? FullClip() : m_clipStack.back();
-        const keel::f32 x0 = keel::max(prev.x, clipRect.x);
-        const keel::f32 y0 = keel::max(prev.y, clipRect.y);
-        const keel::f32 x1 = keel::min(prev.Right(), clipRect.Right());
-        const keel::f32 y1 = keel::min(prev.Bottom(), clipRect.Bottom());
+        const keel::f32 x0 = keel::max(prev.x, xClip.x);
+        const keel::f32 y0 = keel::max(prev.y, xClip.y);
+        const keel::f32 x1 = keel::min(prev.Right(), xClip.Right());
+        const keel::f32 y1 = keel::min(prev.Bottom(), xClip.Bottom());
         m_clipStack.push_back(Rect(x0, y0, keel::max(0.0f, x1 - x0), keel::max(0.0f, y1 - y0)));
     }
 
@@ -509,6 +520,7 @@ public:
     }
 
     void DrawRect(Rect rect, Color fill) override {
+        rect = CurrentTransform().Apply(rect);
         if (fill.a == 0u || rect.w <= 0.0f || rect.h <= 0.0f) return;
         const Rect clip = CurrentClip();
         const keel::i32 x0 = keel::clamp(keel::floor_i32(keel::max(rect.x, clip.x)), 0, keel::as<keel::i32>(m_width));
@@ -524,6 +536,10 @@ public:
     }
 
     void DrawRoundRect(Rect rect, keel::f32 radius, Color fill, Color stroke = Color(0, 0, 0, 0), keel::f32 strokeWidth = 0.0f) override {
+        const Transform2D xf = CurrentTransform();
+        rect = xf.Apply(rect);
+        radius *= xf.scale;
+        strokeWidth *= xf.scale;
         const bool doFill = fill.a > 0u;
         const bool doStroke = stroke.a > 0u && strokeWidth > 0.0f;
         if ((!doFill && !doStroke) || rect.w <= 0.0f || rect.h <= 0.0f) return;
@@ -571,12 +587,17 @@ public:
     }
 
     Vec2 MeasureText(keel::StringRef text, keel::f32 fontSize) override {
+        return MeasureTextStyled(text, fontSize, GetDefaultFontStyle());
+    }
+
+    Vec2 MeasureTextStyled(keel::StringRef text, keel::f32 fontSize, FontStyle style) override {
 #if defined(GUIKIT_PLOT_HAS_TEXT) && GUIKIT_PLOT_HAS_TEXT
         TextEngine& te = GetExportTextEngine();
-        if (te.IsAvailable() && te.HasFontForStyle(FontStyle::Regular)) {
-            return te.MeasureText(text, fontSize * m_scale, FontStyle::Regular, FontHinting::Light);
+        if (te.IsAvailable() && te.HasFontForStyle(style)) {
+            return te.MeasureText(text, fontSize * m_scale, style, FontHinting::Light);
         }
 #endif
+        keel::unused(style);
         return Vec2(keel::as<keel::f32>(text.size()) * fontSize * 0.58f, fontSize * 1.25f);
     }
 
@@ -585,11 +606,15 @@ public:
     }
 
     void DrawText(keel::StringRef text, Vec2 pos, keel::f32 fontSize, Color color) override {
-        DrawTextStyled(text, pos, fontSize, color, FontStyle::Regular, 0.0f);
+        DrawTextStyled(text, pos, fontSize, color, GetDefaultFontStyle(), 0.0f);
     }
 
     void DrawTextStyled(keel::StringRef text, Vec2 pos, keel::f32 fontSize, Color color, FontStyle style, keel::f32 angleDeg = 0.0f) override {
         if (text.empty() || color.a == 0u) return;
+        const Transform2D xf = CurrentTransform();
+        pos = xf.Apply(pos);
+        fontSize *= xf.scale;
+        const keel::f32 effScale = m_scale * xf.scale;
         const Rect clip = CurrentClip();
 #if defined(GUIKIT_PLOT_HAS_TEXT) && GUIKIT_PLOT_HAS_TEXT
         TextEngine& te = GetExportTextEngine();
@@ -600,7 +625,7 @@ public:
             if (keel::abs(angleDeg) <= 1.0f) {
                 keel::discard(te.DrawText(
                     m_pixels.data(), m_width, m_height, m_width,
-                    text, pos.x, pos.y, fontSize * m_scale, color, style, clip, settings, m_scale
+                    text, pos.x, pos.y, fontSize * m_scale, color, style, clip, settings, effScale
                 ));
                 return;
             }
@@ -613,7 +638,7 @@ public:
                 tmp.data(), sw, sh, sw,
                 text, 2.0f, 2.0f, fontSize * m_scale, color, style,
                 Rect(0.0f, 0.0f, keel::as<keel::f32>(sw), keel::as<keel::f32>(sh)),
-                settings, m_scale
+                settings, effScale
             ));
             const keel::f32 rad = angleDeg * 0.01745329251994329577f;
             const keel::f32 cosA = keel::cos(rad);
@@ -641,11 +666,15 @@ public:
     }
 
     void DrawTextBox(keel::StringRef text, Rect bounds, keel::f32 fontSize, Color color, keel::f32 alignX = 0.0f, keel::f32 alignY = 0.5f) override {
-        DrawTextBoxStyled(text, bounds, fontSize, color, FontStyle::Regular, alignX, alignY);
+        DrawTextBoxStyled(text, bounds, fontSize, color, GetDefaultFontStyle(), alignX, alignY);
     }
 
     void DrawTextBoxStyled(keel::StringRef text, Rect bounds, keel::f32 fontSize, Color color, FontStyle style, keel::f32 alignX = 0.0f, keel::f32 alignY = 0.5f) override {
         if (text.empty() || color.a == 0u) return;
+        const Transform2D xf = CurrentTransform();
+        bounds = xf.Apply(bounds);
+        fontSize *= xf.scale;
+        const keel::f32 effScale = m_scale * xf.scale;
         const Rect clip = CurrentClip();
 #if defined(GUIKIT_PLOT_HAS_TEXT) && GUIKIT_PLOT_HAS_TEXT
         TextEngine& te = GetExportTextEngine();
@@ -655,12 +684,12 @@ public:
             settings.hinting = FontHinting::Light;
             keel::discard(te.DrawTextBox(
                 m_pixels.data(), m_width, m_height, m_width,
-                text, bounds, fontSize * m_scale, color, style, alignX, alignY, clip, settings, m_scale
+                text, bounds, fontSize * m_scale, color, style, alignX, alignY, clip, settings, effScale
             ));
             return;
         }
 #endif
-        const Vec2 sz = MeasureText(text, fontSize);
+        const Vec2 sz = MeasureTextStyled(text, fontSize, style);
         const Vec2 pos(
             bounds.x + (bounds.w - sz.x) * keel::clamp(alignX, 0.0f, 1.0f),
             bounds.y + (bounds.h - sz.y) * keel::clamp(alignY, 0.0f, 1.0f)
@@ -669,6 +698,11 @@ public:
     }
 
     void DrawLine(Vec2 p1, Vec2 p2, Color color, keel::f32 strokeWidth = 1.0f) override {
+        const Transform2D xf = CurrentTransform();
+        DrawLinePx(xf.Apply(p1), xf.Apply(p2), color, strokeWidth * xf.scale);
+    }
+
+    void DrawLinePx(Vec2 p1, Vec2 p2, Color color, keel::f32 strokeWidth) {
         if (color.a == 0u || strokeWidth <= 0.0f) return;
         const Rect clip = CurrentClip();
         const keel::f32 halfSw = keel::max(0.5f, strokeWidth * 0.5f);
@@ -707,6 +741,11 @@ public:
     }
 
     void DrawTriangle(Vec2 p1, Vec2 p2, Vec2 p3, Color fill, Color stroke = Color(0, 0, 0, 0), keel::f32 strokeWidth = 0.0f) override {
+        const Transform2D xf = CurrentTransform();
+        p1 = xf.Apply(p1);
+        p2 = xf.Apply(p2);
+        p3 = xf.Apply(p3);
+        strokeWidth *= xf.scale;
         if (fill.a > 0u) {
             const Rect clip = CurrentClip();
             const keel::f32 minX = keel::min(p1.x, keel::min(p2.x, p3.x));
@@ -743,24 +782,25 @@ public:
             }
         }
         if (stroke.a > 0u && strokeWidth > 0.0f) {
-            DrawLine(p1, p2, stroke, strokeWidth);
-            DrawLine(p2, p3, stroke, strokeWidth);
-            DrawLine(p3, p1, stroke, strokeWidth);
+            DrawLinePx(p1, p2, stroke, strokeWidth);
+            DrawLinePx(p2, p3, stroke, strokeWidth);
+            DrawLinePx(p3, p1, stroke, strokeWidth);
         }
     }
 
     void DrawTriangles(keel::ArrayRef<ColoredVertex2D> vertices) override {
         const keel::usize nTris = vertices.size() / 3u;
         if (nTris == 0u) return;
+        const Transform2D xf = CurrentTransform();
         const Rect clip = CurrentClip();
         const keel::f32 maxXBound = clip.Right();
         const keel::f32 maxYBound = clip.Bottom();
         static constexpr keel::f32 kSub[2] = {0.25f, 0.75f};
 
         for (keel::usize t = 0u; t < nTris; ++t) {
-            const ColoredVertex2D& v0 = vertices[t * 3u + 0u];
-            const ColoredVertex2D& v1 = vertices[t * 3u + 1u];
-            const ColoredVertex2D& v2 = vertices[t * 3u + 2u];
+            const ColoredVertex2D v0{xf.Apply(vertices[t * 3u + 0u].pos), vertices[t * 3u + 0u].color};
+            const ColoredVertex2D v1{xf.Apply(vertices[t * 3u + 1u].pos), vertices[t * 3u + 1u].color};
+            const ColoredVertex2D v2{xf.Apply(vertices[t * 3u + 2u].pos), vertices[t * 3u + 2u].color};
             if (v0.color.a == 0u && v1.color.a == 0u && v2.color.a == 0u) continue;
 
             const keel::f32 minX = keel::min(v0.pos.x, keel::min(v1.pos.x, v2.pos.x));
@@ -866,11 +906,13 @@ public:
         if (scene.viewportRect.w <= 0.0f || scene.viewportRect.h <= 0.0f) return;
         if (scene.opaqueVertices.empty() && scene.lines.empty() && scene.translucentTris.empty()) return;
 
+        const Transform2D xf = CurrentTransform();
+        const Rect vpRect = xf.Apply(scene.viewportRect);
         const Rect clip = CurrentClip();
-        const keel::i32 vx0 = keel::clamp(keel::floor_i32(keel::max(scene.viewportRect.x, clip.x)), 0, keel::as<keel::i32>(m_width));
-        const keel::i32 vy0 = keel::clamp(keel::floor_i32(keel::max(scene.viewportRect.y, clip.y)), 0, keel::as<keel::i32>(m_height));
-        const keel::i32 vx1 = keel::clamp(keel::ceil_i32(keel::min(scene.viewportRect.Right(), clip.Right())), 0, keel::as<keel::i32>(m_width));
-        const keel::i32 vy1 = keel::clamp(keel::ceil_i32(keel::min(scene.viewportRect.Bottom(), clip.Bottom())), 0, keel::as<keel::i32>(m_height));
+        const keel::i32 vx0 = keel::clamp(keel::floor_i32(keel::max(vpRect.x, clip.x)), 0, keel::as<keel::i32>(m_width));
+        const keel::i32 vy0 = keel::clamp(keel::floor_i32(keel::max(vpRect.y, clip.y)), 0, keel::as<keel::i32>(m_height));
+        const keel::i32 vx1 = keel::clamp(keel::ceil_i32(keel::min(vpRect.Right(), clip.Right())), 0, keel::as<keel::i32>(m_width));
+        const keel::i32 vy1 = keel::clamp(keel::ceil_i32(keel::min(vpRect.Bottom(), clip.Bottom())), 0, keel::as<keel::i32>(m_height));
         if (vx0 >= vx1 || vy0 >= vy1) return;
 
         const keel::i32 pw = vx1 - vx0;
@@ -902,12 +944,15 @@ public:
 
         auto rasterTri3D = [&](const Vertex3D& v0, const Vertex3D& v1, const Vertex3D& v2, bool writeDepth, keel::f32 depthBias) noexcept {
             if (v0.color.a == 0u && v1.color.a == 0u && v2.color.a == 0u) return;
-            const keel::f32 x0s = (v0.pos.x - keel::as<keel::f32>(vx0)) * 2.0f;
-            const keel::f32 y0s = (v0.pos.y - keel::as<keel::f32>(vy0)) * 2.0f;
-            const keel::f32 x1s = (v1.pos.x - keel::as<keel::f32>(vx0)) * 2.0f;
-            const keel::f32 y1s = (v1.pos.y - keel::as<keel::f32>(vy0)) * 2.0f;
-            const keel::f32 x2s = (v2.pos.x - keel::as<keel::f32>(vx0)) * 2.0f;
-            const keel::f32 y2s = (v2.pos.y - keel::as<keel::f32>(vy0)) * 2.0f;
+            const Vec2 p0 = xf.Apply(v0.pos);
+            const Vec2 p1 = xf.Apply(v1.pos);
+            const Vec2 p2 = xf.Apply(v2.pos);
+            const keel::f32 x0s = (p0.x - keel::as<keel::f32>(vx0)) * 2.0f;
+            const keel::f32 y0s = (p0.y - keel::as<keel::f32>(vy0)) * 2.0f;
+            const keel::f32 x1s = (p1.x - keel::as<keel::f32>(vx0)) * 2.0f;
+            const keel::f32 y1s = (p1.y - keel::as<keel::f32>(vy0)) * 2.0f;
+            const keel::f32 x2s = (p2.x - keel::as<keel::f32>(vx0)) * 2.0f;
+            const keel::f32 y2s = (p2.y - keel::as<keel::f32>(vy0)) * 2.0f;
 
             const keel::f32 area = (x1s - x0s) * (y2s - y0s) - (y1s - y0s) * (x2s - x0s);
             if (keel::abs(area) <= 1e-4f) return;
@@ -971,11 +1016,13 @@ public:
         for (keel::usize li = 0u; li < scene.lines.size(); ++li) {
             const Line3D& ln = scene.lines[li];
             if (ln.color.a == 0u || ln.width <= 0.0f) continue;
-            const keel::f32 p0x = (ln.p0.x - keel::as<keel::f32>(vx0)) * 2.0f;
-            const keel::f32 p0y = (ln.p0.y - keel::as<keel::f32>(vy0)) * 2.0f;
-            const keel::f32 p1x = (ln.p1.x - keel::as<keel::f32>(vx0)) * 2.0f;
-            const keel::f32 p1y = (ln.p1.y - keel::as<keel::f32>(vy0)) * 2.0f;
-            const keel::f32 halfSw = keel::max(0.5f, ln.width); // in 2x supersample pixels, width dp == 2*width ss px, half == width ss px
+            const Vec2 lp0 = xf.Apply(ln.p0);
+            const Vec2 lp1 = xf.Apply(ln.p1);
+            const keel::f32 p0x = (lp0.x - keel::as<keel::f32>(vx0)) * 2.0f;
+            const keel::f32 p0y = (lp0.y - keel::as<keel::f32>(vy0)) * 2.0f;
+            const keel::f32 p1x = (lp1.x - keel::as<keel::f32>(vx0)) * 2.0f;
+            const keel::f32 p1y = (lp1.y - keel::as<keel::f32>(vy0)) * 2.0f;
+            const keel::f32 halfSw = keel::max(0.5f, ln.width * xf.scale); // in 2x supersample pixels, width dp == 2*width ss px, half == width ss px
             const keel::f32 pad = halfSw + 1.0f;
             const keel::i32 minX = keel::clamp(keel::floor_i32(keel::min(p0x, p1x) - pad), 0, ssW);
             const keel::i32 maxX = keel::clamp(keel::ceil_i32(keel::max(p0x, p1x) + pad), 0, ssW);
@@ -1049,6 +1096,7 @@ public:
         const bool doFill = paint.renderFill && paint.fillColor.a > 0u;
         const bool doStroke = paint.renderStroke && paint.strokeColor.a > 0u && paint.strokeWidthPx > 0.0f;
         if (!doFill && !doStroke) return;
+        const Transform2D xf = CurrentTransform();
 
         struct PolyContour {
             keel::Array<Vec2> pts{};
@@ -1061,21 +1109,21 @@ public:
                 case PathVerb::MoveTo:
                     if (ptIdx < path.points.size()) {
                         PolyContour c;
-                        c.pts.push_back(path.points[ptIdx++]);
+                        c.pts.push_back(xf.Apply(path.points[ptIdx++]));
                         contours.push_back(keel::move(c));
                     }
                     break;
                 case PathVerb::LineTo:
                     if (ptIdx < path.points.size() && !contours.empty()) {
-                        contours.back().pts.push_back(path.points[ptIdx++]);
+                        contours.back().pts.push_back(xf.Apply(path.points[ptIdx++]));
                     }
                     break;
                 case PathVerb::CubicTo:
                     if (ptIdx + 2u < path.points.size() && !contours.empty()) {
                         const Vec2 p0 = contours.back().pts.back();
-                        const Vec2 c1 = path.points[ptIdx];
-                        const Vec2 c2 = path.points[ptIdx + 1u];
-                        const Vec2 p3 = path.points[ptIdx + 2u];
+                        const Vec2 c1 = xf.Apply(path.points[ptIdx]);
+                        const Vec2 c2 = xf.Apply(path.points[ptIdx + 1u]);
+                        const Vec2 p3 = xf.Apply(path.points[ptIdx + 2u]);
                         ptIdx += 3u;
                         for (keel::usize step = 1u; step <= 8u; ++step) {
                             const keel::f32 t = keel::as<keel::f32>(step) / 8.0f;
@@ -1139,17 +1187,20 @@ public:
         }
 
         if (doStroke) {
+            const keel::f32 strokeW = paint.strokeWidthPx * xf.scale;
+            const keel::f32 dashOn = paint.dashOnPx * xf.scale;
+            const keel::f32 dashOff = paint.dashOffPx * xf.scale;
             for (keel::usize ci = 0u; ci < contours.size(); ++ci) {
                 const auto& pts = contours[ci].pts;
                 const keel::usize n = pts.size();
                 if (n < 2u) continue;
                 const keel::usize segs = contours[ci].closed ? n : (n - 1u);
-                if (!paint.dashed || paint.dashOnPx <= 0.1f || paint.dashOffPx <= 0.1f) {
+                if (!paint.dashed || dashOn <= 0.1f || dashOff <= 0.1f) {
                     for (keel::usize pi = 0u; pi < segs; ++pi) {
-                        DrawLine(pts[pi], pts[(pi + 1u) % n], paint.strokeColor, paint.strokeWidthPx);
+                        DrawLinePx(pts[pi], pts[(pi + 1u) % n], paint.strokeColor, strokeW);
                     }
                 } else {
-                    const keel::f32 period = paint.dashOnPx + paint.dashOffPx;
+                    const keel::f32 period = dashOn + dashOff;
                     keel::f32 phase = 0.0f;
                     for (keel::usize pi = 0u; pi < segs; ++pi) {
                         const Vec2 a = pts[pi];
@@ -1161,16 +1212,16 @@ public:
                         keel::f32 d = 0.0f;
                         while (d < segLen) {
                             const keel::f32 mod = keel::fmod(phase, period);
-                            const bool inDash = (mod < paint.dashOnPx);
-                            const keel::f32 rem = inDash ? (paint.dashOnPx - mod) : (period - mod);
+                            const bool inDash = (mod < dashOn);
+                            const keel::f32 rem = inDash ? (dashOn - mod) : (period - mod);
                             const keel::f32 step = keel::min(rem, segLen - d);
                             if (inDash && step > 0.05f) {
                                 const keel::f32 t0 = d / segLen;
                                 const keel::f32 t1 = (d + step) / segLen;
-                                DrawLine(
+                                DrawLinePx(
                                     Vec2(a.x + dx * t0, a.y + dy * t0),
                                     Vec2(a.x + dx * t1, a.y + dy * t1),
-                                    paint.strokeColor, paint.strokeWidthPx
+                                    paint.strokeColor, strokeW
                                 );
                             }
                             d += step;
@@ -1183,6 +1234,7 @@ public:
     }
 
     bool DrawPixels(PixelRef pixels, Rect destRect, keel::f32 /*cornerRadius*/ = 0.0f, keel::u8 opacity = 255) override {
+        destRect = CurrentTransform().Apply(destRect);
         if (pixels.Empty() || opacity == 0u || destRect.w <= 0.0f || destRect.h <= 0.0f) return false;
         const Rect clip = CurrentClip();
         const keel::u32 srcW = pixels.Width();
@@ -1216,6 +1268,9 @@ public:
     }
 
 private:
+    [[nodiscard]] Transform2D CurrentTransform() const noexcept {
+        return m_transformStack.empty() ? Transform2D{} : m_transformStack.back();
+    }
     [[nodiscard]] Rect FullClip() const noexcept {
         return Rect(0.0f, 0.0f, keel::as<keel::f32>(m_width), keel::as<keel::f32>(m_height));
     }
@@ -1298,6 +1353,7 @@ private:
     keel::u32 m_width = 1200u;
     keel::u32 m_height = 800u;
     keel::f32 m_scale = 1.0f;
+    keel::Array<Transform2D> m_transformStack{};
     keel::Array<Rect> m_clipStack{};
     keel::Array<keel::u32> m_pixels{};
 };

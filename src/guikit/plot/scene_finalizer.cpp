@@ -523,7 +523,7 @@ AxesSceneView SceneFinalizer::FinalizeAxes(
                 } else if (!s.y.empty() && s.x.empty() && needTargetY) {
                     for (keel::usize k = 0u; k < s.y.size(); ++k) targetY.Include(s.y[k], yLog);
                 }
-            } else if (s.kind == ChartKind::Surface || s.kind == ChartKind::Contour) {
+            } else if ((s.kind == ChartKind::Surface || s.kind == ChartKind::Contour) && s.cdataCols != 3u) {
                 hasNonImage = true;
                 if (needAutoX) {
                     for (keel::usize k = 0u; k < s.x.size(); ++k) rx.Include(s.x[k], ax.xLog);
@@ -876,6 +876,7 @@ AxesSceneView SceneFinalizer::FinalizeAxes(
     ax.yTickLabels = CloneStringRefs(arena, ax.yTickLabels);
     ax.zTickLabels = CloneStringRefs(arena, ax.zTickLabels);
     ax.thetaTickLabels = CloneStringRefs(arena, ax.thetaTickLabels);
+    ax.lights = CloneSlice(arena, ax.lights);
 
     // 4. Auto-build legend entries from visible labeled series when requested, or clone caller entries.
     if (ax.legendVisible && ax.legendEntries.empty() && legendCount > 0u) {
@@ -1017,7 +1018,7 @@ AxesSceneView SceneFinalizer::FinalizeAxes(
                 if (Decimator::Decimate2DScatter(s, clip2D, decXLo, decXHi, decYLo, decYHi, arena, dec)) {
                     s = dec;
                 }
-            } else if (s.kind == ChartKind::Surface || s.kind == ChartKind::Contour) {
+            } else if ((s.kind == ChartKind::Surface || s.kind == ChartKind::Contour) && s.cdataCols != 3u) {
                 const bool clip2DSurf = (!s.is3D && !ax.is3D && !ax.polar && s.kind == ChartKind::Surface);
                 const keel::u32 maxGridCells = clip2DSurf ? 131072u : 14400u;
                 const bool hasLocal = (interactiveState != nullptr && interactiveState->hasLocalLimits);
@@ -1105,6 +1106,7 @@ bool SceneFinalizer::AliasesRawAxes(const AxesSceneView& ax, const AxesSceneView
         AliasesStringRefSlice(ax.zTickLabels, raw.zTickLabels) ||
         AliasesStringRefSlice(ax.thetaTickLabels, raw.thetaTickLabels) ||
         AliasesSlice(ax.colormapLut, raw.colormapLut) ||
+        AliasesSlice(ax.lights, raw.lights) ||
         AliasesSlice(ax.legendEntries, raw.legendEntries) ||
         AliasesSlice(ax.series, raw.series)) {
         return true;
@@ -1182,6 +1184,26 @@ bool SceneFinalizer::AliasesRawScene(const FigureSceneView& scene, const FigureS
         for (keel::usize j = 0u; j < raw.axes.size(); ++j) {
             if (AliasesRawAxes(scene.axes[i], raw.axes[j])) {
                 return true;
+            }
+        }
+    }
+
+    for (keel::usize i = 0u; i < scene.uiNodes.size(); ++i) {
+        const UiNodeView& u = scene.uiNodes[i];
+        for (keel::usize j = 0u; j < raw.uiNodes.size(); ++j) {
+            const UiNodeView& ru = raw.uiNodes[j];
+            if (AliasesStr(u.htmlSource, ru.htmlSource) ||
+                AliasesStr(u.htmlDataJson, ru.htmlDataJson) ||
+                AliasesSlice(u.htmlEvents, ru.htmlEvents)) {
+                return true;
+            }
+            for (keel::usize ei = 0u; ei < u.htmlEvents.size(); ++ei) {
+                for (keel::usize rj = 0u; rj < ru.htmlEvents.size(); ++rj) {
+                    if (AliasesStr(u.htmlEvents[ei].name, ru.htmlEvents[rj].name) ||
+                        AliasesStr(u.htmlEvents[ei].dataJson, ru.htmlEvents[rj].dataJson)) {
+                        return true;
+                    }
+                }
             }
         }
     }
@@ -1377,6 +1399,20 @@ FigureSceneView SceneFinalizer::FinalizeFigure(
             u.tableColEditable = CloneSlice(arena, u.tableColEditable);
             u.tableCells = CloneStringRefs(arena, u.tableCells);
             u.imageAbgrPixels = CloneSlice(arena, u.imageAbgrPixels);
+            u.htmlSource = CloneStr(arena, u.htmlSource);
+            u.htmlDataJson = CloneStr(arena, u.htmlDataJson);
+            if (!u.htmlEvents.empty()) {
+                const keel::usize nEv = u.htmlEvents.size();
+                auto hev = arena.alloc_slice<UiHtmlEventView>(nEv);
+                for (keel::usize ei = 0u; ei < nEv; ++ei) {
+                    hev[ei] = UiHtmlEventView{
+                        u.htmlEvents[ei].seq,
+                        CloneStr(arena, u.htmlEvents[ei].name),
+                        CloneStr(arena, u.htmlEvents[ei].dataJson)
+                    };
+                }
+                u.htmlEvents = keel::ArrayRef<UiHtmlEventView>(hev.data(), nEv);
+            }
             uis[i] = u;
         }
         out.uiNodes = keel::ArrayRef<UiNodeView>(uis.data(), nUi);

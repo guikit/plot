@@ -237,6 +237,7 @@ struct SeriesSceneView {
     bool quiverAutoscale = true;
     bool fontBold = false;
     bool fontItalic = false;
+    bool fontMonospace = false;
     bool textClip = false;
     bool textBox = false;
     keel::u8 halign = 0u;
@@ -282,6 +283,19 @@ struct SeriesSceneView {
     keel::f32 fontSize = 10.0f;
     keel::f32 textRotation = 0.0f;
     keel::f32 textMargin = 3.0f;
+    bool faceLightingNone = false;
+    bool faceLightingGouraud = false;
+    keel::f32 ambientStrength = 0.3f;
+    keel::f32 diffuseStrength = 0.6f;
+    keel::f32 specularStrength = 0.9f;
+    keel::f32 specularExponent = 10.0f;
+};
+
+/// Non-owning view of a 3D directional or point light inside an axes scene.
+struct Light3DView {
+    keel::f64 dir[3] = {0.0, 0.0, 1.0};
+    keel::f64 color[3] = {1.0, 1.0, 1.0};
+    bool infinite = true;
 };
 
 /// Non-owning view of a single legend row.
@@ -344,6 +358,7 @@ struct AxesSceneView {
     bool legendBoxOn = true;
     bool fontBold = false;
     bool fontItalic = false;
+    bool fontMonospace = false;
     bool cellLabelVisible = true;
     bool linkX = false;
     bool linkY = false;
@@ -396,6 +411,13 @@ struct AxesSceneView {
     keel::f64 viewAz = 0.0;
     keel::f64 viewEl = 90.0;
     keel::f64 rAxisDeg = 80.0;
+    bool hasExplicitCamera = false;
+    bool clip3D = true;
+    bool perspective = false;
+    keel::f64 camPos[3] = {0.0, 0.0, 1.0};
+    keel::f64 camTarget[3] = {0.0, 0.0, 0.0};
+    keel::f64 camUp[3] = {0.0, 1.0, 0.0};
+    keel::f64 camViewAngle = 6.6086;
 
     Color yLeftColor{38u, 38u, 38u, 255u};
     Color yRightColor{217u, 83u, 25u, 255u};
@@ -428,6 +450,7 @@ struct AxesSceneView {
     keel::ArrayRef<keel::StringRef> thetaTickLabels{};
 
     keel::ArrayRef<Color> colormapLut{};
+    keel::ArrayRef<Light3DView> lights{};
     keel::ArrayRef<LegendEntryView> legendEntries{};
     keel::ArrayRef<SeriesSceneView> series{};
 };
@@ -450,6 +473,7 @@ struct AnnotationSceneView {
     keel::f32 fontSize = 10.0f;
     bool fontBold = false;
     bool fontItalic = false;
+    bool fontMonospace = false;
 };
 
 /// Widget taxonomy for modern App Designer UI figures hosted inside `FiguresExplorer` / `FigureExporter`.
@@ -527,6 +551,11 @@ enum class UiEventKind : keel::u8 {
     DialogDismiss = 17u,
     ProgressCancel = 18u,
     CloseFigure = 19u,
+    HtmlEvent = 20u,
+    HtmlDataChanged = 21u,
+    FigureMouseDown = 22u,
+    FigureMouseMove = 23u,
+    FigureMouseUp = 24u,
 };
 
 /// Modal overlay kind attached to a UI figure (`uialert`, `uiconfirm`, `uiprogressdlg`).
@@ -552,6 +581,13 @@ struct UiDialogView {
     keel::StringRef cancelText{};
 };
 
+/// Non-owning view of a queued host -> HTML (`sendEventToHTMLSource`) event on a `UiHtml` node.
+struct UiHtmlEventView {
+    keel::u64 seq = 0u;
+    keel::StringRef name{};
+    keel::StringRef dataJson{};
+};
+
 /// Non-owning view of a single UI container, control, menu, tool, or embedded `uiaxes` slot.
 struct UiNodeView {
     keel::i32 nodeId = -1;
@@ -570,6 +606,7 @@ struct UiNodeView {
     bool separatorBefore = false;
     bool fontBold = false;
     bool fontItalic = false;
+    bool fontMonospace = false;
     bool hasBgColor = false;
     bool hasFgColor = false;
     bool normalizedUnits = false;
@@ -635,6 +672,10 @@ struct UiNodeView {
     keel::u32 imageHeight = 0u;
     keel::u8 imageScaleMethod = 0u; // 0 = fit, 1 = fill, 2 = stretch, 3 = none
     keel::ArrayRef<keel::u32> imageAbgrPixels{};
+
+    keel::StringRef htmlSource{};
+    keel::StringRef htmlDataJson{};
+    keel::ArrayRef<UiHtmlEventView> htmlEvents{};
 };
 
 /// Owning interactive UI event payload sent from `UiFigurePresenter` to `IFigureHost::DispatchUiEvent`.
@@ -650,6 +691,7 @@ struct UiEventPayload {
     keel::f64 scalarVal = 0.0;
     keel::f64 scalarVal2 = 0.0;
     keel::String textVal{};
+    keel::String jsonVal{};
     keel::Array<keel::i32> multiIndices1{};
 };
 
@@ -657,6 +699,7 @@ struct UiEventPayload {
 struct FigureSceneView {
     bool ok = true;
     bool isUiFigure = false;
+    bool hasWindowMouseCallbacks = false;
     keel::StringRef errorMsg{};
     keel::i32 figNodeId = -1;
     keel::i32 figNumber = 1;

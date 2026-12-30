@@ -26,6 +26,7 @@ struct FigureCanvasOptions {
     bool showPopoutButton = false;
     bool showVectorPrintExport = false;
     bool hostConnected = true;
+    bool disableDragInteraction = false;
     keel::i32 focusedAxesId = -1;
     keel::StringRef defaultExportDir{};
     AxisSize width{SizeMode::Stretch};
@@ -214,6 +215,7 @@ private:
     struct AxesBakedGeom {
         keel::i32 axesNodeId = -1;
         keel::u64 contentHash = 0u;
+        keel::u32 consecutiveHashMisses = 0u;
         Vec2 tileSize{};
         Rect localPlotRect{};
     };
