@@ -200,11 +200,13 @@ void InMemoryFigureHost::SetFigureColormap(keel::i32 figId, keel::i32 axesId, ke
         if (AxesDocument* ax = doc->FindAxes(axesId)) {
             ax->CaptureBaselineIfNeeded();
             ax->colormapName = keel::String::from(cmapName);
+            ax->customColormapLut.clear();
         }
     } else {
         for (keel::usize i = 0u; i < doc->axes.size(); ++i) {
             doc->axes[i].CaptureBaselineIfNeeded();
             doc->axes[i].colormapName = keel::String::from(cmapName);
+            doc->axes[i].customColormapLut.clear();
         }
     }
     doc->TouchGeneration();

@@ -10090,6 +10090,79 @@ int main(int argc, char** argv) { // keel-lint: ignore
     TestImmediateModeFigureToolbarPopovers();
     TestPlotHighwaySimdAndCpuCache();
 
+    // Custom LUT lifecycle on AxesDocument: discrete LUT preservation, Invert (`colormapReversed`),
+    // preset override (`SetColormap`), and lossless baseline restoration (`ResetCategory::Colormap`)
+    {
+        using namespace guikit;
+        using namespace guikit::plot;
+
+        const Color seismic4[4] = {
+            Color(0u, 0u, 190u, 255u),
+            Color(180u, 210u, 255u, 255u),
+            Color(255u, 200u, 180u, 255u),
+            Color(190u, 0u, 0u, 255u),
+        };
+        FigureDocument doc;
+        auto& ax = doc.AddAxes("SeismicLUT");
+        const keel::f64 cmat[4] = {-1.0, -0.3, 0.3, 1.0};
+        ax.AddImageIndexed(cmat, 2u, 2u);
+        ax.colorbarVisible = true;
+        ax.SetColormapLut(keel::ArrayRef<Color>(seismic4, 4u), "custom");
+        doc.CaptureBaselineIfNeeded();
+
+        {
+            keel::Arena va(32u * 1024u), fa(32u * 1024u);
+            const FigureSceneView fin = SceneFinalizer::FinalizeFigure(doc.BuildView(va), fa, 640u, false, {});
+            Check(fin.axes.size() == 1u && fin.axes[0u].colormapLut.size() == 4u &&
+                      fin.axes[0u].colormapLut[0u].b == 190u && fin.axes[0u].colormapLut[3u].r == 190u,
+                  "AxesDocument::SetColormapLut preserves exact discrete 4-color custom LUT through SceneFinalizer");
+        }
+
+        // Invert checkbox (`SetColormapReversed`) must reverse custom LUTs too!
+        {
+            FigureStylePatch revPatch{};
+            revPatch.op = FigurePatchOp::SetColormapReversed;
+            revPatch.boolParam = true;
+            doc.ApplyStylePatch(-1, revPatch);
+
+            keel::Arena va(32u * 1024u), fa(32u * 1024u);
+            const FigureSceneView fin = SceneFinalizer::FinalizeFigure(doc.BuildView(va), fa, 640u, false, {});
+            Check(fin.axes[0u].colormapLut.size() == 4u &&
+                      fin.axes[0u].colormapLut[0u].r == 190u && fin.axes[0u].colormapLut[3u].b == 190u,
+                  "SceneFinalizer reverses custom colormapLut when colormapReversed is enabled");
+        }
+
+        // Selecting a built-in preset (`SetColormap("turbo")`) clears customColormapLut so preset applies
+        {
+            FigureStylePatch setPatch{};
+            setPatch.op = FigurePatchOp::SetColormap;
+            setPatch.strParam = keel::String::from("turbo");
+            doc.ApplyStylePatch(-1, setPatch);
+
+            keel::Arena va(32u * 1024u), fa(32u * 1024u);
+            const FigureSceneView fin = SceneFinalizer::FinalizeFigure(doc.BuildView(va), fa, 640u, false, {});
+            Check(fin.axes[0u].colormapName == "turbo" && fin.axes[0u].colormapLut.size() == 256u,
+                  "FigurePatchOp::SetColormap switches from custom LUT to 256-entry built-in preset");
+        }
+
+        // Clicking Default (`ResetCategory::Colormap`) restores the exact 4-color custom LUT from baseline!
+        {
+            FigureStylePatch rstPatch{};
+            rstPatch.op = FigurePatchOp::ResetCategory;
+            rstPatch.u8Param = keel::to_underlying(StyleResetCategory::Colormap);
+            doc.ApplyStylePatch(-1, rstPatch);
+
+            keel::Arena va(32u * 1024u), fa(32u * 1024u);
+            const FigureSceneView fin = SceneFinalizer::FinalizeFigure(doc.BuildView(va), fa, 640u, false, {});
+            Check(fin.axes[0u].colormapName == "custom" &&
+                      !fin.axes[0u].colormapReversed &&
+                      fin.axes[0u].colormapLut.size() == 4u &&
+                      fin.axes[0u].colormapLut[0u].b == 190u &&
+                      fin.axes[0u].colormapLut[3u].r == 190u,
+                  "StyleResetCategory::Colormap restores baseline customColormapLut and clears reversal");
+        }
+    }
+
     Check(keel::validate_heap(), "Keel heap validation passes with zero canary or quarantine corruption");
     Check(keel::memory_stats().violation_count == 0u, "Zero Keel memory diagnostics violations recorded during test_plot");
 

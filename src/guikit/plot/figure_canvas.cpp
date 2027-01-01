@@ -680,10 +680,7 @@ void HashSingleAxesForCache(keel::Fnv1aHasher& h, const AxesSceneView& ax) noexc
     h.add_bytes(ax.colormapName.data(), ax.colormapName.size());
     h.add_int(ax.colormapLut.size());
     if (!ax.colormapLut.empty()) {
-        const Color c0 = ax.colormapLut[0u];
-        const Color c1 = ax.colormapLut[ax.colormapLut.size() - 1u];
-        h.add_int(c0.r); h.add_int(c0.g); h.add_int(c0.b);
-        h.add_int(c1.r); h.add_int(c1.g); h.add_int(c1.b);
+        h.add_bytes(ax.colormapLut.data(), ax.colormapLut.size() * sizeof(Color));
     }
     h.add_int(ax.series.size());
     for (keel::usize s = 0u; s < ax.series.size(); ++s) {
@@ -2227,6 +2224,9 @@ FigureCanvasResponse FigureCanvas::Render(
         hashStr(fk, ax.colormapName);
         fk.add_int(ax.colormapReversed ? 1 : 0);
         fk.add_int(ax.colormapLut.size());
+        if (!ax.colormapLut.empty()) {
+            fk.add_bytes(ax.colormapLut.data(), ax.colormapLut.size() * sizeof(Color));
+        }
         hashStr(fk, ax.title);
         hashStr(fk, ax.xLabel);
         hashStr(fk, ax.yLabel);

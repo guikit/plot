@@ -1130,11 +1130,56 @@ void RenderColormapPopover(
                 .size = UiSize::Sm,
             })) {
                 const keel::ArrayRef<ColormapDescriptor> cmaps = ListBuiltinColormaps();
+                bool matchesBuiltin = false;
+                if (hasAxes && (ax->colormapLut.empty() || ax->colormapLut.size() == 256u)) {
+                    for (keel::usize i = 0u; i < cmaps.size(); ++i) {
+                        if (curName.equals_ignore_ascii_case(cmaps[i].id)) {
+                            matchesBuiltin = true;
+                            break;
+                        }
+                    }
+                }
+                const bool isCustomActive = hasAxes && !matchesBuiltin && !ax->colormapLut.empty();
+                if (isCustomActive) {
+                    SectionCaption(ui, "ACTIVE CUSTOM LUT");
+                    const keel::ArrayRef<Color> customLut = ax->colormapLut;
+                    keel::u64 lutDigest = customLut.size();
+                    for (keel::usize ci = 0u; ci < customLut.size(); ++ci) {
+                        lutDigest = (lutDigest * 1315423911ULL) ^
+                                    (keel::as<keel::u64>(customLut[ci].r) |
+                                     (keel::as<keel::u64>(customLut[ci].g) << 8u) |
+                                     (keel::as<keel::u64>(customLut[ci].b) << 16u));
+                    }
+                    if (auto row = Row(ui, {.gap = 8.0f, .align = Alignment::Center, .width = SizeMode::Stretch})) {
+                        keel::discard(CanvasWidget(
+                            ui,
+                            {
+                                .intrinsicSize = {100.0f, 16.0f},
+                                .contentHash = lutDigest,
+                                .width = AxisSize::Fixed(100.0f),
+                                .height = AxisSize::Fixed(16.0f),
+                            },
+                            [customLut](ICanvas& c, Rect b, const Response&, const UiTheme& th) {
+                                // `ax->colormapLut` from `SceneFinalizer` already reflects `colormapReversed`.
+                                DrawColormapPreviewBar(c, b, customLut, false, th);
+                            }));
+                        keel::discard(Button(ui, {
+                            .text = ui.Format("Custom ({} colors)", customLut.size()),
+                            .align = Alignment::Start,
+                            .active = true,
+                            .trailingIcon = Icon::Check(),
+                            .size = UiSize::Sm,
+                            .width = SizeMode::Stretch,
+                            .style = ButtonStyle::Soft,
+                            .variant = UiVariant::Primary,
+                        }));
+                    }
+                }
                 auto emitCategory = [&](ColormapCategory cat, keel::StringRef heading) {
                     SectionCaption(ui, heading);
                     for (keel::usize i = 0u; i < cmaps.size(); ++i) {
                         if (cmaps[i].category != cat) continue;
-                        const bool active = curName.equals_ignore_ascii_case(cmaps[i].id);
+                        const bool active = !isCustomActive && curName.equals_ignore_ascii_case(cmaps[i].id);
                         const keel::ArrayRef<Color> lut = ResolveNamedColormapLut(cmaps[i].id);
                         if (auto row = Row(ui, {.gap = 8.0f, .align = Alignment::Center, .width = SizeMode::Stretch})) {
                             const Response barRes = CanvasWidget(

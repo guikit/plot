@@ -838,20 +838,21 @@ AxesSceneView SceneFinalizer::FinalizeAxes(
         }
     }
 
-    // 3. Populate built-in colormap LUT when caller did not provide one; otherwise clone into arena.
-    if (ax.colormapLut.empty()) {
-        const keel::ArrayRef<Color> baseLut = ResolveNamedColormapLut(ax.colormapName);
-        if (ax.colormapReversed && !baseLut.empty()) {
-            auto rev = arena.alloc_slice<Color>(baseLut.size());
-            for (keel::usize k = 0u; k < baseLut.size(); ++k) {
-                rev[k] = baseLut[baseLut.size() - 1u - k];
-            }
-            ax.colormapLut = keel::ArrayRef<Color>(rev.data(), rev.size());
-        } else {
-            ax.colormapLut = baseLut;
+    // 3. Populate built-in colormap LUT when caller did not provide one; otherwise clone into arena
+    //    (applying `colormapReversed` uniformly to both built-in and custom LUTs).
+    const keel::ArrayRef<Color> srcLut = ax.colormapLut.empty()
+        ? ResolveNamedColormapLut(ax.colormapName)
+        : ax.colormapLut;
+    if (ax.colormapReversed && !srcLut.empty()) {
+        auto rev = arena.alloc_slice<Color>(srcLut.size());
+        for (keel::usize k = 0u; k < srcLut.size(); ++k) {
+            rev[k] = srcLut[srcLut.size() - 1u - k];
         }
+        ax.colormapLut = keel::ArrayRef<Color>(rev.data(), rev.size());
+    } else if (!ax.colormapLut.empty()) {
+        ax.colormapLut = CloneSlice(arena, srcLut);
     } else {
-        ax.colormapLut = CloneSlice(arena, ax.colormapLut);
+        ax.colormapLut = srcLut;
     }
 
     // Clone axes metadata strings & tick/label slices into arena so deferred draw lambdas stay lifetime-safe.

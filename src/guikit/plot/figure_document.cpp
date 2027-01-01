@@ -910,6 +910,7 @@ void AxesDocument::CaptureBaselineIfNeeded() {
     baseline.colorbarVisible = colorbarVisible;
     baseline.colorbarLocation = colorbarLocation.clone();
     baseline.colormapName = colormapName.clone();
+    baseline.customColormapLut = customColormapLut.clone();
     baseline.colormapReversed = colormapReversed;
 }
 
@@ -1008,6 +1009,7 @@ void ResetAxesCategory(AxesDocument& ax, StyleResetCategory cat, keel::u8 axisMa
     }
     if (cat == StyleResetCategory::All || cat == StyleResetCategory::Colormap) {
         ax.colormapName = b.colormapName.clone();
+        ax.customColormapLut = b.customColormapLut.clone();
         ax.colormapReversed = b.colormapReversed;
         ax.hasExplicitCLim = b.hasExplicitCLim;
         ax.cLo = b.cLo;
@@ -1137,7 +1139,10 @@ void ApplyPatchToAxes(AxesDocument& ax, const FigureStylePatch& patch) {
             ax.cellLabelVisible = patch.boolParam;
             break;
         case FigurePatchOp::SetColormap:
-            if (!patch.strParam.empty()) ax.colormapName = patch.strParam.clone();
+            if (!patch.strParam.empty()) {
+                ax.colormapName = patch.strParam.clone();
+                ax.customColormapLut.clear();
+            }
             break;
         case FigurePatchOp::SetColormapReversed:
             ax.colormapReversed = patch.boolParam;
@@ -1548,6 +1553,8 @@ FigureSceneView FigureDocument::BuildView(keel::Arena& arena) const {
             av.zLabel = d.zLabel.as_ref();
             av.thetaZeroLoc = d.thetaZeroLoc.as_ref();
             av.colormapName = d.colormapName.as_ref();
+            av.colormapReversed = d.colormapReversed;
+            av.colormapLut = d.customColormapLut.as_ref();
             av.colorbarLocation = d.colorbarLocation.as_ref();
             av.colorbarLabel = d.colorbarLabel.as_ref();
             av.legendLocation = d.legendLocation.as_ref();

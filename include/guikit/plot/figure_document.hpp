@@ -207,6 +207,7 @@ public:
     keel::String yLabel2{};
     keel::String zLabel{};
     keel::String colormapName{keel::String::from("parula")};
+    keel::Array<Color> customColormapLut{};
     keel::String colorbarLocation{keel::String::from("eastoutside")};
     keel::String colorbarLabel{};
     keel::String legendLocation{keel::String::from("northeast")};
@@ -268,6 +269,7 @@ public:
         bool colorbarVisible = false;
         keel::String colorbarLocation{};
         keel::String colormapName{};
+        keel::Array<Color> customColormapLut{};
         bool colormapReversed = false;
     };
 
@@ -294,6 +296,20 @@ public:
     AxesDocument& SetCLim(keel::f64 lo, keel::f64 hi) noexcept { hasExplicitCLim = true; climAuto = false; cLo = lo; cHi = hi; return *this; }
     AxesDocument& SetView3D(keel::f64 azDeg, keel::f64 elDeg) noexcept { is3D = true; viewAz = azDeg; viewEl = elDeg; return *this; }
     AxesDocument& SetGrid(bool majorOn, bool minorOn = false) noexcept { xGrid = yGrid = zGrid = majorOn; gridMinor = xMinorGrid = yMinorGrid = zMinorGrid = minorOn; return *this; }
+    AxesDocument& SetColormap(keel::StringRef presetName) {
+        colormapName = keel::String::from(presetName);
+        customColormapLut.clear();
+        return *this;
+    }
+    AxesDocument& SetColormapLut(keel::ArrayRef<Color> lut, keel::StringRef labelName = "custom") {
+        customColormapLut.clear();
+        customColormapLut.reserve(lut.size());
+        for (keel::usize i = 0u; i < lut.size(); ++i) {
+            customColormapLut.push_back(lut[i]);
+        }
+        colormapName = keel::String::from(labelName.empty() ? keel::StringRef("custom") : labelName);
+        return *this;
+    }
     AxesDocument& SetXTicks(keel::ArrayRef<keel::f64> ticks, keel::ArrayRef<keel::StringRef> labels = {});
     AxesDocument& SetYTicks(keel::ArrayRef<keel::f64> ticks, keel::ArrayRef<keel::StringRef> labels = {});
 
