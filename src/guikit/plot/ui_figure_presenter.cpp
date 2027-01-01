@@ -44,7 +44,6 @@ namespace guikit::plot {
 namespace {
 
 constexpr keel::f32 kPanelHeaderHeightDp = 26.0f;
-constexpr keel::f32 kTabHeaderHeightDp   = 30.0f;
 
 [[nodiscard]] bool IsParentMatch(keel::i32 childParentId, keel::i32 containerId, keel::i32 figId) noexcept {
     if (containerId == figId) {
